@@ -460,5 +460,5 @@ export function runtimeSessionFiles(ctx: DashboardFactoryState, sessionId: strin
   if (!state) {
     return [];
   }
-  return collectSessionFiles(state.session, state.finalOutput);
+  return collectSessionFiles(state.session, !state.running && state.status === "completed" ? state.finalOutput : "");
 }

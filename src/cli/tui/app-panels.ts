@@ -230,6 +230,7 @@ import {
   trailingRawShiftTabInput
 } from "./terminal-mode.ts";
 import { useTuiAppCore } from "./app-core.ts";
+import type { TuiQueuedPrompt } from "./types.ts";
 
 export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   const {
@@ -584,7 +585,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
 
   const summarizeInfo = useCallback(() => summarizeSessionInfo(sessionRef.current), []);
 
-  const setQueueState = useCallback((prompts: string[], nextIndex: number = 0) => {
+  const setQueueState = useCallback((prompts: TuiQueuedPrompt[], nextIndex: number = 0) => {
     const nextPrompts = Array.isArray(prompts) ? prompts.slice(0, 20) : [];
     queuedPromptsRef.current = nextPrompts;
     setQueuedPrompts(nextPrompts);
@@ -775,6 +776,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       const nextPermissionMode = initialPermissionMode(nextSession);
       applyPermissionMode(nextSession, nextPermissionMode);
       sessionRef.current = nextSession;
+      s.setHighPerformanceMode(s.highPerformanceSessions.current.has(nextSession.id));
       sessionApprovals.current = new Set();
       queuedPromptsRef.current = [];
       setQueuedPrompts([]);

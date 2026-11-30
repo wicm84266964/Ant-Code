@@ -7,6 +7,7 @@ const IMMEDIATE_TUI_COMMANDS = new Set([
   "help",
   "status",
   "permissions",
+  "mode",
   "context",
   "usage",
   "cost",
@@ -46,7 +47,7 @@ export function rememberRecentFile(recentFiles: string[], filePath: string, limi
  * @param {string[]} prompts
  * @param {number} index
  */
-export function removeQueuedPrompt(prompts: string[], index: number) {
+export function removeQueuedPrompt<T>(prompts: T[], index: number) {
   const current = Array.isArray(prompts) ? prompts : [];
   const selectedIndex = boundedIndex(current, index);
   if (current.length === 0) {
@@ -64,7 +65,7 @@ export function removeQueuedPrompt(prompts: string[], index: number) {
  * @param {string[]} prompts
  * @param {number} index
  */
-export function promoteQueuedPrompt(prompts: string[], index: number) {
+export function promoteQueuedPrompt<T>(prompts: T[], index: number) {
   const current = Array.isArray(prompts) ? prompts : [];
   const selectedIndex = boundedIndex(current, index);
   if (current.length === 0) {
@@ -83,7 +84,7 @@ export function promoteQueuedPrompt(prompts: string[], index: number) {
  * @param {string[]} prompts
  * @param {number} index
  */
-export function takeQueuedPrompt(prompts: string[], index: number) {
+export function takeQueuedPrompt<T>(prompts: T[], index: number) {
   const result = removeQueuedPrompt(prompts, index);
   return {
     prompts: result.prompts,

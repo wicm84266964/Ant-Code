@@ -58,7 +58,10 @@ export type TuiRunPromptInput = string | {
   prompt?: string;
   displayPrompt?: string;
   kind?: string;
+  quickMode?: boolean;
 };
+
+export type TuiQueuedPrompt = { prompt: string; quickMode: boolean };
 
 export type TuiRuntimeEvent = {
   beforeTokens?: number;
@@ -397,7 +400,7 @@ export type TuiUiState = {
   fileMentionCandidates: FileMentionCandidate[];
   fileMentionIndex: number;
   recentFiles: string[];
-  queuedPrompts: string[];
+  queuedPrompts: TuiQueuedPrompt[];
   queuePanelIndex: number;
   sessionRecords: TuiSessionRecord[];
   sessionPickerIndex: number;

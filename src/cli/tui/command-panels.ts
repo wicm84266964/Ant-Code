@@ -7,6 +7,7 @@ import { displayWidth } from "./input-editor.ts";
 import { line, permissionModeDescription, permissionModeLabel, truncate, truncateMiddle, type TuiLine } from "./format.ts";
 import { formatTuiGoalFooter, tuiGoalStatusLabel } from "./goal.ts";
 import { parseMarkdownBlocks, renderTable } from "./markdown-table.ts";
+import type { TuiQueuedPrompt } from "./types.ts";
 
 type ContextSummary = ReturnType<typeof summarizeContextWindow>;
 type SlashCommand = ReturnType<typeof listSlashCommandGroups>[number]["commands"][number];
@@ -248,7 +249,8 @@ const EMPTY_LOGS_OPTIONS: {
   visibleRows?: number;
   patchFileIndex?: number;
 } = {};
-const EMPTY_QUEUE_OPTIONS: { queuedPrompts?: string[]; selectedIndex?: number; busy?: boolean } = {};
+type QueuePanelOptions = { queuedPrompts?: Array<TuiQueuedPrompt | string>; selectedIndex?: number; busy?: boolean };
+const EMPTY_QUEUE_OPTIONS: QueuePanelOptions = {};
 const EMPTY_MESSAGE_ACTIONS_OPTIONS: { entry?: PanelEntry | Record<string, unknown> | null; actionIndex?: number } = {};
 const EMPTY_EXCERPT_OPTIONS: { entry?: PanelEntry | Record<string, unknown> | null } = {};
 const EMPTY_AGENT_LIVE_OPTIONS: {
@@ -570,9 +572,9 @@ export function createLogsPanel(options: {
 }
 
 /**
- * @param {{ queuedPrompts?: string[]; selectedIndex?: number; busy?: boolean }} options
+ * @param {QueuePanelOptions} options
  */
-export function createQueuePanel(options: { queuedPrompts?: string[]; selectedIndex?: number; busy?: boolean } = EMPTY_QUEUE_OPTIONS) {
+export function createQueuePanel(options: QueuePanelOptions = EMPTY_QUEUE_OPTIONS) {
   const prompts = options.queuedPrompts ?? [];
   const selectedIndex = clampIndex(options.selectedIndex ?? 0, Math.max(1, prompts.length));
   return panel({
@@ -589,7 +591,8 @@ export function createQueuePanel(options: { queuedPrompts?: string[]; selectedIn
         line("排队提示", false, "cyan"),
         ...prompts.map((prompt, index) => {
           const focused = index === selectedIndex;
-          return line(`${focused ? ">" : " "} ${index + 1}. ${truncate(prompt, 120)}`, !focused, focused ? "yellow" : undefined);
+          const text = typeof prompt === "string" ? prompt : (prompt.quickMode ? "[快速] " : "[高性能] ") + prompt.prompt;
+          return line(`${focused ? ">" : " "} ${index + 1}. ${truncate(text, 120)}`, !focused, focused ? "yellow" : undefined);
         }),
         line(""),
         line(options.busy ? "Enter 将当前提示提升为下一条运行。" : "Enter 立即运行当前提示。", true),

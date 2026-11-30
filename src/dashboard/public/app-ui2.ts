@@ -1,4 +1,5 @@
 import { renderMarkdown } from "./markdown.ts";
+import { readHighPerformanceMode, saveHighPerformanceMode, saveDraftHighPerformanceMode } from "./app-core.ts";
 import { hydrateRichContent } from "./rich-renderers.ts";
 import { visibleTranscriptRole } from "./transcript.ts";
 import { MANUAL_AGENT_MODEL_VALUE, state, els, MODE_DESCRIPTIONS, LOCAL_FILE_EXTENSIONS, FILE_REFERENCE_PATTERN, TRANSCRIPT_DOM_LIMIT, EVENT_STALE_AFTER_MS, EVENT_CONNECT_TIMEOUT_MS, EVENT_RECONNECT_MAX_ATTEMPTS, DASHBOARD_REQUEST_TIMEOUT_MS, DASHBOARD_TURN_START_TIMEOUT_MS, DASHBOARD_API_VERSION, DASHBOARD_LIFECYCLE_TIMEOUT_MS, DASHBOARD_SHUTDOWN_TIMEOUT_MS, DASHBOARD_INTERRUPT_TIMEOUT_MS, MAX_IMAGE_ATTACHMENTS, MAX_IMAGE_ATTACHMENT_BYTES, MAX_DOCUMENT_ATTACHMENTS, MAX_DOCUMENT_ATTACHMENT_BYTES, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, CURRENT_SESSION_STORAGE_KEY, DASHBOARD_CLIENT_STORAGE_KEY, PREVIEW_WIDTH_STORAGE_KEY, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_MIN, PREVIEW_WIDTH_MAX, PREVIEW_WORKSPACE_MIN , emptySessionStatus, emptyBackgroundSubagent } from "./app-core.ts";
@@ -665,8 +666,8 @@ export async function openSession(id: string, options: { restore?: boolean } = {
     }
     return;
   }
-  if (state.currentSessionId !== id || options.restore) state.quickMode = false;
   state.currentSessionId = id;
+  state.highPerformanceMode = readHighPerformanceMode(id);
   applyGoalSnapshot(loadedSession.goal, { permissionMode: loadedSession.permission?.mode ?? "plan" });
   state.running = loadedSession.active === true && loadedSession.running === true;
   rememberCurrentSession(id);
@@ -745,6 +746,7 @@ export async function deleteSession(sessionId: string) {
     renderSessions();
     return;
   }
+  saveHighPerformanceMode(sessionId, false);
   if (state.currentSessionId === sessionId) {
     newTask();
     rememberCurrentSession(null);
@@ -800,7 +802,8 @@ export function newTask() {
   cancelScopedRequest("file");
   state.turnRequest = null;
   state.currentSessionId = null;
-  state.quickMode = false;
+  state.highPerformanceMode = false;
+  saveHighPerformanceMode(null, false);
   applyGoalSnapshot(null, { permissionMode: "plan" });
   state.running = false;
   rememberCurrentSession(null);
@@ -1130,7 +1133,8 @@ export async function sendPrompt() {
   state.turnSubmitting = true;
   updateSendButton();
   els.runStatus.textContent = state.running ? "已排队" : "启动中";
-  const turnRequest = stableTurnRequest(prompt, attachments);
+  const quickMode = !state.highPerformanceMode && !state.goal.enabled;
+  const turnRequest = stableTurnRequest(prompt, attachments, quickMode);
   let result;
   try {
     result = await postJson("/api/turns", {
@@ -1140,7 +1144,7 @@ export async function sendPrompt() {
       sessionId: submittedSessionId,
       clientId: submittedSessionId ? undefined : dashboardClientId(),
       permissionMode: state.permissionMode,
-      quickMode: state.quickMode,
+      quickMode,
       goalMode: state.goal.enabled === true,
       goalText: state.goal.enabled ? state.goal.text : undefined,
       clientPreviousPermissionMode: state.goal.enabled ? state.goal.previousPermissionMode : undefined
@@ -1188,6 +1192,7 @@ export async function sendPrompt() {
   }
   updateSendButton();
   const previousSessionId = state.currentSessionId;
+  if (!previousSessionId && result.sessionId) saveDraftHighPerformanceMode(result.sessionId);
   state.currentSessionId = result.sessionId ?? null;
   rememberCurrentSession(result.sessionId ?? null);
   if (previousSessionId !== result.sessionId) {
@@ -1200,12 +1205,12 @@ export async function sendPrompt() {
   await loadSessions();
 }
 
-export function stableTurnRequest(prompt: string, attachments: Array<{ id?: string; name?: string; mimeType?: string; size?: number; pageStart?: number; pageEnd?: number }>) {
+export function stableTurnRequest(prompt: string, attachments: Array<{ id?: string; name?: string; mimeType?: string; size?: number; pageStart?: number; pageEnd?: number }>, quickMode: boolean) {
   const signature = JSON.stringify({
     prompt,
     sessionId: state.currentSessionId,
     permissionMode: state.permissionMode,
-    quickMode: state.quickMode,
+    quickMode,
     attachments: attachments.map((item) => [item.id, item.name, item.mimeType, item.size, item.pageStart, item.pageEnd])
   });
   if (state.turnRequest?.signature === signature) {

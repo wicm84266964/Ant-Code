@@ -128,6 +128,7 @@ import {
 
 
 export async function runSessionTurn(session: AgentSession, options: RunSessionTurnOptions) {
+  const previousChanges = new Set(session.workflow.changes);
   const quickMode = options.quickMode === true && !session.goal?.enabled;
   const systemText = quickMode ? QUICK_SYSTEM_PROMPT : undefined;
   const quickSources = quickMode ? createQuickSources() : undefined;
@@ -668,11 +669,15 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
           });
         }
       }
-      const citedOutput = quickSources?.render(finalOutput) || finalOutput;
+      const cited = quickSources?.render(finalOutput);
+      const citedOutput = cited?.text || finalOutput;
       const assistantData = citedOutput !== finalOutput
         ? { ...response.data, text: citedOutput, content: [{ type: "text" as const, text: citedOutput }] }
         : response.data;
       finalOutput = citedOutput;
+      const turnCreatedFiles = [...new Set(session.workflow.changes
+        .filter((change) => change.created && !previousChanges.has(change))
+        .map((change) => change.path))];
       const compaction = await appendSessionMessages(session, assistantData, finalOutput, {
         gateway: quickMode ? undefined : gateway,
         signal: options.signal,
@@ -682,6 +687,8 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
         thinking,
         thinkingProcess: interruptedDraft.text,
         processItems: visibleProcessItemsForTranscript(visibleProcess),
+        sourceAppendix: cited?.sourceAppendix,
+        turnCreatedFiles,
         turnMessages,
         transcriptMessages: transcriptTurnMessages,
         modelContextMessages: contextForPersistence(messages)
@@ -689,6 +696,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       await emitEvent(eventOptions, {
         type: "assistant_final",
         text: finalOutput,
+        ...(cited?.sourceAppendix ? { sourceAppendix: cited.sourceAppendix } : {}),
         outputBytes: Buffer.byteLength(finalOutput, "utf8")
       });
       if (compaction.compacted) {

@@ -371,3 +371,168 @@ test("delivery restoration excludes drafts and fenced examples", async () => {
     }
   } finally { await fs.rm(cwd, { recursive: true, force: true }); }
 });
+
+test("delivery accepts explicitly listed paths without promoting process files or examples", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-delivery-list-"));
+  try {
+    const outputs = ["图一.png", "图二.png", "result bundle.zip", "报告.pdf"];
+    const processFiles = ["生成脚本.py", "草稿.png", "参考.csv", "样例.png"];
+    for (const name of [...outputs, ...processFiles]) await fs.writeFile(path.join(cwd, name), name);
+    const session = { cwd, workflow: { changes: [...outputs, ...processFiles].map((name) => ({ path: name, created: true })) } };
+    const reply = [
+      "- `图一.png`：交付文件，是最终展示成果。",
+      "- `生成脚本.py`：过程文件。",
+      "",
+      "## 交付文件",
+      "- 思维导图图片：`图二.png`",
+      "  - 参考：`参考.csv`",
+      "- result bundle.zip",
+      "- 过程文件：`草稿.png`",
+      "- `不存在.png`",
+      "",
+      "## 验证结果",
+      "- `草稿.png`",
+      "**交付文件：** 报告.pdf",
+      "~~~md",
+      "交付文件：样例.png",
+      "~~~",
+      "普通提及 `参考.csv`"
+    ].join("\n");
+    const files = collectSessionFiles(session, reply);
+    assert.deepEqual(files.filter((file) => file.delivered).map((file) => file.name).sort(), outputs.sort());
+    assert.ok(processFiles.every((name) => files.some((file) => file.name === name && file.inProcess && !file.delivered)));
+    assert.deepEqual(collectSessionFiles({ cwd }, "Deliverables:\n1. \"result bundle.zip\"")
+      .filter((file) => file.delivered).map((file) => file.name), ["result bundle.zip"]);
+  } finally { await fs.rm(cwd, { recursive: true, force: true }); }
+});
+
+test("delivery accepts result headings, indented lists and multiple paths on one line", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-result-list-"));
+  try {
+    const outputs = ["可视化.png", "结果数据.csv", "result bundle.zip", "汇总报告.pdf", "最终交付.md"];
+    const processFiles = ["参考.csv", "草稿.png", "示例.md"];
+    for (const name of [...outputs, ...processFiles]) await fs.writeFile(path.join(cwd, name), name);
+    const session = { cwd, workflow: { changes: [...outputs, ...processFiles].map((name) => ({ path: name, created: true })) } };
+    const reply = [
+      "## 结果文件",
+      "  - `可视化.png`、`结果数据.csv`",
+      "  - 参考：`参考.csv`",
+      "",
+      "**过程文件：**",
+      "- `草稿.png`",
+      "",
+      "**输出文件：** \"result bundle.zip\" 和 汇总报告.pdf",
+      "- `最终交付.md`：最终结果文件。",
+      "    `示例.md`",
+      "- `不存在.pdf`"
+    ].join("\n");
+    const files = collectSessionFiles(session, reply);
+    assert.deepEqual(files.filter((file) => file.delivered).map((file) => file.name).sort(), outputs.sort());
+    assert.ok(processFiles.every((name) => files.some((file) => file.name === name && file.inProcess && !file.delivered)));
+  } finally { await fs.rm(cwd, { recursive: true, force: true }); }
+});
+
+test("delivery recognizes final reply formats and resolves only unambiguous file names", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-delivery-formats-"));
+  try {
+    await fs.mkdir(path.join(cwd, "outputs"));
+    await fs.mkdir(path.join(cwd, "other"));
+    for (const name of ["outputs/report.pdf", "outputs/table.csv", "outputs/report(v2).pdf", "outputs/report (final).pdf",
+      "outputs/duplicate.png", "other/duplicate.png", "draft.md", "sample.md"]) {
+      await fs.writeFile(path.join(cwd, name), name);
+    }
+    const session = { cwd, workflow: { changes: [{ path: "draft.md", created: true }] } };
+    const cases = [
+      ["## 结果文件：`report.pdf`", ["outputs/report.pdf"]],
+      ["## 生成的文件\n    - `report.pdf`", ["outputs/report.pdf"]],
+      ["## 结果文件\n| 文件 | 用途 |\n| --- | --- |\n| `report.pdf` | 汇总 |\n| table.csv | 数据 |", ["outputs/report.pdf", "outputs/table.csv"]],
+      ["已生成report.pdf，可以查看。", ["outputs/report.pdf"]],
+      ["已成功导出 `report.pdf` 和 `table.csv`。", ["outputs/report.pdf", "outputs/table.csv"]],
+      ["已生成报告文件：`report.pdf`。", ["outputs/report.pdf"]],
+      ["报告已保存到 `report.pdf`。", ["outputs/report.pdf"]],
+      ["已完成：`report.pdf`。", ["outputs/report.pdf"]],
+      ["已完成，文件路径：`report.pdf`。", ["outputs/report.pdf"]],
+      ["输出路径：`report.pdf`", ["outputs/report.pdf"]],
+      ["交付文件：report.pdf（说明）", ["outputs/report.pdf"]],
+      ["已生成 report.pdf.", ["outputs/report.pdf"]],
+      ["## 过程文件\n- [草稿](draft.md)\n\n最终交付：`report.pdf`", ["outputs/report.pdf"]],
+      ["## 最终交付\n以下文件可直接查看。\n- [x] `report.pdf`", ["outputs/report.pdf"]],
+      ["## 最终交付\n- **文件** `report.pdf`", ["outputs/report.pdf"]],
+      ["## 交付文件\n### 文档\n- `report.pdf`\n### 过程文件\n- [草稿](draft.md)\n### 数据\n- table.csv\n## 校验\n- `sample.md`",
+        ["outputs/report.pdf", "outputs/table.csv"]],
+      ["| 交付文件 | 过程文件 |\n| --- | --- |\n| `report.pdf` | [草稿](draft.md) |", ["outputs/report.pdf"]],
+      ["## 交付文件\n| `report.pdf` | 汇总 |", ["outputs/report.pdf"]],
+      ["[报告](outputs/report(v2).pdf)", ["outputs/report(v2).pdf"]],
+      ["[报告](outputs/report\\ \\(final\\).pdf)", ["outputs/report (final).pdf"]],
+      ["[报告][FILE]\n\n[file]: outputs/report.pdf\n[unused]: draft.md", ["outputs/report.pdf"]],
+      ["## 过程文件\n- [草稿](draft.md)\n\n## 结果文件\n- [报告](outputs/report.pdf)", ["outputs/report.pdf"]],
+      ["## 结果文件\n- 过程文件：[草稿](draft.md)\n- [报告](outputs/report.pdf)", ["outputs/report.pdf"]],
+      ["## 生成的文件\n- duplicate.png\n- outputs/table.csv", ["outputs/table.csv"]],
+      ["## 结果文件\n- `../report.pdf`\n- `other/report.pdf`\n- `outputs`", []],
+      ["| 文件 | 用途 |\n| --- | --- |\n| `draft.md` | 参考 |", []],
+      ["## 交付文件\n| 过程文件 | 参考资料 |\n| --- | --- |\n| [草稿](draft.md) | [样例](sample.md) |", []],
+      ["## 验证\n    - [草稿](draft.md)\n参考 `sample.md`。", []]
+    ] as const;
+    for (const [reply, expected] of cases) {
+      const files = collectSessionFiles(session, reply);
+      assert.deepEqual(files.filter((file) => file.delivered).map((file) => file.relativePath.replaceAll("\\", "/")).sort(), expected, reply);
+      assert.equal(files.find((file) => file.name === "draft.md")?.inProcess, true);
+    }
+  } finally { await fs.rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a completion line identifies the report without promoting other process files", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-delivery-report-"));
+  try {
+    const report = "智能体技术发布汇总报告.md";
+    const names = [report, "项目展示图.png", "生成项目展示图.py"];
+    for (const name of names) await fs.writeFile(path.join(cwd, name), name);
+    const session = { cwd, workflow: { changes: names.map((name) => ({ path: name, created: true })) } };
+    const reply = [
+      "已完成，报告文件：`智能体技术发布汇总报告.md`",
+      "",
+      "**内容结构：**",
+      "- 比较近期智能体技术。",
+      "",
+      "本次仅新增报告文件，未修改任何既有项目文件。"
+    ].join("\n");
+    const files = collectSessionFiles(session, reply);
+    assert.deepEqual(files.filter((file) => file.delivered).map((file) => file.name), [report]);
+    assert.equal(files.filter((file) => file.inProcess).length, names.length);
+    for (const text of [
+      "报告文件：`智能体技术发布汇总报告.md`",
+      "任务已完成。**报告文件：** `智能体技术发布汇总报告.md`",
+      "已完成，**交付文件：** `智能体技术发布汇总报告.md`"
+    ]) {
+      assert.deepEqual(collectSessionFiles(session, text).filter((file) => file.delivered).map((file) => file.name), [report]);
+    }
+    for (const text of [
+      "尚未完成，报告文件：`智能体技术发布汇总报告.md`",
+      "已完成，过程文件：`生成项目展示图.py`",
+      "已完成，报告文件：`不存在.md`"
+    ]) {
+      assert.deepEqual(collectSessionFiles(session, text).filter((file) => file.delivered), []);
+    }
+  } finally { await fs.rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a completion-only reply lists a unique file created in that turn", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-delivery-completed-"));
+  try {
+    await fs.writeFile(path.join(cwd, "report.pdf"), "result");
+    await fs.writeFile(path.join(cwd, "draft.md"), "draft");
+    const changes = [{ path: "draft.md", created: true }, { path: "report.pdf", created: true }];
+    const session = { cwd, workflow: { changes }, transcriptMessages: [{ role: "assistant", turnCreatedFiles: ["report.pdf"] }] };
+    const delivered = (current: Parameters<typeof collectSessionFiles>[0], reply: string) =>
+      collectSessionFiles(current, reply).filter((file) => file.delivered).map((file) => file.name);
+    assert.deepEqual(delivered(session, "已完成。"), ["report.pdf"]);
+    assert.deepEqual(delivered(session, "**已完成。**"), ["report.pdf"]);
+    assert.deepEqual(delivered(session, ""), []);
+    assert.deepEqual(delivered(session, "只是帮你检查一下。"), []);
+    assert.deepEqual(delivered({ cwd, workflow: { changes } }, "已完成。"), []);
+    assert.deepEqual(delivered({
+      ...session,
+      transcriptMessages: [{ role: "assistant", turnCreatedFiles: ["report.pdf", "draft.md"] }]
+    }, "已完成。"), []);
+  } finally { await fs.rm(cwd, { recursive: true, force: true }); }
+});

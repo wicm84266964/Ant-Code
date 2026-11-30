@@ -71,6 +71,73 @@ test("dashboard runtime runs a turn and writes shared session metadata", async (
   }
 });
 
+test("dashboard publishes listed result files live and after reopening a session", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-listed-results-"));
+  const reply = "## 最终交付\n以下文件可直接查看。\n\n### 报告\n  - [x] `报告.md`\n### 过程文件\n- [草稿](草稿.md)\n### 数据\n- `数据.csv`";
+  const server = await listen(createGateway(reply), "127.0.0.1", 0);
+  const env = mockGatewayEnv(server, { USERPROFILE: cwd, HOME: cwd });
+  try {
+    for (const name of ["报告.md", "数据.csv", "草稿.md"]) await fs.writeFile(path.join(cwd, name), name);
+    const runtime = createDashboardRuntime({ cwd, env });
+    await runtime.trustWorkspace();
+    const started = await runtime.startTurn({ prompt: "列出结果文件", quickMode: true, permissionMode: "plan" });
+    assert.equal(started.ok, true, started.error);
+    const events = await waitForEvent(runtime, started.sessionId, (event) => event.type === "run_state" && event.running === false);
+    const files = events.find((event) => event.type === "files_updated").files;
+    assert.deepEqual(files.filter((file) => file.delivered).map((file) => file.name).sort(), ["报告.md", "数据.csv"]);
+    const reopened = await createDashboardRuntime({ cwd, env }).readSession(started.sessionId);
+    assert.deepEqual(reopened.session.files.filter((file) => file.delivered).map((file) => file.name).sort(), ["报告.md", "数据.csv"]);
+  } finally {
+    await close(server);
+  }
+});
+
+test("dashboard publishes the report named in a completion line and restores it from the final reply", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-report-result-"));
+  const server = await listen(createWriteGateway("已完成，报告文件：`created.md`\n\n**内容结构：**\n- 汇总结果。"), "127.0.0.1", 0);
+  const env = mockGatewayEnv(server, { USERPROFILE: cwd, HOME: cwd });
+  try {
+    const runtime = createDashboardRuntime({ cwd, env });
+    await runtime.trustWorkspace();
+    const started = await runtime.startTurn({ prompt: "写一份汇总报告给我", quickMode: true, permissionMode: "fullAccess" });
+    assert.equal(started.ok, true, started.error);
+    const events = await waitForEvent(runtime, started.sessionId, (event) => event.type === "run_state" && event.running === false);
+    const files = events.find((event) => event.type === "files_updated").files;
+    assert.deepEqual(files.filter((file) => file.delivered).map((file) => file.name), ["created.md"]);
+    const reopened = await createDashboardRuntime({ cwd, env }).readSession(started.sessionId);
+    assert.deepEqual(reopened.session.files.filter((file) => file.delivered).map((file) => file.name), ["created.md"]);
+  } finally {
+    await close(server);
+  }
+});
+
+test("dashboard restores the file created by a completed turn without carrying it to the next turn", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-created-result-"));
+  const server = await listen(createWriteGateway("已完成。"), "127.0.0.1", 0);
+  const env = mockGatewayEnv(server, { USERPROFILE: cwd, HOME: cwd });
+  const delivered = (files) => files.filter((file) => file.delivered).map((file) => file.name);
+  try {
+    const runtime = createDashboardRuntime({ cwd, env });
+    await runtime.trustWorkspace();
+    const started = await runtime.startTurn({ prompt: "生成报告", quickMode: true, permissionMode: "fullAccess" });
+    assert.equal(started.ok, true, started.error);
+    const firstEvents = await waitForEvent(runtime, started.sessionId, (event) => event.type === "run_state" && event.running === false);
+    assert.equal(await fs.readFile(path.join(cwd, "created.md"), "utf8"), "alpha\nbeta");
+    assert.deepEqual(delivered(firstEvents.find((event) => event.type === "files_updated").files), ["created.md"]);
+    assert.deepEqual(delivered((await runtime.readSession(started.sessionId)).session.files), ["created.md"]);
+
+    const restored = createDashboardRuntime({ cwd, env });
+    assert.deepEqual(delivered((await restored.readSession(started.sessionId)).session.files), ["created.md"]);
+    const continued = await restored.startTurn({ sessionId: started.sessionId, prompt: "确认任务", quickMode: true, permissionMode: "plan" });
+    assert.equal(continued.ok, true, continued.error);
+    const nextEvents = await waitForEvent(restored, started.sessionId, (event) => event.type === "run_state" && event.running === false);
+    assert.deepEqual(delivered(nextEvents.find((event) => event.type === "files_updated").files), []);
+    assert.deepEqual(delivered((await restored.readSession(started.sessionId)).session.files), []);
+  } finally {
+    await close(server);
+  }
+});
+
 test("dashboard runtime force-releases a turn when an interrupted gateway request hangs", async () => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-runtime-"));
   const server = await listen(createHangingGateway(), "127.0.0.1", 0);
@@ -565,6 +632,65 @@ test("dashboard quick mode is captured per queued turn and denies unadvertised a
     assert.ok(requests[2].tools.some((tool) => tool.name === "agent_run"));
   } finally {
     release.resolve();
+    await close(server);
+  }
+});
+
+test("dashboard quick sources survive reload and keep the full answer in model context", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-quick-sources-"));
+  const requests = [];
+  const passage = "The trial observed an improvement only in adults.";
+  const answer = "改善只出现在成人样本中。";
+  const server = await listen(http.createServer(async (req, res) => {
+    if (req.url === "/study") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<html><body><p>${passage}</p></body></html>`);
+      return;
+    }
+    const body = await readDashboardRequestJson(req);
+    requests.push(body);
+    const fetchStudy = body.toolResults.length === 0 && requests.length === 1;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      id: "reply",
+      content: fetchStudy ? [] : [{ type: "text", text: body.toolResults.length ? `${answer}[source:1]` : "继续解释。" }],
+      toolCalls: fetchStudy ? [{ id: "study-fetch", name: "web_fetch", input: { url: studyUrl } }] : [],
+      stopReason: fetchStudy ? "tool_calls" : "stop"
+    }));
+  }), "127.0.0.1", 0);
+  const studyUrl = `http://127.0.0.1:${server.address().port}/study`;
+  const env = mockGatewayEnv(server, { USERPROFILE: cwd, HOME: cwd });
+  try {
+    await fs.writeFile(path.join(cwd, "lab-agent.config.json"), JSON.stringify({
+      web: { fetchProvider: "builtin" }
+    }));
+    const runtime = createDashboardRuntime({ cwd, env });
+    await runtime.trustWorkspace();
+    const started = await runtime.startTurn({ prompt: "查阅研究", permissionMode: "plan", quickMode: true });
+    assert.equal(started.ok, true, started.error);
+    const events = await waitForEvent(runtime, started.sessionId, (event) => event.type === "run_state" && event.running === false);
+    const final = events.find((event) => event.type === "assistant_final");
+    assert.match(final.sourceAppendix, /The trial observed an improvement only in adults\./);
+    assert.ok(final.sourceAppendix.includes(studyUrl));
+    assert.equal(final.text, `${answer}［1］\n\n${final.sourceAppendix}`);
+    assert.match(JSON.stringify(requests[1].toolResults), /\[source:1\]/);
+
+    const reopened = createDashboardRuntime({ cwd, env });
+    const { session } = await reopened.readSession(started.sessionId);
+    const stored = session.transcript.at(-1);
+    assert.equal(stored.sourceAppendix, final.sourceAppendix);
+    assert.equal(transcriptText(stored), final.text);
+
+    const continued = await reopened.startTurn({ sessionId: started.sessionId, prompt: "继续解释", permissionMode: "plan", quickMode: true });
+    assert.equal(continued.ok, true, continued.error);
+    await waitForEvent(reopened, started.sessionId, (event) => event.type === "run_state" && event.running === false);
+    const previousAnswer = requests[2].messages.find((message) => requestMessageText(message) === final.text);
+    assert.ok(previousAnswer);
+    assert.equal(previousAnswer.sourceAppendix, undefined);
+    assert.ok(requests[2].messages.some((message) => (
+      message.role === "tool" && requestMessageText(message).includes("[source:1]")
+    )));
+  } finally {
     await close(server);
   }
 });

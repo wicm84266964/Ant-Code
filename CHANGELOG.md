@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.0.36 - 2026-11-30
+
+- TUI 和 Dashboard 的新会话默认使用快速模式。TUI 支持 `/mode high`、`/mode quick` 和 `/mode`，Dashboard 可在输入区切换高性能模式。排队消息沿用提交时的选择。
+- Dashboard 将自动附加的出处和摘录收进「思考过程」。正文保留引用编号，续聊仍读取完整回复和工具结果。
+- 「交付文件」支持报告标签、分组和勾选清单、结果表格及引用式文件链接。回复仅确认完成且本轮仅记录一份新建文件时，交付栏可自动补入。
+- 已有配置和会话无需迁移。升级后完整重启 TUI、CLI 和 Dashboard。包含 GitHub 源码和 [2.0.36 中文说明](docs/releases/2.0.36-quick-mode-and-deliverables_zh.md)。
+
 ## 2.0.35 - 2026-11-23
 
 已于北京时间 2026-11-23 19:01:17 发布稳定版 [v2.0.35](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.0.35)。标签指向 `8915e3ebc91e6d31735324ca57145306338e86a5`，功能经 [PR #99](https://github.com/wicm84266964/Ant-Code/pull/99) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/45160078053)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/45160731327) 和[官方发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/45161302787) 均通过。

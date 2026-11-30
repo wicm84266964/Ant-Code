@@ -165,6 +165,7 @@ import {
   type TuiInspectorItem,
   type TuiQuestionAnswer,
   type TuiRunPromptInput,
+  type TuiQueuedPrompt,
   type TuiRuntimeEvent,
   type TuiSessionRecord,
   type TuiStreamState,
@@ -242,6 +243,8 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [terminalSize, setTerminalSize] = useState(() => readTerminalSize(stdout));
   const [entries, setEntries] = useState(() => initialEntries(props.session));
   const [activeModel, setActiveModel] = useState(props.session.model);
+  const [highPerformanceMode, setHighPerformanceMode] = useState(false);
+  const highPerformanceSessions = useRef(new Set<string>());
   const [inputBuffer, setInputBuffer] = useState("");
   const [inputCursor, setInputCursor] = useState(0);
   const [questionBuffer, setQuestionBuffer] = useState("");
@@ -278,7 +281,7 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [fileMentionCandidates, setFileMentionCandidates] = useState<FileMentionCandidate[]>([]);
   const [fileMentionIndex, setFileMentionIndex] = useState(0);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
-  const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
+  const [queuedPrompts, setQueuedPrompts] = useState<TuiQueuedPrompt[]>([]);
   const [queuePanelIndex, setQueuePanelIndex] = useState(0);
   const [sessionRecords, setSessionRecords] = useState<TuiSessionRecord[]>([]);
   const [sessionPickerIndex, setSessionPickerIndex] = useState(0);
@@ -301,10 +304,11 @@ export function useTuiAppCore(props: TuiAppProps) {
   const commandPanelKindRef = useRef<string | null>(null);
   const entryIdCounterRef = useRef(0);
   const sessionApprovals = useRef(new Set<string>());
-  const queuedPromptsRef = useRef<string[]>([]);
+  const queuedPromptsRef = useRef<TuiQueuedPrompt[]>([]);
   const runPromptDirectRef = useRef<((prompt: TuiRunPromptInput) => unknown) | null>(null);
   const currentTurnAbortRef = useRef<AbortController | null>(null);
   const currentTurnPromptRef = useRef("");
+  const currentTurnQuickModeRef = useRef(false);
   const pendingGuideInterruptRef = useRef<{ kind: "stop" | "guide"; guidance?: string } | null>(null);
   const pendingGoalContinueRef = useRef<{ prompt?: string; displayPrompt?: string; kind?: string } | null>(null);
   const lastTurnStatusRef = useRef("completed");
@@ -863,6 +867,9 @@ export function useTuiAppCore(props: TuiAppProps) {
     setEntries,
     activeModel,
     setActiveModel,
+    highPerformanceMode,
+    setHighPerformanceMode,
+    highPerformanceSessions,
     inputBuffer,
     setInputBuffer,
     inputCursor,
@@ -982,6 +989,7 @@ export function useTuiAppCore(props: TuiAppProps) {
     runPromptDirectRef,
     currentTurnAbortRef,
     currentTurnPromptRef,
+    currentTurnQuickModeRef,
     pendingGuideInterruptRef,
     pendingGoalContinueRef,
     lastTurnStatusRef,

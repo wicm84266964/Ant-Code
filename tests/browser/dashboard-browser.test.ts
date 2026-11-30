@@ -117,28 +117,100 @@ test("composer accepts PNG without MIME and sends PDF page ranges on desktop and
   }
 });
 
-test("composer sends the selected quick mode on desktop and mobile", async () => {
-  for (const width of [390, 1280]) {
+test("composer remembers high performance separately for each session on desktop and mobile", async () => {
+  for (const width of [320, 1280]) {
     await withDashboardPage({ width, height: 900 }, async (page) => {
       const sent = [];
+      let createdSessionId = "";
       await page.route("**/api/turns", async (route) => {
         sent.push(route.request().postDataJSON());
-        await route.fulfill({ status: 400, json: { ok: false, error: "test capture" } });
+        if (createdSessionId) {
+          const sessionId = createdSessionId;
+          createdSessionId = "";
+          await route.fulfill({ json: { ok: true, sessionId, running: false } });
+        } else {
+          await route.fulfill({ status: 400, json: { ok: false, error: "test capture" } });
+        }
       });
-      const quick = page.getByRole("button", { name: "快速模式", exact: true });
-      assert.equal(await quick.getAttribute("aria-pressed"), "false");
-      await page.locator("#prompt-input").fill("快速查询");
-      for (const enabled of [true, false]) {
-        await quick.click();
-        assert.equal(await quick.getAttribute("aria-pressed"), String(enabled));
+      const highPerformance = page.getByRole("button", { name: "高性能模式", exact: true });
+      const showSessions = async () => {
+        if (width < 1200) await page.locator('#responsive-navigation [data-dashboard-view="sessions"]').click();
+      };
+      const selectSession = async (title) => {
+        await showSessions();
+        await page.locator(".thread-open", { hasText: title }).click();
+        await page.locator(".thread-item.active .thread-title", { hasText: title }).waitFor({ state: "attached" });
+      };
+      const newTask = async () => {
+        await showSessions();
+        await page.locator("#new-task").click();
+      };
+      const send = async (quickMode, sessionId, goalMode = false) => {
+        await page.locator("#prompt-input").fill("检查发送模式");
         await Promise.all([
           page.waitForResponse((response) => response.url().endsWith("/api/turns")),
           page.locator("#send-button").click()
         ]);
-      }
-      assert.deepEqual(sent.map((body) => body.quickMode), [true, false]);
+        assert.equal(sent.at(-1).quickMode, quickMode);
+        assert.equal(sent.at(-1).sessionId, sessionId);
+        assert.equal(sent.at(-1).goalMode, goalMode);
+      };
+      const reload = async (title) => {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        if (title) {
+          await page.locator(".thread-item.active .thread-title", { hasText: title }).waitFor({ state: "attached" });
+        } else {
+          await page.locator(".thread-open", { hasText: "Session A" }).waitFor({ state: "attached" });
+        }
+      };
+
+      await page.evaluate(() => localStorage.setItem("ant-code-dashboard-high-performance-mode", "true"));
+      await reload();
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "false");
+      await send(true, null);
+      await highPerformance.click();
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "true");
+      await send(false, null);
       assert.notEqual(sent[0].requestId, sent[1].requestId);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await assertNoPageOverflow(page, `high performance at ${width}px`);
+      assert.ok(await highPerformance.evaluate((button) => (
+        button.getBoundingClientRect().right <= button.closest(".mode-cluster").getBoundingClientRect().right
+      )));
+
+      await reload();
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "true");
+      createdSessionId = "session-a";
+      await send(false, null);
+      await page.locator(".thread-item.active .thread-title", { hasText: "Session A" }).waitFor({ state: "attached" });
+      await reload("Session A");
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "true");
+      await selectSession("Session B");
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "false");
+      await send(true, "session-b");
+      await selectSession("Session A");
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "true");
+      await send(false, "session-a");
+      await newTask();
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "false");
+      await reload();
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "false");
+      await send(true, null);
+
+      await page.route("**/api/sessions/session-b", async (route) => {
+        const response = await route.fetch();
+        const data = await response.json();
+        data.session.goal = { enabled: true, text: "Goal fixture", status: "paused" };
+        await route.fulfill({ response, json: data });
+      });
+      await selectSession("Session B");
+      assert.equal(await highPerformance.isDisabled(), true);
+      await send(false, "session-b", true);
+      await selectSession("Session A");
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "true");
+      assert.equal(await highPerformance.isEnabled(), true);
+      await highPerformance.click();
+      await reload("Session A");
+      assert.equal(await highPerformance.getAttribute("aria-pressed"), "false");
     });
   }
 });
@@ -1824,6 +1896,76 @@ test("late session A response cannot replace the last selected session B", async
     assert.equal(await page.locator(".message.assistant .message-body", { hasText: "SESSION_A_STALE" }).count(), 0);
     assert.match(await page.locator(".thread-item.active .thread-title").textContent(), /Session B/);
   });
+});
+
+test("quick mode sources fold into the same thinking process live and after reload", async () => {
+  const sessionId = "session-b";
+  const passage = "The original passage only describes adults.";
+  const answer = "结果见正文［1］。 [模型正文链接](https://example.org/related)";
+  const sourceAppendix = `［1］网页正文 · [出处](https://example.org/trial)\n\n\`\`\`quote\n${passage}\n\`\`\``;
+  const text = `${answer}\n\n${sourceAppendix}`;
+  runtime.activeSessionIds.add(sessionId);
+  try {
+    await withDashboardPage({ width: 1280, height: 900 }, async (page) => {
+      await page.locator(".thread-open", { hasText: "Session B" }).click();
+      await page.waitForFunction(() => globalThis.__dashboardEventSources?.length > 0);
+      await page.evaluate(({ text, sourceAppendix }) => {
+        const source = globalThis.__dashboardEventSources.at(-1);
+        source.emit("dashboard", { type: "assistant_final", sequence: 1, text, sourceAppendix });
+      }, { text, sourceAppendix });
+
+      const body = page.locator(".message.assistant .message-body", { hasText: "结果见正文" });
+      const process = page.locator("details.draft-summary");
+      const sourceLink = process.getByRole("link", { name: "出处" });
+      const verify = async () => {
+        await body.waitFor();
+        assert.match(await body.textContent(), /结果见正文［1］/);
+        assert.equal(await body.getByRole("link", { name: "模型正文链接" }).getAttribute("href"), "https://example.org/related");
+        assert.equal(await body.locator("blockquote").count(), 0);
+        assert.equal(await process.count(), 1);
+        assert.equal(await process.getAttribute("open"), null);
+        assert.equal(await process.getByText(passage).isVisible(), false);
+        await process.locator("summary", { hasText: "思考过程" }).click();
+        assert.equal(await sourceLink.getAttribute("href"), "https://example.org/trial");
+        assert.equal(await process.getByText("引用来源").isVisible(), true);
+        assert.equal(await process.locator("blockquote").textContent(), passage);
+      };
+      await verify();
+
+      runtime.transcriptOverrides.set(sessionId, [
+        { role: "assistant", thinkingProcess: true, content: "查阅网页原文。" },
+        { role: "assistant", content: text, sourceAppendix }
+      ]);
+      await page.reload();
+      await verify();
+      assert.equal(await process.getByText("查阅网页原文。").isVisible(), true);
+
+      const previousReply = [
+        "结论见正文［1］［2］。 [正文中的参考链接](https://example.org/background)",
+        "> 正文引用应保留",
+        "［1］网页正文 · [出处](https://example.org/first)\n\n```quote\n第一段网页正文\n```",
+        "［2］网页正文 · [出处](https://example.org/second)\n\n```quote\n第二段网页正文\n```"
+      ].join("\r\n\r\n");
+      runtime.transcriptOverrides.set(sessionId, [
+        { role: "assistant", thinkingProcess: true, content: "历史工具活动。" },
+        { role: "assistant", content: previousReply }
+      ]);
+      await page.reload();
+      const historicalBody = page.locator(".message.assistant .message-body", { hasText: "结论见正文" });
+      await historicalBody.waitFor();
+      assert.equal(await historicalBody.locator("blockquote").count(), 1);
+      assert.equal(await historicalBody.getByRole("link", { name: "出处" }).count(), 0);
+      assert.equal(await historicalBody.getByRole("link", { name: "正文中的参考链接" }).count(), 1);
+      assert.equal(await process.count(), 1);
+      assert.equal(await process.getAttribute("open"), null);
+      await process.locator("summary", { hasText: "思考过程" }).click();
+      assert.deepEqual(await process.locator("blockquote").allTextContents(), ["第一段网页正文", "第二段网页正文"]);
+      assert.equal(await process.getByText("历史工具活动。").isVisible(), true);
+    }, { fakeEventSource: true });
+  } finally {
+    runtime.transcriptOverrides.delete(sessionId);
+    runtime.activeSessionIds.delete(sessionId);
+  }
 });
 
 test("shutdown dialog traps focus, closes on Escape, and restores its trigger", async () => {

@@ -95,6 +95,9 @@ export async function runSlashCommand(options: SlashCommandOptions) {
   if (lowerName === "help") {
     return formatCommandList();
   }
+  if (lowerName === "mode") {
+    return "请在 TUI 中使用 /mode quick 或 /mode high。";
+  }
 
   if (lowerName === "status") {
     const json = options.command.args.includes("--json");

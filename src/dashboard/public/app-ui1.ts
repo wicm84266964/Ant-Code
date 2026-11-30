@@ -1,4 +1,5 @@
 import { bindPromptRail } from "./prompt-rail.ts";
+import { readHighPerformanceMode, saveHighPerformanceMode, saveDraftHighPerformanceMode } from "./app-core.ts";
 import { bindSourceUpdateUI } from "./source-update.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { bindThreadScrollbar, classifyComposerFile, clearContentSearch, composerHasOutboundContent, searchSessionContent } from "./app-ui2.ts";
@@ -13,6 +14,8 @@ let pendingAttachmentReads = 0;
 
 export async function init() {
   restorePreviewWidth();
+  state.highPerformanceMode = readHighPerformanceMode(null);
+  renderGoalControls();
   bindEvents();
   observeRunStatus();
   await bootstrapDashboard();
@@ -264,8 +267,9 @@ export function bindEvents() {
   });
   els.permissionMode.addEventListener("keydown", handlePermissionModeKeydown);
   els.goalMode?.addEventListener("click", () => requestGoalMode());
-  els.quickMode?.addEventListener("click", () => {
-    state.quickMode = !state.quickMode;
+  els.highPerformanceMode?.addEventListener("click", () => {
+    state.highPerformanceMode = !state.highPerformanceMode;
+    saveHighPerformanceMode(state.currentSessionId, state.highPerformanceMode);
     renderGoalControls();
   });
   els.preview.addEventListener("click", handleLocalFileOpenClick);
@@ -768,11 +772,10 @@ function syncPromptPlaceholder() {
 
 export function renderGoalControls() {
   const enabled = state.goal.enabled === true;
-  if (enabled) state.quickMode = false;
-  if (els.quickMode) {
-    els.quickMode.disabled = enabled;
-    els.quickMode.setAttribute("aria-pressed", String(state.quickMode));
-    els.quickMode.title = enabled ? "退出 Goal 后可使用快速模式" : "快速模式";
+  if (els.highPerformanceMode) {
+    els.highPerformanceMode.disabled = enabled;
+    els.highPerformanceMode.setAttribute("aria-pressed", String(state.highPerformanceMode));
+    els.highPerformanceMode.title = enabled ? "退出 Goal 后可切换模式" : "允许调用子智能体";
   }
   const readonlyLocked = state.sessionStatus?.readonlyLocked === true || state.trust?.readonlyLocked === true;
   if (els.goalMode) {
@@ -1019,6 +1022,7 @@ export function adoptGoalRunResult(result: DashboardApiResult) {
   renderQueuePanel();
   const previousSessionId = state.currentSessionId;
   if (result.sessionId) {
+    if (!previousSessionId) saveDraftHighPerformanceMode(result.sessionId);
     state.currentSessionId = result.sessionId;
     rememberCurrentSession(result.sessionId);
     if (previousSessionId !== result.sessionId) {

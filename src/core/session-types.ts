@@ -78,6 +78,8 @@ export type SessionMessage = {
   interruptedDraft?: boolean;
   thinkingProcess?: boolean;
   processItems?: Array<{ kind: "draft" | "tool"; title: string; text: string; status?: string }>;
+  sourceAppendix?: string;
+  turnCreatedFiles?: string[];
   toolActivity?: boolean;
   toolStatus?: string;
   toolDetail?: string;

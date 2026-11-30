@@ -507,6 +507,7 @@ export type DashboardStreamEvent = {
   changeStats?: DashboardTurnChangeStats;
   queuedKind?: string;
   text?: string;
+  sourceAppendix?: string;
   attachments?: unknown[];
   goal?: DashboardUiState["goal"] | Record<string, unknown>;
   permission?: { mode?: string; [key: string]: unknown };
@@ -578,7 +579,7 @@ export type DashboardUiState = {
   eventStaleTimer: ReturnType<typeof setTimeout> | null;
   lastEventAt: number;
   permissionMode: string;
-  quickMode: boolean;
+  highPerformanceMode: boolean;
   goal: {
     enabled: boolean;
     status: string;
@@ -782,7 +783,7 @@ export const state: DashboardUiState = {
   eventStaleTimer: null,
   lastEventAt: 0,
   permissionMode: "plan",
-  quickMode: false,
+  highPerformanceMode: false,
   goal: {
     enabled: false,
     status: "off",
@@ -978,7 +979,7 @@ export const els = {
   sendButton: document.querySelector("#send-button"),
   permissionMode: document.querySelector("#permission-mode"),
   goalMode: document.querySelector("#goal-mode"),
-  quickMode: document.querySelector<HTMLButtonElement>("#quick-mode"),
+  highPerformanceMode: document.querySelector<HTMLButtonElement>("#high-performance-mode"),
   goalConfirmPanel: document.querySelector("#goal-confirm-panel"),
   goalTextPanel: document.querySelector("#goal-text-panel"),
   goalStatusBar: document.querySelector("#goal-status-bar"),
@@ -1076,4 +1077,35 @@ export const PREVIEW_WIDTH_DEFAULT = 360;
 export const PREVIEW_WIDTH_MIN = 300;
 export const PREVIEW_WIDTH_MAX = 640;
 export const PREVIEW_WORKSPACE_MIN = 520;
+
+const HIGH_PERFORMANCE_MODE_STORAGE_PREFIX = "ant-code-dashboard-high-performance-mode:";
+const highPerformanceModes = new Set<string>();
+
+export function readHighPerformanceMode(sessionId: string | null): boolean {
+  const key = HIGH_PERFORMANCE_MODE_STORAGE_PREFIX + (sessionId ?? "draft");
+  try {
+    const storage = sessionId ? window.localStorage : window.sessionStorage;
+    return storage.getItem(key) === "true";
+  } catch {
+    return highPerformanceModes.has(key);
+  }
+}
+
+export function saveHighPerformanceMode(sessionId: string | null, enabled: boolean) {
+  const key = HIGH_PERFORMANCE_MODE_STORAGE_PREFIX + (sessionId ?? "draft");
+  if (enabled) highPerformanceModes.add(key);
+  else highPerformanceModes.delete(key);
+  try {
+    const storage = sessionId ? window.localStorage : window.sessionStorage;
+    if (enabled) storage.setItem(key, "true");
+    else storage.removeItem(key);
+  } catch {
+    // Keep the preference in memory when browser storage is unavailable.
+  }
+}
+
+export function saveDraftHighPerformanceMode(sessionId: string) {
+  saveHighPerformanceMode(sessionId, state.highPerformanceMode);
+  saveHighPerformanceMode(null, false);
+}
 
