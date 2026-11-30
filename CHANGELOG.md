@@ -4,6 +4,10 @@
 
 ## 2.0.36 - 2026-11-30
 
+已于北京时间 2026-11-30 12:08:45 发布稳定版 [v2.0.36](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.0.36)。标签指向 `e09cd6f83174ca21a3bb7e7a2c5f2a47f8352126`，功能经 [PR #101](https://github.com/wicm84266964/Ant-Code/pull/101) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46350605225)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46350986422) 和[官方发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/46351353408) 均通过。
+
+开发仓与正式仓的 Windows 完整发布门禁均通过。按 Node 运行器口径，单元与集成 1,627 项、浏览器 47 项，无失败、取消或跳过。跨仓校验通过，包含 44 个字节一致文件和 8 项排除差异。两仓的重复覆盖只计一次。
+
 - TUI 和 Dashboard 的新会话默认使用快速模式。TUI 支持 `/mode high`、`/mode quick` 和 `/mode`，Dashboard 可在输入区切换高性能模式。排队消息沿用提交时的选择。
 - Dashboard 将自动附加的出处和摘录收进「思考过程」。正文保留引用编号，续聊仍读取完整回复和工具结果。
 - 「交付文件」支持报告标签、分组和勾选清单、结果表格及引用式文件链接。回复仅确认完成且本轮仅记录一份新建文件时，交付栏可自动补入。
