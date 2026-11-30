@@ -130,7 +130,7 @@ function renderFileToolbar() {
     button.addEventListener("click", () => {
       state.fileCategory = category;
       cancelScopedRequest("file");
-      resetPreview(category === "process" ? "文件改写和图片动态会显示在这里" : "最终回复明确链接的文件会显示在这里");
+      resetPreview(category === "process" ? "文件改写和图片动态会显示在这里" : "最终回复列出的交付文件会显示在这里");
       renderFiles();
       const first = visibleActivityFiles(state.files, category)[0];
       if (first?.relativePath) void openFile(first.relativePath, { automatic: true });
@@ -164,7 +164,7 @@ export function applySessionFiles(files: DashboardFile[] | null | undefined, opt
     void openFile(next.relativePath, { automatic: true });
     return;
   }
-  if (!state.previewPath) resetPreview(state.fileCategory === "delivery" ? "最终回复明确链接的文件会显示在这里" : "文件改写和图片动态会显示在这里");
+  if (!state.previewPath) resetPreview(state.fileCategory === "delivery" ? "最终回复列出的交付文件会显示在这里" : "文件改写和图片动态会显示在这里");
   syncFileListSelection();
 }
 

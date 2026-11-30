@@ -558,7 +558,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
             const result = promoteQueuedPrompt(queuedPromptsRef.current, current.queuePanelIndex);
             setQueueState(result.prompts, result.index);
             if (result.promoted) {
-              addEntry("queue", "提示已提升", result.promoted);
+              addEntry("queue", "提示已提升", result.promoted.prompt);
             }
             return;
           }
@@ -567,7 +567,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
           if (result.prompt) {
             setCommandPanel(null);
             setCommandPanelOffset(0);
-            addEntry("queue", "正在运行选中提示", result.prompt);
+            addEntry("queue", "正在运行选中提示", result.prompt.prompt);
             void runPromptDirect(result.prompt);
           }
           return;
@@ -576,7 +576,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
           const result = removeQueuedPrompt(queuedPromptsRef.current, current.queuePanelIndex);
           setQueueState(result.prompts, result.index);
           if (result.removed) {
-            addEntry("queue", "提示已删除", result.removed);
+            addEntry("queue", "提示已删除", result.removed.prompt);
           }
           return;
         }
@@ -584,7 +584,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
           const result = promoteQueuedPrompt(queuedPromptsRef.current, current.queuePanelIndex);
           setQueueState(result.prompts, result.index);
           if (result.promoted) {
-            addEntry("queue", "提示已提升", result.promoted);
+            addEntry("queue", "提示已提升", result.promoted.prompt);
           }
           return;
         }

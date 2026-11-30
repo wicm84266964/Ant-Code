@@ -56,9 +56,10 @@ test("quick mode preserves the summary and inserts only selected source quotes",
   sources.collect("web_search", {}, { ok: true, result: { results: [
     { title: "Search hit", url: "https://example.org/article", snippet: "The method improved the measured outcome." }
   ] } });
-  const snippet = sources.render("摘要提到测量值有改善。[source:1]");
+  const { text: snippet, sourceAppendix: snippetAppendix } = sources.render("摘要提到测量值有改善。[source:1]");
   assert.match(snippet, /^摘要提到测量值有改善。［1］/);
   assert.match(snippet, /引用来自搜索摘要，正文待核实/);
+  assert.equal(snippet, `摘要提到测量值有改善。［1］\n\n${snippetAppendix}`);
   assert.doesNotMatch(snippet, /网页正文/);
 
   const passage = "The method improved outcomes in adults only. The effect was uncertain after 90 days.";
@@ -77,9 +78,13 @@ test("quick mode preserves the summary and inserts only selected source quotes",
       "Error executing tool fetch: robots.txt restricts access.\n\nUser-agent: *\nDisallow: /downloads"
   } });
   assert.deepEqual(failed, []);
-  assert.equal(sources.render("这个结论还有待确认。[source:900]"), "这个结论还有待确认。");
-  const citation = sources.render("只在成人群体中观察到改善。[source:2] 另见数据页。[source:3] 重复引用。[source:2] [source:4]");
+  assert.deepEqual(sources.render("这个结论还有待确认。[source:900]"), {
+    text: "这个结论还有待确认。",
+    sourceAppendix: ""
+  });
+  const { text: citation, sourceAppendix } = sources.render("只在成人群体中观察到改善。[source:2] 另见数据页。[source:3] 重复引用。[source:2] [source:4]");
   const html = renderMarkdown(citation);
+  assert.equal(citation, `只在成人群体中观察到改善。［1］ 另见数据页。［2］ 重复引用。［1］\n\n${sourceAppendix}`);
   assert.match(html, /只在成人群体中观察到改善。［1］ 另见数据页。［2］ 重复引用。［1］/);
   assert.match(html, /href="https:\/\/doi.org\/10.1234\/study"/);
   assert.ok(html.includes(`<blockquote><p>${passage}</p></blockquote>`));

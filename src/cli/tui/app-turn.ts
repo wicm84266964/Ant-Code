@@ -464,12 +464,19 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     onSessionEvent,
     onAntEvent
   } = s;
-  const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string } = {}) => {
-    const runSessionTurnWithGoal = async (turnPrompt: string, turnOptions: { displayPrompt?: string } = {}) => {
+  const { highPerformanceSessions, setHighPerformanceMode, currentTurnQuickModeRef } = s;
+  const shouldUseQuickMode = useCallback(() =>
+    !highPerformanceSessions.current.has(sessionRef.current.id) && !sessionRef.current.goal?.enabled,
+  [highPerformanceSessions, sessionRef]);
+  const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string; quickMode?: boolean } = {}) => {
+    const runSessionTurnWithGoal = async (turnPrompt: string, turnOptions: { displayPrompt?: string; quickMode?: boolean } = {}) => {
       lastTurnStatusRef.current = "completed";
+      const quickMode = turnOptions.quickMode === true && !sessionRef.current.goal?.enabled;
+      currentTurnQuickModeRef.current = quickMode;
       const result = await runSessionTurn(sessionRef.current, {
         prompt: turnPrompt,
         displayPrompt: turnOptions.displayPrompt,
+        quickMode,
         env: props.env,
         signal,
         approvalCallback: askApproval,
@@ -548,6 +555,26 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     if (slashCommand) {
       addEntry("command", `/${slashCommand.name}`, slashCommand.raw);
       const lowerName = slashCommand.name.toLowerCase();
+      if (lowerName === "mode") {
+        const selected = slashCommand.args[0]?.toLowerCase();
+        const id = sessionRef.current.id;
+        if (slashCommand.args.length === 0) {
+          const label = sessionRef.current.goal?.enabled ? "高性能（Goal）"
+            : highPerformanceSessions.current.has(id) ? "高性能" : "快速";
+          addEntry("output", "执行模式", label);
+        } else if (slashCommand.args.length !== 1 || (selected !== "quick" && selected !== "high")) {
+          addEntry("output", "执行模式", "/mode quick | /mode high");
+        } else {
+          const high = selected === "high";
+          if (high) highPerformanceSessions.current.add(id);
+          else highPerformanceSessions.current.delete(id);
+          setHighPerformanceMode(high);
+          const label = high ? "高性能" : "快速";
+          const scope = sessionRef.current.goal?.enabled ? "退出 Goal 后使用" : "后续新消息使用";
+          addEntry("output", "执行模式", scope + label + "模式");
+        }
+        return;
+      }
       if (lowerName === "help" && slashCommand.args.length === 0) {
         openCommandPanel(createHelpPanel());
         pushInspector(makeInspector("帮助", "/help", "已打开命令帮助面板。", "context"), { focus: false });
@@ -778,8 +805,8 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       checkpointMessagesLength: sessionRef.current.messages.length,
       turnIndex: sessionRef.current.turnCount + 1
     });
-    await runSessionTurnWithGoal(prompt);
-  }, [activity, addEntry, askApproval, askUser, cancelBackgroundSubagent, clearContextNow, guideActiveTurn, interruptCurrentTurn, loadTaskRecords, modelOptions, onAntEvent, onSessionEvent, openCommandPanel, openLogsPanel, openQueuePanel, openResumeChunkPanel, openResumePanel, openSessionsPanel, props.cwd, props.env, pushInspector, replaceSession, startBackgroundSubagent, summarizeInfo, switchModel, trusted]);
+    await runSessionTurnWithGoal(prompt, { quickMode: turn.quickMode });
+  }, [activity, addEntry, askApproval, askUser, cancelBackgroundSubagent, clearContextNow, currentTurnQuickModeRef, guideActiveTurn, highPerformanceSessions, interruptCurrentTurn, loadTaskRecords, modelOptions, onAntEvent, onSessionEvent, openCommandPanel, openLogsPanel, openQueuePanel, openResumeChunkPanel, openResumePanel, openSessionsPanel, props.cwd, props.env, pushInspector, replaceSession, setHighPerformanceMode, startBackgroundSubagent, summarizeInfo, switchModel, trusted]);
 
   const confirmTrust = useCallback(async () => {
     if (trustStatus === "saving") {
@@ -802,20 +829,21 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   }, [addEntry, props.cwd, props.env, trustStatus]);
 
   const queuePrompt = useCallback((prompt: string) => {
-    const nextPrompts = [...queuedPromptsRef.current, prompt].slice(-20);
+    const nextPrompts = [...queuedPromptsRef.current, { prompt, quickMode: shouldUseQuickMode() }].slice(-20);
     setQueueState(nextPrompts, nextPrompts.length - 1);
     addEntry("queue", "提示已排队", prompt);
-  }, [addEntry, setQueueState]);
+  }, [addEntry, setQueueState, shouldUseQuickMode]);
 
   const runPromptDirect = useCallback(async function runPromptDirect(prompt: TuiRunPromptInput) {
     const item = prompt && typeof prompt === "object"
       ? prompt
-      : { prompt: String(prompt ?? ""), kind: "prompt" };
+      : { prompt: String(prompt ?? ""), quickMode: shouldUseQuickMode() };
     cancelIdleWakeContinuation(sessionRef.current.id);
     setBusy(true);
     const controller = new AbortController();
     currentTurnAbortRef.current = controller;
     currentTurnPromptRef.current = String(item.prompt ?? "");
+    currentTurnQuickModeRef.current = false;
     try {
       await handlePrompt(item.prompt ?? "", controller.signal, item);
     } catch (error) {
@@ -846,7 +874,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       setQueueState(rest, 0);
       if (nextPrompt) {
         pendingGoalContinueRef.current = null;
-        addEntry("queue", "正在运行排队提示", nextPrompt);
+        addEntry("queue", "正在运行排队提示", nextPrompt.prompt);
         void runPromptDirect(nextPrompt);
       } else {
         const goalNext = pendingGoalContinueRef.current;
@@ -859,14 +887,14 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
             if (stateRef.current.busy) {
               return;
             }
-            void runPromptDirect(WAKE_CONTINUATION_PROMPT);
+            void runPromptDirect({ prompt: WAKE_CONTINUATION_PROMPT, quickMode: false });
           });
         } else {
           setBusy(false);
         }
       }
     }
-  }, [addEntry, handlePrompt, props.env, setQueueState]);
+  }, [addEntry, currentTurnQuickModeRef, handlePrompt, props.env, setQueueState, shouldUseQuickMode]);
 
   useEffect(() => {
     runPromptDirectRef.current = runPromptDirect;

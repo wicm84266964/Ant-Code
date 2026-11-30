@@ -55,6 +55,15 @@ test("queue workflow helpers remove, promote, and take focused prompts", () => {
   assert.deepEqual(prependQueuedPrompt(queue, "guide now", 3), ["guide now", "first", "second"]);
 });
 
+test("reordering or taking a TUI prompt preserves its submitted execution mode", () => {
+  const quick = { prompt: "check a file", quickMode: true };
+  const high = { prompt: "review the project", quickMode: false };
+  const promoted = promoteQueuedPrompt([quick, high], 1);
+  assert.deepEqual(promoted.prompts, [high, quick]);
+  assert.equal(takeQueuedPrompt(promoted.prompts, 0).prompt, high);
+  assert.equal(isImmediateTuiCommand("/mode high"), true);
+});
+
 test("recent files are normalized, de-duplicated, and bounded", () => {
   const recent = rememberRecentFile(["src/old.js", "docs/readme.md"], "@src\\old.js");
   const bounded = rememberRecentFile(["a", "b", "c"], "d", 2);

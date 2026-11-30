@@ -112,31 +112,18 @@ export function clearAssistantDrafts() {
   state.assistantDrafts.clear();
 }
 
-export function collapseAssistantDrafts(finalText: unknown = "") {
+export function collapseAssistantDrafts(finalText: unknown = "", sourceAppendix = "") {
   const capturedDrafts = Array.from(state.assistantDrafts.values()).map(snapshotDraft).filter((draft) => draft.text.trim().length > 0);
   const capturedTools = Array.from(state.toolActivityCards?.values() ?? []).map(snapshotToolCard);
   clearAssistantDrafts();
   state.toolActivityCards?.clear();
-  if (capturedDrafts.length === 0 && capturedTools.length === 0) {
+  if (capturedDrafts.length === 0 && capturedTools.length === 0 && !sourceAppendix) {
     return;
   }
   const visibleItems = [...capturedDrafts, ...capturedTools]
     .filter((item) => item.kind === "tool" || !isDuplicateDraftText(item.text, finalText))
     .sort((left, right) => left.order - right.order);
-  const node = document.createElement("details");
-  node.className = `draft-summary${visibleItems.length === 0 ? " compact" : ""}`;
-  node.setAttribute("aria-live", "off");
-  const meta = visibleItems.length > 0 ? `已收起 · ${visibleItems.length} 项` : "已收起 · 已汇入最终回复";
-  node.innerHTML = `
-    <summary>
-      <span class="status-dot"></span>
-      <span>思考过程</span>
-      <span class="draft-summary-meta">${meta}</span>
-    </summary>
-    <div class="draft-summary-list">
-      ${visibleItems.length === 0 ? `<div class="draft-summary-note">本轮流式草稿已合并到最终回复，没有额外过程内容。</div>` : ""}
-    </div>
-  `;
+  const node = createThinkingProcessDetails(visibleItems.length + Number(Boolean(sourceAppendix)));
   const list = node.querySelector(".draft-summary-list");
   for (const item of visibleItems) {
     if (item.kind === "tool" && item.node) {
@@ -144,20 +131,9 @@ export function collapseAssistantDrafts(finalText: unknown = "") {
       list?.append(item.node);
       continue;
     }
-    const section = document.createElement("section");
-    section.className = "draft-summary-item";
-    const title = document.createElement("div");
-    title.className = "draft-summary-title";
-    title.textContent = item.title;
-    section.append(title);
-    if (item.text.trim()) {
-      const body = document.createElement("div");
-      body.className = "message-body draft-plain-text";
-      body.textContent = item.text;
-      section.append(body);
-    }
-    list?.append(section);
+    list?.append(createThinkingProcessItem(item.title, item.text));
   }
+  if (sourceAppendix) list?.append(createThinkingProcessItem("引用来源", sourceAppendix, true));
   appendTranscriptNode(node);
   scrollTranscript({ onlyIfNearBottom: true });
 }
@@ -222,17 +198,29 @@ export function isThinkingProcessMessage(message: unknown) {
   return isPlainObject(message) && message.thinkingProcess === true && visibleTranscriptRole(String(message.role ?? "")) === "assistant";
 }
 
-export function createThinkingProcessNode(message: unknown, options: { precedingTools?: unknown[]; finalText?: unknown } = {}) {
+export function createThinkingProcessNode(message: unknown, options: { precedingTools?: unknown[]; finalText?: unknown; sourceAppendix?: string } = {}) {
   const record = isPlainObject(message) ? message : {};
   const finalText = options.finalText ?? "";
   const stored = thinkingProcessItems(record.processItems, finalText);
   const items = stored.length > 0
     ? stored
     : fallbackThinkingProcessItems(record, options.precedingTools ?? [], finalText);
+  const node = createThinkingProcessDetails(items.length + Number(Boolean(options.sourceAppendix)));
+  const list = node.querySelector(".draft-summary-list");
+  for (const item of items) {
+    list?.append(item.kind === "tool"
+      ? createFoldedToolCard(item.title, item.text, item.status)
+      : createThinkingProcessItem(item.title, item.text));
+  }
+  if (options.sourceAppendix) list?.append(createThinkingProcessItem("引用来源", options.sourceAppendix, true));
+  return node;
+}
+
+function createThinkingProcessDetails(itemCount: number) {
   const node = document.createElement("details");
-  node.className = `draft-summary${items.length === 0 ? " compact" : ""}`;
+  node.className = `draft-summary${itemCount === 0 ? " compact" : ""}`;
   node.setAttribute("aria-live", "off");
-  const meta = items.length > 0 ? `已收起 · ${items.length} 项` : "已收起 · 已汇入最终回复";
+  const meta = itemCount > 0 ? `已收起 · ${itemCount} 项` : "已收起 · 已汇入最终回复";
   node.innerHTML = `
     <summary>
       <span class="status-dot"></span>
@@ -240,30 +228,31 @@ export function createThinkingProcessNode(message: unknown, options: { preceding
       <span class="draft-summary-meta">${meta}</span>
     </summary>
     <div class="draft-summary-list">
-      ${items.length === 0 ? `<div class="draft-summary-note">本轮流式草稿已合并到最终回复，没有额外过程内容。</div>` : ""}
+      ${itemCount === 0 ? `<div class="draft-summary-note">本轮流式草稿已合并到最终回复，没有额外过程内容。</div>` : ""}
     </div>
   `;
-  const list = node.querySelector(".draft-summary-list");
-  for (const item of items) {
-    if (item.kind === "tool") {
-      list?.append(createFoldedToolCard(item.title, item.text, item.status));
-      continue;
-    }
-    const section = document.createElement("section");
-    section.className = "draft-summary-item";
-    const title = document.createElement("div");
-    title.className = "draft-summary-title";
-    title.textContent = item.title;
-    section.append(title);
-    if (item.text.trim()) {
-      const body = document.createElement("div");
-      body.className = "message-body draft-plain-text";
-      body.textContent = item.text;
-      section.append(body);
-    }
-    list?.append(section);
-  }
   return node;
+}
+
+function createThinkingProcessItem(label: string, text: string, markdown = false) {
+  const section = document.createElement("section");
+  section.className = "draft-summary-item";
+  const title = document.createElement("div");
+  title.className = "draft-summary-title";
+  title.textContent = label;
+  section.append(title);
+  if (text.trim()) {
+    const body = document.createElement("div");
+    if (markdown) {
+      body.className = "message-body markdown-body";
+      body.innerHTML = renderMarkdown(text, { toc: false });
+    } else {
+      body.className = "message-body draft-plain-text";
+      body.textContent = text;
+    }
+    section.append(body);
+  }
+  return section;
 }
 
 export function toolActivityCoveredByProcess(messages: unknown[], index: number) {

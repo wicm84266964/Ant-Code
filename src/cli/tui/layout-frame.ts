@@ -34,7 +34,7 @@ export type TuiLayoutOptions = {
   questionCursor?: number;
   questionVisibleStart?: number;
   pendingQuestion?: TuiPendingQuestion | null;
-  queuedPrompts?: string[];
+  queuedPrompts?: readonly unknown[];
   pendingApproval?: TuiPendingApproval | null;
   exitConfirmActive?: boolean;
   interruptConfirmActive?: boolean;

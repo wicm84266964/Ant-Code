@@ -294,16 +294,16 @@ test("dashboard app folds assistant drafts after the final answer", async () => 
   const collapseSource = source.slice(source.indexOf("function collapseAssistantDrafts"), source.indexOf("function isMeaningfulCompletedActivity"));
 
   assert.match(source, /if \(event\.type === "assistant_final"\) \{/);
-  assert.match(source, /collapseAssistantDrafts\(event\.text\)/);
+  assert.match(source, /collapseAssistantDrafts\(event\.text, sourceAppendix\)/);
   assert.match(source, /<span>思考过程<\/span>/);
-  assert.match(source, /已收起 · \$\{visibleItems\.length\} 项/);
+  assert.match(source, /已收起 · \$\{itemCount\} 项/);
   assert.match(collapseSource, /folded-process-card/);
   assert.match(collapseSource, /item\.kind === "tool"/);
   assert.match(source, /已收起 · 已汇入最终回复/);
   assert.match(source, /draft-summary-note/);
   assert.match(source, /本轮流式草稿已合并到最终回复，没有额外过程内容。/);
   assert.match(collapseSource, /body\.className = "message-body draft-plain-text"/);
-  assert.match(collapseSource, /body\.textContent = item\.text/);
+  assert.match(collapseSource, /body\.textContent = text/);
   assert.doesNotMatch(collapseSource, /renderMessageText\(/);
   assert.match(source, /isDuplicateDraftText\(item\.text, finalText\)/);
   assert.doesNotMatch(source, /draft-summary\.js/);

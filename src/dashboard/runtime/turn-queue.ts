@@ -1041,6 +1041,7 @@ export function runTurnInBackground(state: DashboardActiveSessionState, item: Da
               turnId?: string;
               sessionStatus?: unknown;
               text?: unknown;
+              sourceAppendix?: string;
               changeStats?: unknown;
               turnChangeStats?: unknown;
             };
@@ -1048,6 +1049,9 @@ export function runTurnInBackground(state: DashboardActiveSessionState, item: Da
             mappedEvent.sessionStatus = sessionStatusSummary(state.session);
             if (mappedEvent.type === "assistant_final") {
               mappedEvent.text = stripGoalStatusMarkers(String(mappedEvent.text ?? ""));
+              if (mappedEvent.sourceAppendix) {
+                mappedEvent.sourceAppendix = stripGoalStatusMarkers(mappedEvent.sourceAppendix);
+              }
             }
             if (currentTurn && mappedEvent.type === "activity" && mappedEvent.changeStats) {
               if (mappedEvent.turnChangeStats) {

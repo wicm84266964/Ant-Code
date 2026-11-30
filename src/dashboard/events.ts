@@ -177,6 +177,7 @@ export function mapSessionEventToDashboard(event: Record<string, unknown>) {
     return [{
       type: "assistant_final",
       text: String(event.text ?? ""),
+      ...(typeof event.sourceAppendix === "string" && event.sourceAppendix ? { sourceAppendix: event.sourceAppendix } : {}),
       bytes: event.outputBytes ?? Buffer.byteLength(String(event.text ?? ""), "utf8")
     }];
   }

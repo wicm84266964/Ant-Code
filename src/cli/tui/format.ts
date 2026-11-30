@@ -132,7 +132,7 @@ type PromptLineOptions = {
   showCursor?: boolean;
   draftColumns?: number | null;
   maxPromptLines?: number | null;
-  queuedPrompts?: string[];
+  queuedPrompts?: readonly unknown[];
   pendingQuestion?: QuestionPrompt | null;
   pendingApproval?: PermissionRequest | null;
   inputCursor?: number;

@@ -581,7 +581,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   }
 
   return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
-    h(StatusBar, { session: sessionRef.current, cwd: props.cwd, activity, pulse, detailMode, antState, width, theme }),
+    h(StatusBar, { session: sessionRef.current, cwd: props.cwd, activity, pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
     h(Box, { flexDirection: wide ? "row" : "column", height: bodyRows, minHeight: bodyRows, flexShrink: 0 },
       h(LogPane, {
         entries,

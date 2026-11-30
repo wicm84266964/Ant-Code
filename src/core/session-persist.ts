@@ -178,6 +178,8 @@ export async function appendSessionMessages(session: AgentSession, data: import(
   thinking?: unknown;
   thinkingProcess?: unknown;
   processItems?: unknown;
+  sourceAppendix?: string;
+  turnCreatedFiles?: string[];
   turnMessages?: SessionMessage[];
   transcriptMessages?: SessionMessage[];
   modelContextMessages?: SessionMessage[];
@@ -202,7 +204,9 @@ export async function appendSessionMessages(session: AgentSession, data: import(
 
   const transcriptAssistant: SessionMessage = {
     role: "assistant",
-    content: modelContent.length > 0 ? modelContent : [{ type: "text", text: fallbackText }]
+    content: modelContent.length > 0 ? modelContent : [{ type: "text", text: fallbackText }],
+    ...(options.sourceAppendix ? { sourceAppendix: options.sourceAppendix } : {}),
+    ...(options.turnCreatedFiles?.length ? { turnCreatedFiles: options.turnCreatedFiles } : {})
   };
   if (thinking) {
     transcriptAssistant.thinking = thinking;
@@ -822,6 +826,17 @@ export function persistableMessage(message: unknown, options: Record<string, unk
   };
   if (message.interruptedDraft === true) {
     persisted.interruptedDraft = true;
+  }
+  if (role === "assistant" && typeof message.sourceAppendix === "string" && message.sourceAppendix) {
+    persisted.sourceAppendix = persistableContent(message.sourceAppendix, {
+      sanitizeAssistantText: true,
+      stripGoalStatus: options.stripGoalStatus === true
+    }) as string;
+  }
+  if (role === "assistant" && Array.isArray(message.turnCreatedFiles)) {
+    const files = message.turnCreatedFiles.filter((file): file is string => typeof file === "string")
+      .map(redactPersistedText).filter(Boolean);
+    if (files.length) persisted.turnCreatedFiles = files;
   }
   if (message.thinkingProcess === true) {
     persisted.thinkingProcess = true;

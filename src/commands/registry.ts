@@ -15,6 +15,7 @@ export const SLASH_COMMANDS = Object.freeze([
   command("memory", "工作流", "记忆", "显示已加载记忆来源。"),
   command("tasks", "工作流", "任务", "显示本地任务状态。", { aliases: ["agents tasks"] }),
   command("model", "配置", "模型", "查看或切换模型别名。"),
+  command("mode", "配置", "执行模式", "TUI 执行模式：/mode quick 或 /mode high。"),
   command("cost", "配置", "费用", "显示本地用量和费用估算可用性。"),
   command("usage", "配置", "用量", "显示可用的本地用量计数。"),
   command("context", "配置", "上下文", "显示当前上下文窗口状态。"),

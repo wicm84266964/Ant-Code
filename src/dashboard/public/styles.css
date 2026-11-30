@@ -3770,7 +3770,7 @@ body > .approval-panel:not(.hidden),
 }
 
 .goal-mode-button,
-.quick-mode-button {
+.high-performance-mode-button {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -3784,11 +3784,12 @@ body > .approval-panel:not(.hidden),
   position: relative;
 }
 
-.quick-mode-button {
+.high-performance-mode-button {
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
-.quick-mode-button[aria-pressed="true"] {
+.high-performance-mode-button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
@@ -3813,7 +3814,7 @@ body > .approval-panel:not(.hidden),
 }
 
 .goal-mode-button:disabled,
-.quick-mode-button:disabled {
+.high-performance-mode-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
@@ -7027,7 +7028,7 @@ textarea:focus {
   }
 
   .goal-mode-button,
-  .quick-mode-button {
+  .high-performance-mode-button {
     min-height: 44px;
   }
 

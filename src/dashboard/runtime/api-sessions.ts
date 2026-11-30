@@ -290,6 +290,7 @@ export async function runtimeReadSession(ctx: DashboardFactoryState, selector: u
         cwd: session?.cwd ?? metadata.cwd ?? ctx.cwd,
         workflow: session?.workflow ?? metadata.workflow ?? null,
         visualEvidence: session?.visualEvidence,
+        transcriptMessages: session?.transcriptMessages ?? transcript,
         artifacts: metadata.artifacts ?? session?.artifacts ?? null
       }, deliveryText),
       workflow: session?.workflow ?? metadata.workflow ?? null,

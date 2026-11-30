@@ -322,7 +322,7 @@ export async function readRawFile(cwd: string, requestedPath: string) {
  * @param {Record<string, any>} session
  * @param {string} finalOutput
  */
-export function collectSessionFiles(session: { cwd?: unknown; workflow?: unknown; artifacts?: unknown; visualEvidence?: unknown } = {}, finalOutput: string = "") {
+export function collectSessionFiles(session: { cwd?: unknown; workflow?: unknown; artifacts?: unknown; visualEvidence?: unknown; transcriptMessages?: unknown } = {}, finalOutput: string = "") {
   const cwd = typeof session?.cwd === "string" ? session.cwd : process.cwd();
   const items: SessionFileItem[] = [];
   const workflow = session?.workflow && typeof session.workflow === "object" ? session.workflow as { changes?: unknown } : {};
@@ -358,13 +358,29 @@ export function collectSessionFiles(session: { cwd?: unknown; workflow?: unknown
   for (const candidate of extractPaths(finalOutput)) {
     addFile(items, cwd, candidate, { source: "mentioned" });
   }
-  // Only explicit local links in the final reply count as delivery. Search/read
-  // references and shell discovery remain activity, never proof of delivery.
-  for (const match of withoutFencedCode(finalOutput).matchAll(/\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-    let target = match[1].replace(/^<|>$/g, "");
-    if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) continue;
-    try { target = decodeURIComponent(target); } catch { continue; }
-    addFile(items, cwd, target.split(/[?#]/)[0], { source: "mentioned", delivered: true });
+  if (finalOutput.trim()) {
+    const { paths, processPaths } = deliveryPaths(withoutFencedCode(finalOutput));
+    const finalMessage = Array.isArray(session.transcriptMessages) ? session.transcriptMessages.at(-1) : null;
+    const created = isRecord(finalMessage) && finalMessage.role === "assistant" && Array.isArray(finalMessage.turnCreatedFiles)
+      ? finalMessage.turnCreatedFiles : [];
+    const knownPaths = items.filter((item) => item.inProcess).map((item) => item.path);
+    const resolved = resolveDeliveryPaths(cwd, [...paths, ...processPaths], knownPaths);
+    for (const target of new Set(paths.map((target) => resolved.get(target)))) {
+      if (target) addFile(items, cwd, target, { source: "mentioned", delivered: true });
+    }
+    if (!paths.length && COMPLETION_ACKNOWLEDGEMENT.test(stripLeadingBold(finalOutput.trim()))) {
+      const excluded = new Set(processPaths.map((target) => pathKey(resolved.get(target) ?? path.resolve(cwd, target))));
+      const candidates = new Map<string, string>();
+      for (const target of created) {
+        if (typeof target !== "string") continue;
+        const result = resolveWorkspaceFile(cwd, target);
+        if (result.ok && fileExists(result.path)) candidates.set(pathKey(result.path), result.path);
+      }
+      const [candidate] = candidates.values();
+      if (candidates.size === 1 && !excluded.has(pathKey(candidate))) {
+        addFile(items, cwd, candidate, { source: "created", delivered: true });
+      }
+    }
   }
   addComposerUploads(items, cwd);
   const merged = dedupeFiles(items);
@@ -372,6 +388,242 @@ export function collectSessionFiles(session: { cwd?: unknown; workflow?: unknown
     .sort((a, b) => String(b.activityAt ?? "").localeCompare(String(a.activityAt ?? "")))
     .slice(0, 100).map((item) => item.path));
   return merged.filter((item) => !item.inProcess || recent.has(item.path) || item.delivered);
+}
+
+const DELIVERY_LABEL = "(?:(?:最终)?交付(?:文件|物|清单)?|最终产物|成果文件|生成的?文件|(?:最终)?(?:结果|输出|产出|报告)文件|(?:交付|输出)路径|deliverables?|(?:delivered|generated|result|output|report) files?)";
+const DELIVERY_HEADING = new RegExp("^" + DELIVERY_LABEL + "$", "i");
+const DELIVERY_DESIGNATION = new RegExp("^[：:]\\s*(?:\\*\\*)?" + DELIVERY_LABEL + "(?=$|[\\s*。，、；：.,;:（(])", "i");
+const PROCESS_LABEL = /^(?:(?:过程|中间|临时|参考|草稿)(?:文件)?|参考资料|过程产物|process files?|intermediate files?|reference files?)$/i;
+const FILE_LIST_SEPARATOR = /^\s*(?:[、，,；;]|(?:以及|和|与|及|and)(?=\s|[`"<]))\s*/i;
+const GENERATED_FILE = /^(?:(?:报告|文件|结果|产物)?(?:已|现已)(?:成功)?(?:生成|导出|产出|交付|保存)(?:到|至|了)?|(?:generated|exported|delivered|saved)\b)\s*[，,：:]?\s*/i;
+const REFERENCE_DEFINITION = /^\s{0,3}\[([^\]]+)\]:\s*(<[^>]+>|\S+)(?:\s+"[^"]*")?\s*$/;
+const COMPLETION_ACKNOWLEDGEMENT = /^(?:(?:任务|文件|工作)?(?:已|已经)?(?:成功)?(?:完成|生成|导出|保存)(?:了|完毕)?|(?:all )?(?:done|completed|finished))[。.!！]*$/i;
+const COMPLETION_PREFIX = /^(?:(?:任务|工作)?(?:已(?:经)?)?完成(?:了|完毕)?|(?:all )?(?:done|completed|finished))\s*[，,；;：:。.!！]\s*/i;
+const FILE_PATH_LABEL = /^(?:文件(?:路径)?|报告|路径|file(?: path)?|path)$/i;
+
+type DeliverySection = "delivery" | "process" | "";
+
+function stripLeadingBold(text: string) {
+  return text.replace(/^\*\*(.+?)\*\*/, "$1").trim();
+}
+
+function deliverySection(label: string): DeliverySection {
+  if (DELIVERY_HEADING.test(label)) return "delivery";
+  if (PROCESS_LABEL.test(label)) return "process";
+  return "";
+}
+
+function deliveryPaths(text: string) {
+  const paths: string[] = [];
+  const processPaths: string[] = [];
+  const lines = text.split("\n");
+  const definitions = new Map<string, string>();
+  for (const line of lines) {
+    const definition = line.match(REFERENCE_DEFINITION);
+    if (definition && !definitions.has(referenceLabel(definition[1]))) {
+      definitions.set(referenceLabel(definition[1]), definition[2]);
+    }
+  }
+  const headings: Array<{ level: number; section: DeliverySection }> = [];
+  let section: DeliverySection = "";
+  let tableColumns: number[] | null = null;
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (!line) tableColumns = null;
+    if (!line || REFERENCE_DEFINITION.test(raw)) continue;
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    const bullet = line.match(/^(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+)$/);
+    if (/^(?: {4}|\t)/.test(raw) && !(section && bullet)) continue;
+    const paragraph = stripLeadingBold((heading?.[2] ?? bullet?.[1] ?? line)
+      .replace(/^\*\*(文件|报告|路径)\*\*\s+(?=[`"<])/u, "$1："));
+    const completed = COMPLETION_PREFIX.test(paragraph);
+    const item = stripLeadingBold(paragraph.replace(COMPLETION_PREFIX, ""));
+    const generated = GENERATED_FILE.test(item);
+    const labeledItem = stripLeadingBold(item.replace(GENERATED_FILE, ""));
+    const headingText = item.replace(/[：:]$/, "").trim();
+    const label = labeledItem.match(/^([^`"<\[./\\：:]+)[：:]\s*(?![\\/])(.+)$/);
+    const labelText = label?.[1].trim() ?? "";
+    const deliveryLabel = DELIVERY_HEADING.test(labelText);
+    const processLabel = PROCESS_LABEL.test(labelText);
+    const namedSection = deliverySection(headingText);
+    if (heading) {
+      const level = heading[1].length;
+      while ((headings.at(-1)?.level ?? 0) >= level) headings.pop();
+      section = namedSection || deliverySection(labelText) || headings.at(-1)?.section || "";
+      headings.push({ level, section });
+      if (namedSection) continue;
+    } else if (namedSection) {
+      section = namedSection;
+      continue;
+    } else if (deliveryLabel) {
+      section = "delivery";
+    }
+    const content = label?.[2] ?? item;
+    const links = localDeliveryLinks(item, definitions);
+    const direct = readListedPaths(item);
+    const designation = direct.rest.match(/^[：:]\s*(?:\*\*)?([^*。，、；：.,;:（(]+)/)?.[1].trim() ?? "";
+    if (processLabel || PROCESS_LABEL.test(designation)) {
+      processPaths.push(...links, ...direct.paths, ...readListedPaths(content).paths);
+      continue;
+    }
+    if (direct.paths.length && DELIVERY_DESIGNATION.test(direct.rest.trimStart())) {
+      paths.push(...direct.paths);
+      continue;
+    }
+    if (section === "process") {
+      processPaths.push(...links, ...direct.paths);
+      continue;
+    }
+    const cells = deliveryTableCells(item);
+    if (cells) {
+      const separator = deliveryTableCells(lines[index + 1] ?? "");
+      if (separator?.length === cells.length && separator.every((cell) => /^:?-+:?$/.test(cell))) {
+        const columns = cells.map((cell) => deliverySection(stripLeadingBold(cell)));
+        const explicit = columns.includes("delivery");
+        if (explicit || section === "delivery") {
+          tableColumns = columns.flatMap((role, column) =>
+            role === "delivery" || (!explicit && role !== "process") ? [column] : []);
+          continue;
+        }
+        tableColumns = null;
+      }
+      if (tableColumns || section === "delivery") {
+        const columns = tableColumns ?? cells.map((_, column) => column);
+        for (const column of columns) {
+          const cell = cells[column];
+          if (!cell) continue;
+          const listed = readListedPaths(stripLeadingBold(cell));
+          paths.push(...localDeliveryLinks(cell, definitions));
+          if (!listed.rest.trim()) paths.push(...listed.paths);
+        }
+        continue;
+      }
+    } else {
+      tableColumns = null;
+    }
+    paths.push(...links);
+    if (deliveryLabel) {
+      paths.push(...readListedPaths(content).paths);
+    } else if (generated || completed) {
+      paths.push(...readListedPaths(FILE_PATH_LABEL.test(labelText) ? content : labeledItem).paths);
+    } else if (!heading && section === "delivery" && (bullet || direct.paths.length)) {
+      paths.push(...(label ? readListedPaths(content).paths : direct.paths));
+    } else if (!headings.at(-1)?.section) {
+      section = "";
+    }
+  }
+  return { paths, processPaths };
+}
+
+function deliveryTableCells(text: string) {
+  if (!text.includes("|")) return null;
+  const cells = text.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map((cell) => cell.trim());
+  return cells.length > 1 ? cells : null;
+}
+
+function referenceLabel(label: string) {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function localDeliveryLinks(text: string, definitions: Map<string, string>) {
+  const targets: string[] = [];
+  const linkPattern = /\[([^\]\n]*)\](?:\((<[^>]+>|(?:\\[() ]|\\(?![() ])|[^\\()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)|\[([^\]\n]*)\])?/g;
+  const outsideCode = text.replace(/`+[^`]*`+/g, "");
+  for (const match of outsideCode.matchAll(linkPattern)) {
+    const raw = match[2] ?? definitions.get(referenceLabel(match[3] || match[1]));
+    if (!raw) continue;
+    try {
+      const target = decodeURIComponent(raw.replace(/^<|>$/g, "").split(/[?#]/)[0].replace(/\\([() ])/g, "$1"));
+      if (target && isLocalDeliveryPath(target)) targets.push(target);
+    } catch { continue; }
+  }
+  return targets;
+}
+
+function resolveDeliveryPaths(cwd: string, targets: string[], knownPaths: string[]) {
+  const resolved = new Map<string, string>();
+  const unresolved = new Map<string, string[]>();
+  for (const target of new Set(targets)) {
+    const direct = resolveWorkspaceFile(cwd, target);
+    if (direct.ok && fileExists(direct.path)) {
+      resolved.set(target, direct.path);
+    } else if (!/[\\/]/.test(target) && !path.isAbsolute(target)) {
+      const key = pathKey(target);
+      const aliases = unresolved.get(key) ?? [];
+      aliases.push(target);
+      unresolved.set(key, aliases);
+    }
+  }
+  if (!unresolved.size) return resolved;
+
+  const matches = new Map<string, Set<string>>();
+  const record = (name: string, file: string) => {
+    const key = pathKey(name);
+    if (!unresolved.has(key)) return;
+    const real = resolveWorkspaceFile(cwd, file);
+    if (!real.ok || !fileExists(real.path)) return;
+    const paths = matches.get(key) ?? new Set<string>();
+    paths.add(real.path);
+    matches.set(key, paths);
+  };
+  for (const file of knownPaths) record(path.basename(file), file);
+
+  const directories = [path.resolve(cwd)];
+  let visited = 0;
+  for (const dir of directories) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    visited += entries.length;
+    if (visited > 4000) return resolved;
+    for (const entry of entries) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== ".git" && entry.name !== "node_modules") directories.push(file);
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
+        record(entry.name, file);
+      }
+    }
+  }
+  for (const [name, aliases] of unresolved) {
+    const paths = matches.get(name);
+    if (paths?.size === 1) {
+      const [file] = paths;
+      for (const alias of aliases) resolved.set(alias, file);
+    }
+  }
+  return resolved;
+}
+
+function pathKey(file: string) {
+  return process.platform === "win32" ? file.toLowerCase() : file;
+}
+
+function readListedPaths(text: string) {
+  const paths: string[] = [];
+  let rest = text;
+  for (let entry = leadingListedPath(rest); entry; entry = leadingListedPath(rest)) {
+    paths.push(entry.target);
+    rest = rest.slice(entry.length);
+    const separator = rest.match(FILE_LIST_SEPARATOR);
+    if (!separator) break;
+    rest = rest.slice(separator[0].length);
+  }
+  return { paths, rest };
+}
+
+function leadingListedPath(text: string) {
+  const match = text.match(/^(?:`([^`]+)`|"([^"]+)"|<([^>]+)>|((?:[a-z]:[\\/])?[^`<>:"|?*：；，。]+?\.[\p{L}\p{N}_-]+)(?=$|\s*[：:；;，,、。！？（(]|[.!?](?:\s|$)|\s+(?:[—–-]|(?:以及|和|与|及|and)\s)))/iu);
+  if (!match) return null;
+  const target = (match[1] ?? match[2] ?? match[3] ?? match[4]).trim();
+  return target && isLocalDeliveryPath(target) ? { target, length: match[0].length } : null;
+}
+
+function isLocalDeliveryPath(target: string) {
+  return !/^[a-z][a-z0-9+.-]*:/i.test(target) || /^[a-z]:[\\/]/i.test(target);
 }
 
 function withoutFencedCode(text: string): string {
@@ -610,7 +862,7 @@ function addFile(items: SessionFileItem[], cwd: string, target: unknown, meta: P
 function dedupeFiles(items: SessionFileItem[]) {
   const merged = new Map<string, SessionFileItem>();
   for (const item of items) {
-    const key = process.platform === "win32" ? item.path.toLowerCase() : item.path;
+    const key = pathKey(item.path);
     const previous = merged.get(key);
     merged.set(key, previous ? {
       ...previous,

@@ -147,7 +147,6 @@ import {
   createCoalescedAsyncRunner,
   isImmediateTuiCommand,
   isStopGuidance,
-  prependQueuedPrompt,
   promoteQueuedPrompt,
   rememberRecentFile,
   removeQueuedPrompt,
@@ -669,7 +668,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     }
 
     const guidedPrompt = buildGuidePrompt(text, currentTurnPromptRef.current);
-    const nextPrompts = prependQueuedPrompt(queuedPromptsRef.current, guidedPrompt, 20);
+    const nextPrompts = [{ prompt: guidedPrompt, quickMode: s.currentTurnQuickModeRef.current }, ...queuedPromptsRef.current].slice(0, 20);
     setQueueState(nextPrompts, 0);
 
     if (deferUntilGatewayResponse) {
@@ -920,6 +919,9 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
       return;
     }
     const groupId = String(event.groupId ?? "unknown");
+    const busy = stateRef.current.busy;
+    const quickTurn = s.currentTurnQuickModeRef.current;
+    const returnStatus = quickTurn ? "子任务结果将在后续轮次汇总" : "子任务结果将并入当前轮";
     noteWakeHandoff({
       groupId,
       parentSessionId: sessionRef.current.id,
@@ -933,16 +935,16 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     const body = [
       `group=${groupId}`,
       event.summary ? `摘要=${truncatePlainText(String(event.summary), 500)}` : null,
-      stateRef.current.busy
-        ? "后台子任务组已完成，结果将并入当前轮，不另开排队会话。"
+      busy
+        ? returnStatus
         : "后台子任务组已完成，主控将自动继续处理。"
     ].filter(Boolean).join("\n");
     addEntry("agent", "子任务组完成", body);
     pushInspector(makeInspector("子任务组完成", groupId, body, "context"), { focus: false });
     setSideView("tasks");
     void loadTaskRecords();
-    if (stateRef.current.busy) {
-      setActivity((current) => ({ ...current, status: "子任务结果将并入当前轮", lastTool: "subagent wakeup" }));
+    if (busy) {
+      setActivity((current) => ({ ...current, status: returnStatus, lastTool: "subagent wakeup" }));
       return;
     }
     addEntry("queue", "主控自动续跑", `group=${groupId}`);
@@ -951,7 +953,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
       if (stateRef.current.busy) {
         return;
       }
-      void runPromptDirectRef.current?.(WAKE_CONTINUATION_PROMPT);
+      void runPromptDirectRef.current?.({ prompt: WAKE_CONTINUATION_PROMPT, quickMode: false });
     });
   }, [addEntry, loadTaskRecords, pushInspector]);
 

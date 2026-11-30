@@ -546,7 +546,7 @@ export function createToolGateway() {
   });
 }
 
-export function createWriteGateway() {
+export function createWriteGateway(finalText = "write complete") {
   let calls = 0;
   return http.createServer(async (req, res) => {
     for await (const _ of req) {
@@ -576,7 +576,7 @@ export function createWriteGateway() {
     res.end(JSON.stringify({
       id: "write-final",
       model: "mock-model",
-      content: [{ type: "text", text: "write complete" }],
+      content: [{ type: "text", text: finalText }],
       toolCalls: [],
       stopReason: "stop"
     }));

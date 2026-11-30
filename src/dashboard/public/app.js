@@ -50,7 +50,7 @@ var state = {
   eventStaleTimer: null,
   lastEventAt: 0,
   permissionMode: "plan",
-  quickMode: false,
+  highPerformanceMode: false,
   goal: {
     enabled: false,
     status: "off",
@@ -293,7 +293,7 @@ var els = {
   sendButton: document.querySelector("#send-button"),
   permissionMode: document.querySelector("#permission-mode"),
   goalMode: document.querySelector("#goal-mode"),
-  quickMode: document.querySelector("#quick-mode"),
+  highPerformanceMode: document.querySelector("#high-performance-mode"),
   goalConfirmPanel: document.querySelector("#goal-confirm-panel"),
   goalTextPanel: document.querySelector("#goal-text-panel"),
   goalStatusBar: document.querySelector("#goal-status-bar"),
@@ -431,6 +431,32 @@ var PREVIEW_WIDTH_DEFAULT = 360;
 var PREVIEW_WIDTH_MIN = 300;
 var PREVIEW_WIDTH_MAX = 640;
 var PREVIEW_WORKSPACE_MIN = 520;
+var HIGH_PERFORMANCE_MODE_STORAGE_PREFIX = "ant-code-dashboard-high-performance-mode:";
+var highPerformanceModes = /* @__PURE__ */ new Set();
+function readHighPerformanceMode(sessionId) {
+  const key = HIGH_PERFORMANCE_MODE_STORAGE_PREFIX + (sessionId ?? "draft");
+  try {
+    const storage = sessionId ? window.localStorage : window.sessionStorage;
+    return storage.getItem(key) === "true";
+  } catch {
+    return highPerformanceModes.has(key);
+  }
+}
+function saveHighPerformanceMode(sessionId, enabled) {
+  const key = HIGH_PERFORMANCE_MODE_STORAGE_PREFIX + (sessionId ?? "draft");
+  if (enabled) highPerformanceModes.add(key);
+  else highPerformanceModes.delete(key);
+  try {
+    const storage = sessionId ? window.localStorage : window.sessionStorage;
+    if (enabled) storage.setItem(key, "true");
+    else storage.removeItem(key);
+  } catch {
+  }
+}
+function saveDraftHighPerformanceMode(sessionId) {
+  saveHighPerformanceMode(sessionId, state.highPerformanceMode);
+  saveHighPerformanceMode(null, false);
+}
 
 // src/dashboard/public/prompt-rail.ts
 var PROMPT_RAIL_MIN_TURNS = 2;
@@ -1758,8 +1784,8 @@ async function openSession(id, options = {}) {
     }
     return;
   }
-  if (state.currentSessionId !== id || options.restore) state.quickMode = false;
   state.currentSessionId = id;
+  state.highPerformanceMode = readHighPerformanceMode(id);
   applyGoalSnapshot(loadedSession.goal, { permissionMode: loadedSession.permission?.mode ?? "plan" });
   state.running = loadedSession.active === true && loadedSession.running === true;
   rememberCurrentSession(id);
@@ -1835,6 +1861,7 @@ async function deleteSession(sessionId) {
     renderSessions();
     return;
   }
+  saveHighPerformanceMode(sessionId, false);
   if (state.currentSessionId === sessionId) {
     newTask();
     rememberCurrentSession(null);
@@ -1887,7 +1914,8 @@ function newTask() {
   cancelScopedRequest("file");
   state.turnRequest = null;
   state.currentSessionId = null;
-  state.quickMode = false;
+  state.highPerformanceMode = false;
+  saveHighPerformanceMode(null, false);
   applyGoalSnapshot(null, { permissionMode: "plan" });
   state.running = false;
   rememberCurrentSession(null);
@@ -2184,7 +2212,8 @@ async function sendPrompt() {
   state.turnSubmitting = true;
   updateSendButton();
   els.runStatus.textContent = state.running ? "已排队" : "启动中";
-  const turnRequest = stableTurnRequest(prompt, attachments);
+  const quickMode = !state.highPerformanceMode && !state.goal.enabled;
+  const turnRequest = stableTurnRequest(prompt, attachments, quickMode);
   let result;
   try {
     result = await postJson("/api/turns", {
@@ -2194,7 +2223,7 @@ async function sendPrompt() {
       sessionId: submittedSessionId,
       clientId: submittedSessionId ? void 0 : dashboardClientId(),
       permissionMode: state.permissionMode,
-      quickMode: state.quickMode,
+      quickMode,
       goalMode: state.goal.enabled === true,
       goalText: state.goal.enabled ? state.goal.text : void 0,
       clientPreviousPermissionMode: state.goal.enabled ? state.goal.previousPermissionMode : void 0
@@ -2241,6 +2270,7 @@ async function sendPrompt() {
   }
   updateSendButton();
   const previousSessionId = state.currentSessionId;
+  if (!previousSessionId && result.sessionId) saveDraftHighPerformanceMode(result.sessionId);
   state.currentSessionId = result.sessionId ?? null;
   rememberCurrentSession(result.sessionId ?? null);
   if (previousSessionId !== result.sessionId) {
@@ -2252,12 +2282,12 @@ async function sendPrompt() {
   }
   await loadSessions();
 }
-function stableTurnRequest(prompt, attachments) {
+function stableTurnRequest(prompt, attachments, quickMode) {
   const signature = JSON.stringify({
     prompt,
     sessionId: state.currentSessionId,
     permissionMode: state.permissionMode,
-    quickMode: state.quickMode,
+    quickMode,
     attachments: attachments.map((item) => [item.id, item.name, item.mimeType, item.size, item.pageStart, item.pageEnd])
   });
   if (state.turnRequest?.signature === signature) {
@@ -3124,7 +3154,7 @@ function renderFileToolbar() {
     button.addEventListener("click", () => {
       state.fileCategory = category;
       cancelScopedRequest("file");
-      resetPreview(category === "process" ? "文件改写和图片动态会显示在这里" : "最终回复明确链接的文件会显示在这里");
+      resetPreview(category === "process" ? "文件改写和图片动态会显示在这里" : "最终回复列出的交付文件会显示在这里");
       renderFiles();
       const first = visibleActivityFiles(state.files, category)[0];
       if (first?.relativePath) void openFile2(first.relativePath, { automatic: true });
@@ -3156,7 +3186,7 @@ function applySessionFiles(files, options = {}) {
     void openFile2(next.relativePath, { automatic: true });
     return;
   }
-  if (!state.previewPath) resetPreview(state.fileCategory === "delivery" ? "最终回复明确链接的文件会显示在这里" : "文件改写和图片动态会显示在这里");
+  if (!state.previewPath) resetPreview(state.fileCategory === "delivery" ? "最终回复列出的交付文件会显示在这里" : "文件改写和图片动态会显示在这里");
   syncFileListSelection();
 }
 function renderFiles() {
@@ -4118,6 +4148,8 @@ var sourceUpdateUI;
 var pendingAttachmentReads = 0;
 async function init3() {
   restorePreviewWidth3();
+  state.highPerformanceMode = readHighPerformanceMode(null);
+  renderGoalControls2();
   bindEvents3();
   observeRunStatus3();
   await bootstrapDashboard2();
@@ -4361,8 +4393,9 @@ function bindEvents3() {
   });
   els.permissionMode.addEventListener("keydown", handlePermissionModeKeydown3);
   els.goalMode?.addEventListener("click", () => requestGoalMode3());
-  els.quickMode?.addEventListener("click", () => {
-    state.quickMode = !state.quickMode;
+  els.highPerformanceMode?.addEventListener("click", () => {
+    state.highPerformanceMode = !state.highPerformanceMode;
+    saveHighPerformanceMode(state.currentSessionId, state.highPerformanceMode);
     renderGoalControls2();
   });
   els.preview.addEventListener("click", handleLocalFileOpenClick);
@@ -4800,11 +4833,10 @@ function syncPromptPlaceholder() {
 }
 function renderGoalControls2() {
   const enabled = state.goal.enabled === true;
-  if (enabled) state.quickMode = false;
-  if (els.quickMode) {
-    els.quickMode.disabled = enabled;
-    els.quickMode.setAttribute("aria-pressed", String(state.quickMode));
-    els.quickMode.title = enabled ? "退出 Goal 后可使用快速模式" : "快速模式";
+  if (els.highPerformanceMode) {
+    els.highPerformanceMode.disabled = enabled;
+    els.highPerformanceMode.setAttribute("aria-pressed", String(state.highPerformanceMode));
+    els.highPerformanceMode.title = enabled ? "退出 Goal 后可切换模式" : "允许调用子智能体";
   }
   const readonlyLocked = state.sessionStatus?.readonlyLocked === true || state.trust?.readonlyLocked === true;
   if (els.goalMode) {
@@ -5031,6 +5063,7 @@ function adoptGoalRunResult3(result) {
   renderQueuePanel();
   const previousSessionId = state.currentSessionId;
   if (result.sessionId) {
+    if (!previousSessionId) saveDraftHighPerformanceMode(result.sessionId);
     state.currentSessionId = result.sessionId;
     rememberCurrentSession(result.sessionId);
     if (previousSessionId !== result.sessionId) {
@@ -5683,11 +5716,12 @@ function handleDashboardEvent4(event) {
       return;
     }
     state.lastAssistantFinalSignature = finalSignature;
-    collapseAssistantDrafts4(event.text);
+    const { text, sourceAppendix } = splitAssistantSourceAppendix(event.text ?? "", event.sourceAppendix);
+    collapseAssistantDrafts4(event.text, sourceAppendix);
     collapseCompletedActivities4();
     resetLiveStatus({ keepBackgroundSubagents: true });
     clearPendingGuide();
-    appendMessage4("assistant", "Ant Code", event.text);
+    appendMessage4("assistant", "Ant Code", text);
     state.activeTurnId = "";
     els.runStatus.textContent = state.backgroundSubagents.size > 0 ? idleRunStatus4("收尾中") : "收尾中";
     updateSendButton();
@@ -5784,9 +5818,12 @@ function renderTranscriptMessages(messages, options = {}) {
       continue;
     }
     if (isThinkingProcessMessage(message)) {
+      const next = list[index + 1];
+      const sourceAppendix2 = isPlainObject(next) && next.role === "assistant" ? splitAssistantSourceAppendix(messageDisplayText2(next.content), next.sourceAppendix).sourceAppendix : "";
       const node2 = createThinkingProcessNode(message, {
         precedingTools: precedingToolActivities(list, index),
-        finalText: followingAssistantText(list, index)
+        finalText: followingAssistantText(list, index),
+        sourceAppendix: sourceAppendix2
       });
       node2.setAttribute("aria-live", "off");
       nodes.push(node2);
@@ -5803,7 +5840,10 @@ function renderTranscriptMessages(messages, options = {}) {
       continue;
     }
     const attachments = role === "user" ? transcriptMessageAttachments(message) : [];
-    const text = role === "assistant" ? messageDisplayText2(message.content) : userTranscriptDisplayText(message.content, attachments);
+    const { text, sourceAppendix } = role === "assistant" ? splitAssistantSourceAppendix(messageDisplayText2(message.content), message.sourceAppendix) : { text: userTranscriptDisplayText(message.content, attachments), sourceAppendix: "" };
+    if (sourceAppendix && !isThinkingProcessMessage(list[index - 1])) {
+      nodes.push(createThinkingProcessNode(null, { sourceAppendix }));
+    }
     const node = createMessageNode4(role, role === "assistant" ? "Ant Code" : "你", text, attachments);
     node.setAttribute("aria-live", "off");
     if (role === "user") node.dataset.promptTurn = "true";
@@ -5826,6 +5866,30 @@ function renderTranscriptMessages(messages, options = {}) {
   trimTranscriptWindow4({ direction: "append", preserveAnchor: !state.transcriptFollowing });
   adoptPromptRailEntries(railEntries);
   return nodes;
+}
+var legacySourceBlock = (number) => String.raw`(?:［${number}］|\[${number}\])[ \t]*(?:网页正文|搜索摘要|信源原文|摘要|连接器返回)(?: · [^\n]+)?\n[ \t]*\n\x60{3}quote[ \t]*\n(?:(?!\x60{3})[^\n]*\n)+\x60{3}[ \t]*`;
+var legacySourceAppendix = new RegExp(
+  String.raw`(?:^|\n[ \t]*\n)((?:引用来自搜索摘要，正文待核实。\n[ \t]*\n)?${legacySourceBlock(1)}(?:\n[ \t]*\n${legacySourceBlock(2)})?)$`
+);
+function splitAssistantSourceAppendix(text, appendix) {
+  const normalized = text.replace(/\r\n?/g, "\n").trimEnd();
+  if (typeof appendix === "string" && appendix.trim()) {
+    const sourceAppendix = appendix.replace(/\r\n?/g, "\n").trimEnd();
+    if (normalized === sourceAppendix) return { text: "", sourceAppendix };
+    const suffix = `
+
+${sourceAppendix}`;
+    if (normalized.endsWith(suffix)) return { text: normalized.slice(0, -suffix.length), sourceAppendix };
+  }
+  const match = legacySourceAppendix.exec(normalized);
+  if (match) {
+    const sourceBlocks = parseMarkdownBlocks(match[1]);
+    const finalBlocks = parseMarkdownBlocks(normalized).slice(-sourceBlocks.length);
+    if (JSON.stringify(finalBlocks) === JSON.stringify(sourceBlocks)) {
+      return { text: normalized.slice(0, match.index), sourceAppendix: match[1] };
+    }
+  }
+  return { text, sourceAppendix: "" };
 }
 function renderSessionFailure(failure2) {
   if (!isPlainObject(failure2) || failure2.kind !== "gateway") {
@@ -10499,29 +10563,16 @@ function clearAssistantDrafts4() {
   }
   state.assistantDrafts.clear();
 }
-function collapseAssistantDrafts4(finalText = "") {
+function collapseAssistantDrafts4(finalText = "", sourceAppendix = "") {
   const capturedDrafts = Array.from(state.assistantDrafts.values()).map(snapshotDraft).filter((draft) => draft.text.trim().length > 0);
   const capturedTools = Array.from(state.toolActivityCards?.values() ?? []).map(snapshotToolCard);
   clearAssistantDrafts4();
   state.toolActivityCards?.clear();
-  if (capturedDrafts.length === 0 && capturedTools.length === 0) {
+  if (capturedDrafts.length === 0 && capturedTools.length === 0 && !sourceAppendix) {
     return;
   }
   const visibleItems = [...capturedDrafts, ...capturedTools].filter((item) => item.kind === "tool" || !isDuplicateDraftText9(item.text, finalText)).sort((left, right) => left.order - right.order);
-  const node = document.createElement("details");
-  node.className = `draft-summary${visibleItems.length === 0 ? " compact" : ""}`;
-  node.setAttribute("aria-live", "off");
-  const meta = visibleItems.length > 0 ? `已收起 · ${visibleItems.length} 项` : "已收起 · 已汇入最终回复";
-  node.innerHTML = `
-    <summary>
-      <span class="status-dot"></span>
-      <span>思考过程</span>
-      <span class="draft-summary-meta">${meta}</span>
-    </summary>
-    <div class="draft-summary-list">
-      ${visibleItems.length === 0 ? `<div class="draft-summary-note">本轮流式草稿已合并到最终回复，没有额外过程内容。</div>` : ""}
-    </div>
-  `;
+  const node = createThinkingProcessDetails(visibleItems.length + Number(Boolean(sourceAppendix)));
   const list = node.querySelector(".draft-summary-list");
   for (const item of visibleItems) {
     if (item.kind === "tool" && item.node) {
@@ -10529,20 +10580,9 @@ function collapseAssistantDrafts4(finalText = "") {
       list?.append(item.node);
       continue;
     }
-    const section = document.createElement("section");
-    section.className = "draft-summary-item";
-    const title = document.createElement("div");
-    title.className = "draft-summary-title";
-    title.textContent = item.title;
-    section.append(title);
-    if (item.text.trim()) {
-      const body = document.createElement("div");
-      body.className = "message-body draft-plain-text";
-      body.textContent = item.text;
-      section.append(body);
-    }
-    list?.append(section);
+    list?.append(createThinkingProcessItem(item.title, item.text));
   }
+  if (sourceAppendix) list?.append(createThinkingProcessItem("引用来源", sourceAppendix, true));
   appendTranscriptNode4(node);
   scrollTranscript({ onlyIfNearBottom: true });
 }
@@ -10603,10 +10643,19 @@ function createThinkingProcessNode(message, options = {}) {
   const finalText = options.finalText ?? "";
   const stored = thinkingProcessItems(record.processItems, finalText);
   const items = stored.length > 0 ? stored : fallbackThinkingProcessItems(record, options.precedingTools ?? [], finalText);
+  const node = createThinkingProcessDetails(items.length + Number(Boolean(options.sourceAppendix)));
+  const list = node.querySelector(".draft-summary-list");
+  for (const item of items) {
+    list?.append(item.kind === "tool" ? createFoldedToolCard(item.title, item.text, item.status) : createThinkingProcessItem(item.title, item.text));
+  }
+  if (options.sourceAppendix) list?.append(createThinkingProcessItem("引用来源", options.sourceAppendix, true));
+  return node;
+}
+function createThinkingProcessDetails(itemCount) {
   const node = document.createElement("details");
-  node.className = `draft-summary${items.length === 0 ? " compact" : ""}`;
+  node.className = `draft-summary${itemCount === 0 ? " compact" : ""}`;
   node.setAttribute("aria-live", "off");
-  const meta = items.length > 0 ? `已收起 · ${items.length} 项` : "已收起 · 已汇入最终回复";
+  const meta = itemCount > 0 ? `已收起 · ${itemCount} 项` : "已收起 · 已汇入最终回复";
   node.innerHTML = `
     <summary>
       <span class="status-dot"></span>
@@ -10614,30 +10663,30 @@ function createThinkingProcessNode(message, options = {}) {
       <span class="draft-summary-meta">${meta}</span>
     </summary>
     <div class="draft-summary-list">
-      ${items.length === 0 ? `<div class="draft-summary-note">本轮流式草稿已合并到最终回复，没有额外过程内容。</div>` : ""}
+      ${itemCount === 0 ? `<div class="draft-summary-note">本轮流式草稿已合并到最终回复，没有额外过程内容。</div>` : ""}
     </div>
   `;
-  const list = node.querySelector(".draft-summary-list");
-  for (const item of items) {
-    if (item.kind === "tool") {
-      list?.append(createFoldedToolCard(item.title, item.text, item.status));
-      continue;
-    }
-    const section = document.createElement("section");
-    section.className = "draft-summary-item";
-    const title = document.createElement("div");
-    title.className = "draft-summary-title";
-    title.textContent = item.title;
-    section.append(title);
-    if (item.text.trim()) {
-      const body = document.createElement("div");
-      body.className = "message-body draft-plain-text";
-      body.textContent = item.text;
-      section.append(body);
-    }
-    list?.append(section);
-  }
   return node;
+}
+function createThinkingProcessItem(label, text, markdown = false) {
+  const section = document.createElement("section");
+  section.className = "draft-summary-item";
+  const title = document.createElement("div");
+  title.className = "draft-summary-title";
+  title.textContent = label;
+  section.append(title);
+  if (text.trim()) {
+    const body = document.createElement("div");
+    if (markdown) {
+      body.className = "message-body markdown-body";
+      body.innerHTML = renderMarkdown(text, { toc: false });
+    } else {
+      body.className = "message-body draft-plain-text";
+      body.textContent = text;
+    }
+    section.append(body);
+  }
+  return section;
 }
 function toolActivityCoveredByProcess(messages, index) {
   const list = Array.isArray(messages) ? messages : [];
@@ -12627,6 +12676,7 @@ export {
   questionResolutionText4 as questionResolutionText,
   rawFileUrl2 as rawFileUrl,
   readDocumentAttachment,
+  readHighPerformanceMode,
   readImageAttachment,
   reasoningCapabilityCandidate7 as reasoningCapabilityCandidate,
   reasoningCapabilityIsActionable7 as reasoningCapabilityIsActionable,
@@ -12720,6 +12770,8 @@ export {
   runContextAction9 as runContextAction,
   saveAgentRoutingForm,
   saveDefaultModelSelection6 as saveDefaultModelSelection,
+  saveDraftHighPerformanceMode,
+  saveHighPerformanceMode,
   saveModelConfig3 as saveModelConfig,
   saveScheduleForm,
   saveSettingsConfig3 as saveSettingsConfig,

@@ -44,7 +44,8 @@ export function createQuickSources() {
       const snippetNote = selected.length > 0 && selected.every((source) => source.kind === "搜索摘要")
         ? "引用来自搜索摘要，正文待核实。"
         : "";
-      return [answer, snippetNote, ...quotes].filter(Boolean).join("\n\n");
+      const sourceAppendix = [snippetNote, ...quotes].filter(Boolean).join("\n\n");
+      return { text: [answer, sourceAppendix].filter(Boolean).join("\n\n"), sourceAppendix };
     }
   };
 }

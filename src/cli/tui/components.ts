@@ -7,6 +7,7 @@ import { buildTaskTree } from "../../agents/orchestrator.ts";
 import { summarizeContextWindow } from "../../core/context-window.ts";
 import { getAntCodeVersionSync } from "../../version.ts";
 import { formatTuiGoalFooter } from "./goal.ts";
+import type { TuiQueuedPrompt } from "./types.ts";
 import { DEFAULT_TUI_THEME, themeColor } from "./theme.ts";
 import {
   colorForKind,
@@ -309,7 +310,8 @@ type TuiViewProps = {
   index?: number;
   state?: FileMentionState | null;
   candidates?: FileMentionCandidate[];
-  queuedPrompts?: string[];
+  queuedPrompts?: Array<TuiQueuedPrompt | string>;
+  highPerformanceMode?: boolean;
   models?: LabModel[];
   currentModel?: string;
   panel?: TuiCommandPanel | null;
@@ -364,7 +366,7 @@ const EMPTY_ACTIVITY: TuiActivity = {
   eventCount: 0
 };
 
-export function StatusBar({ session, cwd = "", activity, pulse = 0, detailMode = "compact", width = 100, theme = DEFAULT_TUI_THEME }: TuiViewProps & { session: AgentSession }) {
+export function StatusBar({ session, cwd = "", activity, pulse = 0, detailMode = "compact", highPerformanceMode = false, width = 100, theme = DEFAULT_TUI_THEME }: TuiViewProps & { session: AgentSession }) {
   const gateway = session.config.lab.gatewayUrl
     ? `${session.config.lab.gatewayProtocol ?? "openai-chat"} 已配置`
     : "网关未配置";
@@ -381,11 +383,13 @@ export function StatusBar({ session, cwd = "", activity, pulse = 0, detailMode =
     ? ""
     : `${spinnerFrame(pulse)} `;
   const cwdWidth = Math.min(44, Math.max(18, Math.floor(width * 0.35)));
-  const statusWidth = Math.max(24, (width ?? 100) - cwdWidth - 12);
+  const executionMode = session.goal?.enabled ? "高性能 · Goal" : highPerformanceMode ? "高性能" : "快速";
+  const statusWidth = Math.max(12, width - cwdWidth - 15 - executionMode.length * 2);
   const statusText = truncateMiddle(` v${getAntCodeVersionSync()} - ${activityPrefix}${activityStatus} - ${session.model} - ${contextBrief} - ${gateway} - ${permissionModeLabel(session)} - ${session.networkMode} - ${detailModeLabel(detailMode)} - 事件=${activity?.eventCount ?? 0}`, statusWidth);
   return h(Box, { paddingX: 1, justifyContent: "space-between" },
     h(Text, null,
       h(Text, { color: themeColor(theme, "identity", "cyan"), bold: true }, "Ant Code"),
+      h(Text, { bold: true }, " · " + executionMode),
       h(Text, { dimColor: true }, statusText)
     ),
     h(Text, { dimColor: true }, truncateMiddle(cwd, cwdWidth))
@@ -759,9 +763,11 @@ export function QueuedPromptLine({ queuedPrompts, theme = DEFAULT_TUI_THEME }: T
   if (queued.length === 0) {
     return null;
   }
+  const first = queued[0];
+  const text = typeof first === "string" ? first : first.prompt;
   return h(Box, { paddingX: 1 },
     h(Text, { color: themeColor(theme, "accent", "magenta") },
-      `已排队 ${queued.length}：${truncate(queued[0] ?? "", 90)}${queued.length > 1 ? ` (+${queued.length - 1})` : ""}`)
+      `已排队 ${queued.length}：${truncate(text, 90)}${queued.length > 1 ? ` (+${queued.length - 1})` : ""}`)
   );
 }
 
