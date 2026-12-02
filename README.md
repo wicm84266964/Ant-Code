@@ -196,11 +196,16 @@ node .\src\cli\index.ts -p "hello"
 
 ## Run Ant Code
 
-Interactive terminal session:
+Global SuperAgent terminal:
 
 ```sh
 ant-code
 ```
+
+Open a project with `/project <directory>`. After the first project authorization,
+the controller selects quick or high-performance execution when dispatching
+project tasks. Closing the terminal leaves the local controller running.
+Use `ant-code chat --resume latest` to reopen the latest project chat.
 
 One-shot prompt:
 

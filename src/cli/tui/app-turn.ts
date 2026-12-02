@@ -12,6 +12,7 @@ import { createAgentTaskGroupStore } from "../../agents/task-group-store.ts";
 import { createAgentTaskStore } from "../../agents/task-store.ts";
 import { runSubagent } from "../../agents/runner.ts";
 import { runSlashCommand } from "../../commands/runtime.ts";
+import { SUPERAGENT_TUI_COMMANDS } from "../../commands/registry.ts";
 import { clearSessionContext, compactSessionContextWithModel, summarizeContextWindow } from "../../core/context-window.ts";
 import { createInitialEventState, reduceAntEvent } from "../../core/event-reducer.ts";
 import { hasPendingWakeHandoffs, scheduleIdleWakeContinuation, cancelIdleWakeContinuation, WAKE_CONTINUATION_PROMPT } from "../../agents/wake-batch.ts";
@@ -99,7 +100,6 @@ import {
 } from "./inspector.ts";
 import {
   hasMouseSequence,
-  mouseClickEvents,
   rawDraftEditOperations,
   rawScrollEvents,
   rawShiftTabPresses,
@@ -119,7 +119,6 @@ import {
   createHelpPanel,
   createLogsPanel,
   createMessageActionsPanel,
-  createMessageExcerptPanel,
   createPermissionsPanel,
   createQueuePanel,
   createResumeChunkPanel,
@@ -206,7 +205,6 @@ import {
   commandPanelVisibleRowsForSize,
   entryAtTranscriptMouseEvent,
   frameForState,
-  isMessageExcerptPanelActive,
   isNativeScrollbackMode,
   maxCommandPanelOffset,
   readTerminalSize,
@@ -376,7 +374,6 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     rawScrollInputTailRef,
     claimedInkInputRef,
     rawShiftTabInputTailRef,
-    lastTranscriptClickRef,
     bracketedPasteRef,
     lastActivityAtRef,
     idleSilentRef,
@@ -438,8 +435,6 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     switchModel,
     selectedEntry,
     openMessageActions,
-    openMessageExcerpt,
-    freezeAgentTaskExcerpt,
     openAgentTaskLivePanel,
     copyMessageText,
     truncateConversationToEntry,
@@ -447,7 +442,6 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     regenerateFromMessage,
     hydrateEntryFromState,
     runMessageAction,
-    selectTranscriptEntryAtMouse,
     applyRawDraftOperations,
     askApproval,
     askUser,
@@ -469,6 +463,27 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     !highPerformanceSessions.current.has(sessionRef.current.id) && !sessionRef.current.goal?.enabled,
   [highPerformanceSessions, sessionRef]);
   const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string; quickMode?: boolean } = {}) => {
+    const controllerCommand = s.controller ? parseSlashCommand(prompt) : null;
+    if (s.controller && controllerCommand?.name.toLowerCase() === "model" && controllerCommand.args.length === 0) {
+      const { current, models } = await s.controller.loadModels();
+      if (!models.length) {
+        addEntry("output", "/model", "后台没有可选模型。");
+        return;
+      }
+      setModelPickerIndex(Math.max(0, models.findIndex((model) => model.id === current)));
+      setCommandPanel(null);
+      setCommandPanelOffset(0);
+      setModelPickerOpen(true);
+      return;
+    }
+    if (s.controller && controllerCommand?.args.length && /^(help|queue)$/i.test(controllerCommand.name)) {
+      throw new Error("用法 /" + controllerCommand.name.toLowerCase() + "。");
+    }
+    if (s.controller && !SUPERAGENT_TUI_COMMANDS.some((name) => name === controllerCommand?.name.toLowerCase())) {
+      const result = await s.controller.submit(prompt);
+      if (result) addEntry("command", prompt, result);
+      return;
+    }
     const runSessionTurnWithGoal = async (turnPrompt: string, turnOptions: { displayPrompt?: string; quickMode?: boolean } = {}) => {
       lastTurnStatusRef.current = "completed";
       const quickMode = turnOptions.quickMode === true && !sessionRef.current.goal?.enabled;
@@ -576,7 +591,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
         return;
       }
       if (lowerName === "help" && slashCommand.args.length === 0) {
-        openCommandPanel(createHelpPanel());
+        openCommandPanel(createHelpPanel({ superagent: Boolean(props.superagent) }));
         pushInspector(makeInspector("帮助", "/help", "已打开命令帮助面板。", "context"), { focus: false });
         return;
       }
@@ -765,6 +780,10 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
         return;
       }
 
+      if (lowerName === "agents" && ["run", "continue", "续跑", "review", "orchestrate", "dispatch"].includes(slashCommand.args[0]?.toLowerCase() ?? "")) {
+        setSideView("tasks");
+        setSideOffset(0);
+      }
       const outputText = await runSlashCommand({
         command: slashCommand,
         cwd: props.cwd,
@@ -806,7 +825,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       turnIndex: sessionRef.current.turnCount + 1
     });
     await runSessionTurnWithGoal(prompt, { quickMode: turn.quickMode });
-  }, [activity, addEntry, askApproval, askUser, cancelBackgroundSubagent, clearContextNow, currentTurnQuickModeRef, guideActiveTurn, highPerformanceSessions, interruptCurrentTurn, loadTaskRecords, modelOptions, onAntEvent, onSessionEvent, openCommandPanel, openLogsPanel, openQueuePanel, openResumeChunkPanel, openResumePanel, openSessionsPanel, props.cwd, props.env, pushInspector, replaceSession, setHighPerformanceMode, startBackgroundSubagent, summarizeInfo, switchModel, trusted]);
+  }, [activity, addEntry, askApproval, askUser, cancelBackgroundSubagent, clearContextNow, currentTurnQuickModeRef, guideActiveTurn, highPerformanceSessions, interruptCurrentTurn, loadTaskRecords, modelOptions, onAntEvent, onSessionEvent, openCommandPanel, openLogsPanel, openQueuePanel, openResumeChunkPanel, openResumePanel, openSessionsPanel, props.cwd, props.env, pushInspector, replaceSession, s.controller, setHighPerformanceMode, startBackgroundSubagent, summarizeInfo, switchModel, trusted]);
 
   const confirmTrust = useCallback(async () => {
     if (trustStatus === "saving") {
@@ -966,6 +985,10 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   }, [exit, interruptCurrentTurn, props.onForceExit]);
 
   const requestExit = useCallback(() => {
+    if (props.superagent) {
+      exit();
+      return;
+    }
     const backgroundCount = runningBackgroundCount();
     const action = resolveTuiExitAction({
       confirmed: true,
@@ -984,7 +1007,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     stateRef.current.pendingQuestion?.resolve?.({ answer: "", selectedChoice: null });
     interruptCurrentTurn("exit");
     exit();
-  }, [exit, forceExitTui, interruptCurrentTurn, requestBackgroundExit, runningBackgroundCount]);
+  }, [exit, forceExitTui, interruptCurrentTurn, props.superagent, requestBackgroundExit, runningBackgroundCount]);
 
   const submitInput = useCallback(async (overridePrompt: unknown = null) => {
     const prompt = sanitizeComposerText(overridePrompt ?? stateRef.current.inputBuffer).trim();
@@ -996,7 +1019,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     if (!prompt) {
       return;
     }
-    if (prompt === "/exit" || prompt === "/quit") {
+    if (/^\/(?:exit|quit)$/iu.test(prompt)) {
       requestExit();
       return;
     }
@@ -1006,8 +1029,14 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       : prompt;
 
     setHistory((current) => [...current.slice(-99), historyPrompt]);
-    if (stateRef.current.busy && isImmediateTuiCommand(prompt)) {
-      await handlePrompt(prompt);
+    const controllerSlash = props.superagent && prompt.startsWith("/");
+    if (controllerSlash || (stateRef.current.busy && !props.superagent && isImmediateTuiCommand(prompt))) {
+      if (controllerSlash) setTranscriptOffset(0);
+      try {
+        await handlePrompt(prompt);
+      } catch (error) {
+        addEntry("error", slashCommand ? "/" + slashCommand.name : "斜杠命令", error instanceof Error ? error.message : String(error));
+      }
       return;
     }
     if (stateRef.current.busy) {
@@ -1015,7 +1044,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       return;
     }
     await runPromptDirect(prompt);
-  }, [clearTransientEntrySelection, handlePrompt, queuePrompt, replaceInputDraft, requestExit, runPromptDirect]);
+  }, [addEntry, clearTransientEntrySelection, handlePrompt, props.superagent, queuePrompt, replaceInputDraft, requestExit, runPromptDirect, setTranscriptOffset]);
 
   const closeTopPopover = useCallback((current: TuiUiState, reason: string = "closed") => {
     const popover = topPopover(current);
@@ -1039,7 +1068,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       setMode("input");
       addEntry("question", "已取消", reason);
       setActivity((value) => ({ ...value, status: "问题已取消" }));
-      pending?.resolve?.({ answer: "", selectedChoice: null });
+      pending?.resolve?.({ answer: "", selectedChoice: null, selectedChoices: [], cancelled: true });
       return true;
     }
     if (popover.kind === "model") {
@@ -1047,22 +1076,15 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       return true;
     }
     if (popover.kind === "command") {
-      const wasMessageExcerpt = current.commandPanel?.kind === "message-excerpt";
+      const waitingTurn = current.commandPanel?.projectAuthorizationTurnId;
+      if (waitingTurn) s.controller?.cancelProjectAuthorization(waitingTurn);
       setCommandPanel(null);
       setCommandPanelOffset(0);
-      if (wasMessageExcerpt) {
-        enableTerminalMouse(stdout, { env: props.env, forceConsoleMode: true, reason: "close-message-excerpt" });
-        setTimeout(() => {
-          if (commandPanelKindRef.current !== "message-excerpt") {
-            enableTerminalMouse(stdout, { env: props.env, forceConsoleMode: true, reason: "close-message-excerpt-refresh" });
-          }
-        }, 80);
-        setActivity((value) => ({ ...value, status: "已返回正常鼠标滚动模式" }));
-      }
+      s.transcriptDragRef.current = null;
+      s.setTranscriptSelection(null);
       setSelectedEntryId(null);
       setSelectedEntryHighlightUntil(0);
       setMessageActionIndex(0);
-      lastTranscriptClickRef.current = { entryId: null, at: 0 };
       return true;
     }
     if (popover.kind === "file") {
@@ -1074,14 +1096,18 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       return true;
     }
     return false;
-  }, [addEntry, replaceQuestionDraft, stdout]);
+  }, [addEntry, replaceQuestionDraft, s.controller, stdout]);
 
   const requestTurnInterrupt = useCallback((reason: string) => {
     setInterruptConfirmUntilValue(0);
+    if (s.controller) {
+      s.controller.interrupt();
+      return;
+    }
     interruptCurrentTurn(reason);
     setActivity((value) => ({ ...value, status: "正在中断", lastTurn: "已请求中断" }));
     addEntry("turn", "已请求中断", "已请求本地中止当前轮次。Esc 需要二次确认；Ctrl+G 会直接中断。");
-  }, [addEntry, interruptCurrentTurn, setInterruptConfirmUntilValue]);
+  }, [addEntry, interruptCurrentTurn, s.controller, setInterruptConfirmUntilValue]);
 
   useEffect(() => {
     if (!backgroundExitPending) {
@@ -1134,6 +1160,10 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       confirmationUntil: exitConfirmUntilRef.current,
       now
     });
+    if (props.superagent && result.confirmed) {
+      exit();
+      return;
+    }
     const backgroundCount = runningBackgroundCount();
     const action = resolveTuiExitAction({
       confirmed: result.confirmed,
@@ -1171,7 +1201,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       : backgroundCount > 0
         ? `${result.message}。仍有 ${backgroundCount} 个后台子任务运行；确认退出会先停止所有任务。`
       : result.message);
-  }, [addEntry, exit, forceExitTui, interruptCurrentTurn, requestBackgroundExit, runningBackgroundCount, setExitConfirmUntilValue, setInterruptConfirmUntilValue]);
+  }, [addEntry, exit, forceExitTui, interruptCurrentTurn, props.superagent, requestBackgroundExit, runningBackgroundCount, setExitConfirmUntilValue, setInterruptConfirmUntilValue]);
 
   const toggleTranscriptDetail = useCallback(() => {
     const current = stateRef.current;

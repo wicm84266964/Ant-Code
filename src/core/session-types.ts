@@ -46,6 +46,7 @@ export const DEFAULT_RESUME_CONTEXT_BYTES = 1_000_000;
 
 export type CreateSessionOptions = {
   cwd: string;
+  config?: LabAgentConfig;
   mode: "interactive" | "print";
   clientSurface?: "tui" | "dashboard" | "chat" | "print" | string;
   env?: NodeJS.ProcessEnv;
@@ -171,6 +172,7 @@ export type TurnChangeTracker = {
 
 export type RunSessionTurnOptions = {
   prompt: string;
+  projectWorkSummary?: string;
   quickMode?: boolean;
   displayPrompt?: string;
   attachments?: Array<Record<string, unknown>>;

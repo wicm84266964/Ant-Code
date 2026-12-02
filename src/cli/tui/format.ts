@@ -1,7 +1,8 @@
 import type { AgentSession } from "../../core/session.ts";
 import { toolLabel } from "../../tools/labels.ts";
-import { composerSegments, displayWidth } from "./input-editor.ts";
-import { parseMarkdownBlocks, renderTable } from "./markdown-table.ts";
+import { composerSegments, displayWidth, graphemeWidth, toChars } from "./input-editor.ts";
+import { renderMarkdownBody } from "./markdown-body.ts";
+import type { RichAction, RichLine } from "./markdown-table.ts";
 export { approvalKeyFor } from "../../permissions/approval-keys.ts";
 
 export type TuiComposerSegment = {
@@ -11,16 +12,51 @@ export type TuiComposerSegment = {
   prompt?: boolean;
 };
 
-export type TuiLine = {
-  text: string;
-  dim?: boolean;
-  color?: string;
+export type TuiLine = RichLine & {
+  markdown?: { streaming?: boolean; prefix?: string };
   entryId?: string;
   entryKind?: string;
+  columnOffset?: number;
+  userBand?: boolean;
   selectable?: boolean;
-  noWrap?: boolean;
+  wrapContinue?: boolean;
+  entryToggle?: boolean;
+  taskId?: string;
+  sidebarAction?: SidebarAction;
+  sidebarSelected?: boolean;
   segments?: TuiComposerSegment[];
 };
+
+export type SidebarAction = {
+  kind: "view" | "workflow-filter" | "task-filter" | "task" | "group" | "detail" | "scroll"
+    | "controller-sidebar" | "controller-tab" | "controller-project" | "controller-task" | "controller-child" | "controller-reader"
+    | "controller-file" | "controller-approval" | "controller-decision" | "controller-close" | "controller-stop" | "controller-authorize"
+    | "detail-return" | "transcript-toggle" | "controller-question" | "question-choice" | "question-submit"
+    | "timeline" | "transcript-jump" | "rich-action";
+  value: string;
+  title?: string;
+  text?: string;
+  rich?: RichAction;
+};
+
+export type SidebarTarget = { row: number; left: number; right: number; action: SidebarAction };
+export type TuiPointerFeedback = { hovered: SidebarAction | null; pressed: SidebarAction | null };
+
+export function sameSidebarAction(left: SidebarAction | null, right: SidebarAction | null) {
+  return left === right || (left !== null && right !== null && left.kind === right.kind && left.value === right.value);
+}
+
+export const DETAIL_RETURN_ACTION: SidebarAction = { kind: "detail-return", value: "" };
+
+export function richPointerAction(item: RichAction & { left: number }, row: number): SidebarAction {
+  return { kind: "rich-action", value: row + ":" + item.left + ":" + item.kind, rich: item };
+}
+
+export function transcriptEntryOffset(entries: TuiEntry[], width: number, mode: string, id: string) {
+  const rows = transcriptRows(entries, width, mode);
+  const index = rows.findIndex((row) => row.entryId === id);
+  return index < 0 ? null : Math.max(0, rows.length - index - 5);
+}
 
 export type TuiStreamTool = {
   name?: string;
@@ -55,6 +91,7 @@ export type TuiEntry = {
   at?: string;
   taskId?: string;
   excerptBody?: string;
+  expanded?: boolean;
   taskStatus?: string;
   profile?: string;
   thinking?: string;
@@ -158,18 +195,6 @@ type ThinkingDisplayOptions = {
   preview?: boolean;
 };
 
-type MarkdownParagraphBlock = { type: "paragraph"; text: string };
-type MarkdownCodeBlock = { type: "code"; text: string };
-type MarkdownTableBlock = {
-  type: "table";
-  headers: string[];
-  alignments: string[];
-  rows: string[][];
-  raw: string;
-  text?: string;
-};
-type MarkdownBlock = MarkdownParagraphBlock | MarkdownCodeBlock | MarkdownTableBlock;
-
 type ExitConfirmOptions = {
   busy?: boolean;
 };
@@ -204,7 +229,7 @@ export const ANT_CODE_LOGO = [
   " / ___ \\| |\\  | | |_____| |__| |_| | |_| | |___",
   "/_/   \\_\\_| \\_| |_|      \\____\\___/|____/|_____|"
 ];
-const SPINNER_FRAMES = ["-", "\\", "|", "/"];
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FOLD_SOFT_WRAP_WIDTH = 120;
 export const APPROVAL_CHOICES = Object.freeze([
   { key: "y", action: "allow-once", label: "允许一次" },
@@ -375,6 +400,11 @@ export function spinnerFrame(pulse: number) {
   return SPINNER_FRAMES[Math.abs(pulse) % SPINNER_FRAMES.length];
 }
 
+export function streamActivityLine(stream: TuiStream, pulse: number) {
+  const round = stream.round == null ? "" : ` · 第 ${stream.round} 轮`;
+  return line(`${spinnerFrame(pulse)} ${streamPhaseLabel(stream)}${round}`, false, streamPhaseColor(stream));
+}
+
 /**
  * @param {{ active?: boolean; text?: string; thinking?: string; thinkingVisible?: boolean; tools?: Array<Record<string, any>>; round?: number | null }} stream
  * @param {number} pulse
@@ -383,11 +413,7 @@ export function streamingPanelLines(stream: TuiStream, pulse: number = 0, detail
   if (!stream?.active) {
     return [];
   }
-  const frame = spinnerFrame(pulse);
-  const phase = streamPhaseLabel(stream);
-  const lines = [
-    line(`${frame} ${phase} - 第 ${stream.round ?? "?"} 轮`, false, streamPhaseColor(stream))
-  ];
+  const lines = [streamActivityLine(stream, pulse)];
   if (Number(stream.thinkingBytes ?? 0) > 0 || stream.thinking) {
     lines.push(...thinkingDisplayLines(stream, detailMode, { preview: true }));
   } else if (!stream.text) {
@@ -405,9 +431,9 @@ export function streamingPanelLines(stream: TuiStream, pulse: number = 0, detail
   return lines;
 }
 
-export function streamingViewport(stream: TuiStream, rowBudget: number, width: number, scrollOffset: number = 0, pulse: number = 0, detailMode: string = "compact") {
+export function streamingViewport(stream: TuiStream, rowBudget: number, width: number, scrollOffset: number = 0, detailMode: string = "compact") {
   const budget = Math.max(1, rowBudget || 1);
-  const rows = streamingRows(stream, width, pulse, detailMode);
+  const rows = streamingRows(stream, width, detailMode);
   const totalRows = rows.length;
   const maxOffset = Math.max(0, totalRows - budget);
   const offset = Math.min(Math.max(0, scrollOffset || 0), maxOffset);
@@ -423,32 +449,25 @@ export function streamingViewport(stream: TuiStream, rowBudget: number, width: n
   };
 }
 
-function streamingRows(stream: TuiStream, width: number, pulse: number, detailMode: string): TuiLine[] {
+function streamingRows(stream: TuiStream, width: number, detailMode: string): TuiLine[] {
   if (!stream?.active) {
     return [];
   }
+  const bodyWidth = Math.max(2, width - 6);
   const rows: TuiLine[] = [];
-  for (const item of streamingStatusLines(stream, pulse, detailMode)) {
-    rows.push(...wrapTranscriptLine(item, width));
+  for (const item of streamingBodyLines(stream, detailMode, bodyWidth)) {
+    rows.push(...wrapDisplayLine(item, bodyWidth));
   }
   return rows;
 }
 
-function streamingStatusLines(stream: TuiStream, pulse: number, detailMode: string): TuiLine[] {
-  const frame = spinnerFrame(pulse);
-  const lines = [
-    line(`${frame} ${streamPhaseLabel(stream)} - 第 ${stream.round ?? "?"} 轮`, false, streamPhaseColor(stream))
-  ];
+function streamingBodyLines(stream: TuiStream, detailMode: string, width: number): TuiLine[] {
+  const lines: TuiLine[] = [];
   if (Number(stream.thinkingBytes ?? 0) > 0 || stream.thinking) {
     lines.push(...thinkingDisplayLines(stream, detailMode));
-  } else if (!stream.text) {
-    lines.push(line("thinking：等待可见模型 token", true, "yellow"));
   }
   if (stream.text) {
-    lines.push(line("草稿：", false, "green"));
-    for (const item of String(stream.text).split(/\r?\n/)) {
-      lines.push(line(`  ${item || " "}`, false, "green"));
-    }
+    lines.push(...renderMarkdownBody(stream.text, { width, color: "green", streaming: true, interactive: true }));
   }
   for (const tool of (stream.tools ?? []).slice(-5)) {
     const name = tool.name || tool.nameDraft || `tool#${Number(tool.index ?? 0) + 1}`;
@@ -676,7 +695,7 @@ export function normalizeQuestionPrompt(pendingQuestion: QuestionPrompt | null |
   const seededSelected = choices
     .map((choice, index) => choice.selected ? index : -1)
     .filter((index) => index >= 0);
-  const normalizedSelected = selectedIndices.length > 0 ? selectedIndices : seededSelected;
+  const normalizedSelected = Array.isArray(source.selectedIndices) ? selectedIndices : seededSelected;
   const focusedIndex = choices.length > 0
     ? Math.min(Math.max(0, Number(source.focusedIndex) || 0), choices.length - 1)
     : 0;
@@ -711,9 +730,9 @@ function questionPromptLines(questionBuffer: string, questionCursor: number | un
     const lines = [
       line(`${prompt.header}：${truncate(prompt.question, 96)}`, false, "cyan"),
       ...draftLines,
-      line("Enter 提交；Shift/Alt+Enter 或 Ctrl+J 换行；Esc 取消。", true)
+      questionSubmitLine(prompt.confirmLabel, "Enter 提交；Shift/Alt+Enter 或 Ctrl+J 换行；Esc 取消。")
     ];
-    return maxPromptLines ? lines.slice(0, maxPromptLines) : lines;
+    return fitQuestionLines(lines, maxPromptLines);
   }
   const visibleChoices = visibleQuestionChoices(prompt);
   const lines = [
@@ -723,13 +742,23 @@ function questionPromptLines(questionBuffer: string, questionCursor: number | un
       const selected = prompt.selectedIndices.includes(index);
       const marker = prompt.multiple ? `[${selected ? "x" : " "}]` : `(${selected || focused ? "x" : " "})`;
       const description = choice.description ? ` - ${choice.description}` : "";
-      return line(`${focused ? ">" : " "} ${marker} ${truncate(`${choice.label}${description}`, 90)}`, false, focused ? "cyan" : undefined);
+      return line(`${focused ? ">" : " "} ${marker} ${truncate(`${choice.label}${description}`, 90)}`, false,
+        focused ? "cyan" : undefined, { sidebarAction: { kind: "question-choice", value: String(index) } });
     }),
     ...(prompt.choices.length > visibleChoices.length ? [line(`... 共 ${prompt.choices.length} 项，用方向键查看更多`, true)] : []),
     ...(prompt.allowCustom ? draftLines : []),
-    line(`${prompt.multiple ? "↑/↓ 选择，Space 勾选，" : "↑/↓ 选择，"}Enter ${prompt.confirmLabel}；Esc 取消。`, false, "cyan")
+    questionSubmitLine(prompt.confirmLabel, (prompt.multiple ? "↑/↓ 选择，Space 勾选，" : "↑/↓ 选择，")
+      + "Enter " + prompt.confirmLabel + "；Esc 取消。")
   ];
-  return maxPromptLines ? lines.slice(0, maxPromptLines) : lines;
+  return fitQuestionLines(lines, maxPromptLines);
+}
+
+function fitQuestionLines(lines: TuiLine[], maxLines: number | null) {
+  return maxLines && lines.length > maxLines ? [...lines.slice(0, maxLines - 1), lines[lines.length - 1]] : lines;
+}
+
+function questionSubmitLine(label: string, guidance: string) {
+  return line("[" + label + "]  " + guidance, false, "cyan", { sidebarAction: { kind: "question-submit", value: label } });
 }
 
 function visibleQuestionChoices(prompt: NormalizedQuestionPrompt) {
@@ -886,18 +915,21 @@ export function permissionPreviewLines(request: PermissionRequest = EMPTY_PERMIS
 /**
  * @param {{ kind?: string; title?: string; body?: string }} entry
  */
-export function transcriptBlockLines(entry: TuiEntry = EMPTY_ENTRY, detailMode: string = "compact", options: { tableWidth?: number | null } = {}) {
+export function transcriptBlockLines(entry: TuiEntry = EMPTY_ENTRY, detailMode: string = "compact", options: { tableWidth?: number | null; plainUserBody?: boolean } = {}) {
   if (entry.kind === "user") {
+    const heading = line("你", false, "cyan");
     const compactUser = compactUserPromptLines(entry.body, detailMode);
     if (compactUser) {
-      return [
-        line("你", false, "cyan"),
-        ...compactUser
-      ];
+      return [heading, ...compactUser.map((item) => options.plainUserBody ? { ...item, text: item.text.slice(2) } : item)];
+    }
+    if (options.plainUserBody) {
+      const rows = entry.body ? entry.body.split(/\r?\n/) : [];
+      return [heading, ...foldBodyLines(rows, detailMode, { compact: 8, detailed: 24 }).map((item) =>
+        line(item.text, item.dim, undefined, { collapsed: item.collapsed }))];
     }
     return [
-      line("你", false, "cyan"),
-      ...foldBodyLines(splitFoldableLines(entry.body ?? ""), detailMode, { compact: 8, detailed: 24 }).map((item) => line(`  ${item.text}`, item.dim))
+      heading,
+      ...entryBodyLines(entry.body, detailMode, { compact: 8, detailed: 24 })
     ];
   }
   if (entry.kind === "assistant") {
@@ -930,18 +962,18 @@ export function transcriptBlockLines(entry: TuiEntry = EMPTY_ENTRY, detailMode: 
   if (entry.kind === "approval") {
     return [
       line(`权限 - ${entry.title ?? "decision"}`, false, "yellow"),
-      ...foldBodyLines(splitFoldableLines(entry.body ?? ""), detailMode, { compact: 2, detailed: 8 }).map((item) => line(`  ${item.text}`, true))
+      ...entryBodyLines(entry.body, detailMode, { compact: 2, detailed: 8 }, true)
     ];
   }
   if (entry.kind === "error") {
     return [
       line(`错误 - ${entry.title ?? "runtime"}`, false, "red"),
-      ...foldBodyLines(splitFoldableLines(entry.body ?? ""), detailMode, { compact: 4, detailed: 12 }).map((item) => line(`  ${item.text}`, item.dim))
+      ...entryBodyLines(entry.body, detailMode, { compact: 4, detailed: 12 })
     ];
   }
   return [
     line(`${entry.kind ?? "event"} - ${entry.title ?? ""}`.trim(), false, colorForKind(entry.kind ?? "")),
-    ...foldBodyLines(splitFoldableLines(entry.body ?? ""), detailMode, { compact: 1, detailed: 6 }).map((item) => line(`  ${item.text}`, true))
+    ...entryBodyLines(entry.body, detailMode, { compact: 1, detailed: 6 }, true)
   ];
 }
 
@@ -971,42 +1003,14 @@ export function transcriptEntriesWithThinkingVisibility(entries: TuiEntry[] = []
   });
 }
 
-/**
- * Render assistant body text as a sequence of line objects.
- * Parses the body into markdown blocks: paragraphs go through splitFoldableLines,
- * table blocks are rendered by the markdown-table module with noWrap metadata.
- */
 function assistantBodyLines(body: string | undefined, detailMode: string = "compact", options: { tableWidth?: number | null } = {}): TuiLine[] {
-  const bodyText = body ?? "";
-  if (!bodyText) {
-    return [];
-  }
-  const tableWidth = typeof options.tableWidth === "number" && Number.isFinite(options.tableWidth) && options.tableWidth > 0
-    ? Math.floor(options.tableWidth)
-    : null;
-  const blocks = asMarkdownBlocks(parseMarkdownBlocks(bodyText));
-  // If there's only one paragraph block, fall back to the original behavior
-  if (blocks.length === 1 && blocks[0].type === "paragraph") {
-    return splitFoldableLines(bodyText).map((item) => line(`  ${item}`, false));
-  }
-  const result: TuiLine[] = [];
-  for (const block of blocks) {
-    if (block.type === "table") {
-      const tableLines = renderTable(block, tableWidth ?? FOLD_SOFT_WRAP_WIDTH);
-      for (const tl of tableLines) {
-        result.push({ ...tl, text: `  ${tl.text}` });
-      }
-    } else if (block.type === "code") {
-      for (const codeLine of splitFoldableLines(block.text ?? "")) {
-        result.push(line(`  ${codeLine}`, false, "code"));
-      }
-    } else {
-      for (const paraLine of splitFoldableLines(block.text ?? "")) {
-        result.push(line(`  ${paraLine}`, false));
-      }
-    }
-  }
-  return result;
+  return renderMarkdownBody(body ?? "", {
+    width: (options.tableWidth ?? FOLD_SOFT_WRAP_WIDTH) + 2,
+    prefix: "  ",
+    preview: detailMode !== "full",
+    interactive: true,
+    plainRows: options.tableWidth || detailMode === "full" ? undefined : splitFoldableLines,
+  });
 }
 
 function assistantThinkingLines(entry: TuiEntry = EMPTY_ENTRY, detailMode: string = "compact"): TuiLine[] {
@@ -1021,7 +1025,7 @@ function assistantThinkingLines(entry: TuiEntry = EMPTY_ENTRY, detailMode: strin
   const folded = foldBodyLines(rows, detailMode, { compact: 12, detailed: 80 });
   return [
     line(`  thinking：已展开 ${bytes} 字节，当前可见预览可查看${entry.thinkingTruncated ? "（已截断前部，保留最新片段）" : ""}`, false, "yellow"),
-    ...folded.map((item) => line(`    ${item.text}`, true, "yellow"))
+    ...folded.map((item) => line(`    ${item.text}`, true, "yellow", { collapsed: item.collapsed }))
   ];
 }
 
@@ -1037,9 +1041,8 @@ function compactUserPromptLines(body: string | undefined, detailMode: string): T
   }
   const preview = lines.map((item) => item.trim()).find(Boolean) ?? "[空行]";
   return [
-    line(`  {${lines.length} lines, ${bytes} bytes 粘贴文本}`, false, "yellow"),
-    line(`  ${truncate(preview, 110)}`, true),
-    line("  Ctrl+O 可切换完整/折叠显示。", true)
+    line(`  {${lines.length} lines, ${bytes} bytes 粘贴文本}`, false, "yellow", { collapsed: true }),
+    line(`  ${truncate(preview, 110)}`, true)
   ];
 }
 
@@ -1052,7 +1055,7 @@ export function toolCardLines(entry: { title?: string; body?: string } = {}, det
   const name = title.replace(/\s+(running|done|blocked|failed|interrupted|运行中|完成|被阻止|失败|已中断)$/i, "");
   return [
     line(`${toolStatusMarker(state)} ${toolClassLabel(name)} - ${toolLabel(name)} ${toolRuntimeStateLabel(state)}`, false, toolStateColor(state)),
-    ...foldBodyLines(splitFoldableLines(entry.body ?? ""), detailMode, { compact: 2, detailed: 8 }).map((item) => line(`  ${item.text}`, true))
+    ...entryBodyLines(entry.body, detailMode, { compact: 2, detailed: 8 }, true)
   ];
 }
 
@@ -1060,8 +1063,15 @@ function agentTaskCardLines(entry: TuiEntry = EMPTY_ENTRY, detailMode: string = 
   const status = entry.taskStatus ?? inferAgentTaskStatus(entry.title, entry.body);
   return [
     line(`${agentTaskMarker(status)} 子智能体 - ${entry.title ?? "任务"}`, false, agentTaskColor(status)),
-    ...foldBodyLines(splitFoldableLines(entry.body ?? ""), detailMode, { compact: 5, detailed: 14 }).map((item) => line(`  ${item.text}`, item.dim))
+    ...entryBodyLines(entry.body, detailMode, { compact: 5, detailed: 14 })
   ];
+}
+
+function entryBodyLines(body: string | undefined, detailMode: string, limits: FoldLimits, dim = false) {
+  const source = body ?? "";
+  const rows = detailMode === "full" ? (source ? source.split(/\r?\n/) : []) : splitFoldableLines(source);
+  return foldBodyLines(rows, detailMode, limits).map((item) =>
+    line(`  ${item.text}`, dim || item.dim, undefined, { collapsed: item.collapsed }));
 }
 
 function splitFoldableLines(value: string): string[] {
@@ -1097,7 +1107,7 @@ function softWrapFoldLine(value: string, maxWidth: number): string[] {
   return rows;
 }
 
-function foldBodyLines(lines: string[], detailMode: string, limits: FoldLimits): Array<{ text: string; dim: boolean }> {
+function foldBodyLines(lines: string[], detailMode: string, limits: FoldLimits): Array<{ text: string; dim: boolean; collapsed?: boolean }> {
   const all = Array.isArray(lines) ? lines : [];
   const limit = detailMode === "full"
     ? Infinity
@@ -1107,10 +1117,11 @@ function foldBodyLines(lines: string[], detailMode: string, limits: FoldLimits):
   if (!Number.isFinite(limit) || all.length <= limit) {
     return all.map((text) => ({ text, dim: false }));
   }
-  const shown = all.slice(0, Math.max(0, limit)).map((text) => ({ text, dim: false }));
+  const shown = all.slice(0, Math.max(0, limit)).map((text): { text: string; dim: boolean; collapsed?: boolean } => ({ text, dim: false }));
   shown.push({
-    text: `... 已折叠 ${all.length - limit} 行；Ctrl+O 查看${detailMode === "compact" ? "详细" : "完整"}内容`,
-    dim: true
+    text: `... 已折叠 ${all.length - limit} 行`,
+    dim: true,
+    collapsed: true
   });
   return shown;
 }
@@ -1428,12 +1439,29 @@ function transcriptRows(entries: TuiEntry[], width: number, detailMode: string =
   const rows: TuiLine[] = [];
   const displayEntries = displayEntriesForDetailMode(trimTrailingLowPriorityEntries(entries), detailMode);
   for (const [entryIndex, entry] of displayEntries.entries()) {
-    const tableWidth = tableRenderWidth(width);
+    const alignRight = entry.kind === "user" && width >= 30;
+    const contentWidth = Math.max(4, width - 6);
     const block = entry.kind === "startup"
       ? startupTranscriptLines(entry)
-      : transcriptBlockLines(entry, detailMode, { tableWidth });
-    for (const item of block) {
-      rows.push(...wrapTranscriptLine(withTranscriptEntryMetadata(item, entry), width));
+      : transcriptBlockLines(entry, entry.expanded ? "full" : detailMode, { tableWidth: contentWidth - 2, plainUserBody: alignRight });
+    if (entry.id && entry.kind !== "startup" && detailMode !== "full") {
+      const preview = entry.expanded ? transcriptBlockLines(entry, detailMode, { tableWidth: contentWidth - 2, plainUserBody: alignRight }) : block;
+      const boundary = preview.findIndex((item) => item.collapsed);
+      if (boundary >= 0 || entry.expanded) {
+        block.splice(boundary >= 0 ? boundary + 1 : 1, 0, line(entry.expanded ? "[收起]" : "[展开]", false, "cyan", {
+          entryToggle: true, sidebarAction: { kind: "transcript-toggle", value: entry.id },
+        }));
+      }
+    }
+    const wrapped = block.flatMap((item) => wrapDisplayLine(withTranscriptEntryMetadata(item, entry),
+      alignRight ? Math.floor(contentWidth * 0.74) - 2 : contentWidth));
+    if (alignRight) {
+      const [heading, ...body] = wrapped;
+      const bodyWidth = body.reduce((max, item) => Math.max(max, displayWidth(item.text)), 0);
+      rows.push({ ...heading, columnOffset: contentWidth - displayWidth(heading.text) - 1 });
+      for (const item of body) rows.push({ ...item, columnOffset: contentWidth - bodyWidth - 1, userBand: true });
+    } else {
+      rows.push(...wrapped);
     }
     if (entryIndex < displayEntries.length - 1) {
       rows.push(line(""));
@@ -1544,11 +1572,10 @@ function startupTranscriptLines(entry: TuiEntry): TuiLine[] {
     ));
 }
 
-function wrapTranscriptLine(item: TuiLine, width: number): TuiLine[] {
+export function wrapDisplayLine(item: TuiLine, usableWidth: number): TuiLine[] {
   if (item?.noWrap) {
     return [item];
   }
-  const usableWidth = Math.max(24, width - 6);
   const text = item?.text ?? "";
   if (text.length === 0) {
     return [{ ...item, text: "" }];
@@ -1556,23 +1583,19 @@ function wrapTranscriptLine(item: TuiLine, width: number): TuiLine[] {
   const rows: TuiLine[] = [];
   let current = "";
   let currentWidth = 0;
-  for (const char of Array.from(text)) {
-    const charWidth = Math.max(0, displayWidth(char));
+  for (const char of toChars(text)) {
+    const charWidth = graphemeWidth(char, currentWidth);
     if (current && currentWidth + charWidth > usableWidth) {
-      rows.push({ ...item, text: current });
+      rows.push({ ...item, text: current, wrapContinue: rows.length > 0 });
       current = char;
-      currentWidth = charWidth;
+      currentWidth = graphemeWidth(char);
     } else {
       current += char;
       currentWidth += charWidth;
     }
   }
-  rows.push({ ...item, text: current || " " });
+  rows.push({ ...item, text: current || " ", wrapContinue: rows.length > 0 });
   return rows;
-}
-
-function tableRenderWidth(width: number) {
-  return Math.max(16, Math.max(24, width || 0) - 8);
 }
 
 function isLowPriorityTrailingEntry(entry: TuiEntry | undefined) {
@@ -1671,8 +1694,4 @@ function asPermissionRequest(value: unknown): PermissionRequest {
     return EMPTY_PERMISSION_REQUEST;
   }
   return value as PermissionRequest;
-}
-
-function asMarkdownBlocks(blocks: ReturnType<typeof parseMarkdownBlocks>): MarkdownBlock[] {
-  return blocks as MarkdownBlock[];
 }

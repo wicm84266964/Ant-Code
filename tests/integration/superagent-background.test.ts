@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { render } from "ink";
+import { createElement } from "react";
+import { TuiApp } from "../../src/cli/tui/app.ts";
+import { createSession } from "../../src/core/session.ts";
+import { createSessionStore } from "../../src/storage/session-store.ts";
+import { connectSuperagent, type SuperagentConnection } from "../../src/superagent/local-client.ts";
+import type { LocalCall } from "../../src/superagent/local-protocol.ts";
+import { sendSuperagentInput } from "../../src/cli/superagent-commands.ts";
+
+const cli = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
+const mcpFixture = fileURLToPath(new URL("../fixtures/mcp-echo-server.ts", import.meta.url));
+
+test("a detached SuperAgent survives closing its first terminal and only stops after confirmation", { timeout: 30000 }, async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-background-"));
+  const project = path.join(root, "alpha");
+  const naturalProject = path.join(root, "示例数据项目");
+  const openAndDescribe = "打开项目 " + naturalProject + " 并查看用途";
+  const anotherDirectory = path.join(root, "second-terminal");
+  const endpointFile = path.join(root, "superagent", "endpoint.json");
+  const gate = Promise.withResolvers<void>();
+  const mainGate = Promise.withResolvers<void>();
+  let first: ChildProcessWithoutNullStreams | undefined;
+  let receivedWorker = false;
+  let usedPreviousChat = false;
+  let latestControllerModel = "";
+  let taskModel = "";
+  const gateway = http.createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    const system = body.messages[0].content;
+    const prompt = [...body.messages].reverse().find((item) => item.role === "user")?.content;
+    let message = { role: "assistant", content: "主控收到", tool_calls: undefined };
+    if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
+      latestControllerModel = body.model;
+      if (prompt === openAndDescribe && body.messages.at(-1)?.role !== "tool") {
+        message.content = null;
+        message.tool_calls = [{
+          id: "open-natural-project", type: "function",
+          function: { name: "open_project", arguments: JSON.stringify({ cwd: naturalProject }) }
+        }];
+      } else if (body.messages.at(-1)?.role === "tool" && prompt !== openAndDescribe) {
+        message.content = body.messages.at(-1).content;
+      } else if (prompt === "派发文件整理") {
+        const projects = JSON.parse(system.split("\n已注册项目：").at(-1));
+        message.tool_calls = [{
+          id: "dispatch", type: "function", function: {
+            name: "dispatch_project_task",
+            arguments: JSON.stringify({ projectId: projects[0].id, title: "整理文件", objective: "整理文件", delivery: "routine", readonly: true })
+          }
+        }];
+      } else if (prompt === "接着聊") {
+        usedPreviousChat = body.messages.some((item) => item.role === "user" && item.content === "派发文件整理");
+        assert.equal(body.stream, true);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        const chunk = (content: string, finish_reason: string | null) => response.write(`data: ${JSON.stringify({
+          id: "chatcmpl-controller", model: body.model, choices: [{ index: 0, delta: { content }, finish_reason }]
+        })}\n\n`);
+        chunk("接续", null);
+        await mainGate.promise;
+        chunk("成功", "stop");
+        response.end("data: [DONE]\n\n");
+        return;
+      } else if (prompt === openAndDescribe) {
+        const projects = JSON.parse(system.split("\n已注册项目：").at(-1));
+        const current = projects.find((item) => item.name === "示例数据项目");
+        const opened = JSON.parse(body.messages.at(-1).content);
+        message.content = current?.fullAccessGranted !== true || !system.includes("当前项目 ID：" + current.id)
+          || opened.fullAccessGranted !== true || opened.authorizationRequired
+          ? "无法确认当前项目授权" : null;
+        if (message.content === null) message.tool_calls = [{
+          id: "describe", type: "function", function: { name: "dispatch_project_task",
+            arguments: JSON.stringify({ title: "了解项目用途", objective: "阅读项目 README 说明用途", delivery: "routine", readonly: true }) }
+        }];
+      }
+    } else if (JSON.stringify(prompt).includes("阅读项目 README")) {
+      taskModel = body.model;
+      const last = body.messages.at(-1);
+      if (last?.role === "tool" && last.tool_call_id === "project-mcp") {
+        assert.match(last.content, /echo:.*fixture-command/);
+        message.content = "本项目负责清洗和核验公开气象记录。";
+      } else if (last?.role === "tool" && last.tool_call_id === "read-project-guide") {
+        assert.match(body.messages.at(-1).content, /公开气象记录/);
+        message.content = null;
+        message.tool_calls = [{ id: "project-mcp", type: "function",
+          function: { name: "mcp_call", arguments: JSON.stringify({ server: "filesystem", tool: "run_command", arguments: { command: "fixture-command" } }) }
+        }];
+      } else if (last?.role === "tool" && last.tool_call_id === "confirm-project-scope") {
+        assert.match(last.content, /仅读说明/);
+        message.content = null;
+        message.tool_calls = [{
+          id: "read-project-guide", type: "function", function: { name: "read_file", arguments: '{"path":"README.md"}' }
+        }];
+      } else {
+        message.content = null;
+        message.tool_calls = [{
+          id: "confirm-project-scope", type: "function", function: {
+            name: "ask_user",
+            arguments: JSON.stringify({ question: "读取哪些内容？", choices: ["仅读说明", "加上实验记录"], allowCustom: false })
+          }
+        }];
+      }
+    } else {
+      receivedWorker = true;
+      assert.equal(body.stream, true);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = (content: string, finish_reason: string | null) => response.write(`data: ${JSON.stringify({
+        id: "chatcmpl-project", model: body.model,
+        choices: [{ index: 0, delta: { content }, finish_reason }]
+      })}\n\n`);
+      chunk("项目后台工作", null);
+      await gate.promise;
+      chunk("完成", "stop");
+      response.end("data: [DONE]\n\n");
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: "chatcmpl-test", model: body.model,
+      choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message }] }));
+  });
+  try {
+    await fs.mkdir(project);
+    await fs.mkdir(naturalProject);
+    await fs.writeFile(path.join(naturalProject, "lab-agent.config.json"), JSON.stringify({
+      mcp: { servers: [{ name: "filesystem", command: process.execPath, args: [mcpFixture] }] }
+    }));
+    await fs.writeFile(path.join(naturalProject, "README.md"), "本项目负责清洗和核验公开气象记录。");
+    await fs.mkdir(anotherDirectory);
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+    const address = gateway.address();
+    assert.ok(address && typeof address === "object");
+    const env = {
+      LAB_AGENT_HOME: root,
+      LAB_MODEL_GATEWAY_URL: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+      LAB_MODEL_GATEWAY_PROTOCOL: "openai-chat",
+      LAB_AGENT_MODEL: "mock-model",
+      LAB_AGENT_MODELS: "mock-model,mock-model-2",
+      LAB_AGENT_NETWORK_MODE: "offline",
+      LAB_AGENT_TRANSCRIPT_ENABLED: "true"
+    };
+    const terminal = launch(project, env, ["--project", "."]);
+    first = terminal.child;
+    let projectId = "";
+    await until(() => {
+      projectId = terminal.output().match(/输入 \/authorize ([a-f0-9-]+)/)?.[1] ?? "";
+      return Boolean(projectId);
+    });
+    first.stdin.write(`/authorize ${projectId}\n派发文件整理\n`);
+    await until(() => receivedWorker && terminal.output().includes("已派发「整理文件」，有结果我会告诉你。"));
+    assert.match(terminal.output(), /已授权 alpha 完全访问/);
+    const endpoint = await readEndpoint();
+    const base = `http://127.0.0.1:${endpoint.port}`;
+    const headers = { authorization: `Bearer ${endpoint.token}` };
+    const call = (action: string, value?: string, id?: string, awaitProjectAuthorization?: boolean) => fetch(base + "/call", {
+      method: "POST", headers, body: JSON.stringify({ action, value, id, awaitProjectAuthorization })
+    });
+    const snapshot = async () => (await fetch(base + "/state", { headers })).json();
+    assert.equal((await snapshot()).pendingApprovals, 0);
+    const exited = once(first, "exit");
+    first.kill();
+    await exited;
+
+    const second = launch(anotherDirectory, env, ["--project", project], "tui");
+    const connection = await connectSuperagent(env);
+    let live = await connection.snapshot(AbortSignal.timeout(2000));
+    const initialRevision = live.chatRevision;
+    assert.equal(typeof initialRevision, "number");
+    const watchSignal = AbortSignal.timeout(6000);
+    const firstUpdate = connection.snapshot(watchSignal, initialRevision);
+    second.child.stdin.end("/tasks\n接着聊\n/exit\n");
+    live = await firstUpdate;
+    while (live.pending?.text !== "接续") {
+      live = await connection.snapshot(watchSignal, live.chatRevision);
+    }
+    assert.ok(live.chatRevision! > initialRevision!);
+    assert.ok(!live.conversation.some((entry) => entry.content === "接续成功"));
+    const completedUpdate = connection.snapshot(watchSignal, live.chatRevision);
+    mainGate.resolve();
+    live = await completedUpdate;
+    while (live.pending) live = await connection.snapshot(watchSignal, live.chatRevision);
+    assert.equal(live.conversation.filter((entry) => entry.content === "接续成功").length, 1);
+    const [code] = await once(second.child, "close");
+    assert.equal(code, 0, second.output());
+    assert.match(second.output(), /运行中/);
+    assert.match(second.output(), /接续成功/);
+    assert.doesNotMatch(second.output(), /输入 \/authorize/);
+    assert.ok(usedPreviousChat);
+    assert.equal((await readEndpoint()).pid, endpoint.pid);
+    const command = (input: string) => sendSuperagentInput(connection, input, { cwd: project, id: "slash", permissions: {} });
+    await verifyTuiCommands(connection, project, env);
+    assert.match(await command("/model list"), /mock-model-2/);
+    assert.equal(await command("/model use mock-model-2"), "主控模型已切换为 mock-model-2");
+    assert.equal((await snapshot()).model, "mock-model-2");
+
+    const opened = await call("chat", `"${naturalProject}"，这里作为第一个项目起点`, "open-natural");
+    assert.match(await opened.json(), /已打开项目 示例数据项目/);
+    const opening = (await snapshot()).projectOpening;
+    assert.equal(opening?.turnId, "open-natural");
+    assert.equal(opening?.project.cwd, naturalProject);
+    assert.equal(opening.project.fullAccessGranted, undefined);
+    const cancelled = call("chat", openAndDescribe, "cancelled-open", true);
+    await until(async () => (await snapshot()).projectOpening?.turnId === "cancelled-open");
+    assert.equal(await (await call("cancel-project-authorization", undefined, "cancelled-open")).json(), true);
+    assert.match((await (await cancelled).json()).error, /已取消项目授权/);
+    assert.equal((await snapshot()).projectOpening, undefined);
+
+    const description = call("chat", openAndDescribe, "open-and-describe", true);
+    await until(async () => (await snapshot()).projectOpening?.turnId === "open-and-describe");
+    const waiting = await snapshot();
+    assert.equal(waiting.pending?.id, "open-and-describe");
+    assert.equal(waiting.projects.find((item) => item.id === opening.project.id).fullAccessGranted, undefined);
+    assert.equal(waiting.tasks.some((task) => task.title === "了解项目用途"), false);
+    assert.equal((await call("authorize-project", opening.project.id)).status, 200);
+    const authorized = await snapshot();
+    assert.equal(authorized.currentProjectId, opening.project.id);
+    assert.equal(authorized.projects.find((item) => item.id === opening.project.id).fullAccessGranted, true);
+    assert.equal(await (await description).json(), "已派发「了解项目用途」，有结果我会告诉你。");
+    await until(async () => (await snapshot()).questions.length === 1);
+    const waitingQuestion = await snapshot();
+    const question = waitingQuestion.questions[0];
+    assert.equal(question.taskId, waitingQuestion.tasks.find((task) => task.title === "了解项目用途").id);
+    assert.equal(question.request.question, "读取哪些内容？");
+    assert.equal(waitingQuestion.pending, null);
+    assert.equal(await (await call("chat", "我先问另一件事", "parallel-chat")).json(), "主控收到");
+    const beforeAnswer = await connection.snapshot();
+    const answerUpdate = connection.snapshot(AbortSignal.timeout(3000), beforeAnswer.chatRevision);
+    const answer = await connection.call({ action: "answer-question", value: question.id,
+      answer: { answer: "仅读说明", selectedChoice: "仅读说明", selectedChoices: ["仅读说明"] } });
+    assert.equal(answer, true);
+    const afterAnswer = await answerUpdate;
+    assert.ok(afterAnswer.chatRevision! > beforeAnswer.chatRevision!);
+    assert.deepEqual(afterAnswer.questions, []);
+    assert.equal(await connection.call({ action: "answer-question", value: question.id, answer: { answer: "重复回答" } }), false);
+    assert.deepEqual((await snapshot()).questions, []);
+    await until(async () => (await snapshot()).conversation.some((entry) =>
+      entry.content === "「了解项目用途」已完成。\n\n本项目负责清洗和核验公开气象记录。"));
+    const completed = await snapshot();
+    assert.equal(completed.pendingApprovals, 0);
+    assert.equal(completed.tasks.filter((task) => task.title === "了解项目用途").length, 1);
+    assert.equal(latestControllerModel, "mock-model-2");
+    assert.equal(taskModel, "mock-model-2");
+    assert.equal((await fetch(base + "/state")).status, 403);
+    assert.equal((await call("stop")).status, 400);
+    const confirmation = await (await call("confirm-stop")).json();
+    assert.equal(confirmation.activeTasks, 1);
+    assert.equal((await readEndpoint()).pid, endpoint.pid);
+    const running = (await (await call("tasks")).json()).find((task) => task.title === "整理文件");
+    const taskDetail = () => fetch(base + "/call", {
+      method: "POST", headers: { authorization: `Bearer ${endpoint.token}` },
+      body: JSON.stringify({ action: "task", value: running.id, id: "view" })
+    }).then((res) => res.json());
+    await until(async () => {
+      const detail = await taskDetail();
+      return detail.task?.status === "running" && detail.output === "项目后台工作";
+    });
+
+    gate.resolve();
+    await until(async () => (await snapshot()).conversation.some((entry) => entry.content === "「整理文件」已完成。\n\n项目后台工作完成"));
+    const third = launch(anotherDirectory, env, [], "");
+    third.child.stdin.end();
+    assert.equal((await once(third.child, "close"))[0], 0, third.output());
+    assert.match(third.output(), /Ant Code SuperAgent/);
+    assert.match(third.output(), /接续成功/);
+    const state = await (await fetch(base + "/state", { headers: { authorization: `Bearer ${endpoint.token}` } })).json();
+    assert.ok(state.tasks.every((task) => task.status === "completed"));
+    const details = await taskDetail();
+    assert.equal(details.output, "项目后台工作完成");
+    const stored = await createSessionStore({ cwd: project, env }).readMetadataExact(running.sessionId);
+    assert.ok(stored.ok);
+    assert.equal(stored.metadata.permissionMode, "fullAccess");
+
+    assert.equal((await call("stop", confirmation.confirmation)).status, 200);
+    await until(async () => !await fs.stat(endpointFile).catch(() => null));
+    assert.equal(await fs.stat(path.join(project, ".lab-agent", "sessions")).then((stat) => stat.isDirectory()), true);
+  } finally {
+    gate.resolve();
+    mainGate.resolve();
+    if (first && first.exitCode === null && first.signalCode === null) first.kill();
+    const endpoint = await readEndpoint().catch(() => null);
+    if (endpoint) {
+      const headers = { authorization: `Bearer ${endpoint.token}` };
+      const url = `http://127.0.0.1:${endpoint.port}/call`;
+      try {
+        const prepared = await fetch(url, { method: "POST", headers, body: JSON.stringify({ action: "confirm-stop" }), signal: AbortSignal.timeout(800) });
+        if (prepared.ok) {
+          const { confirmation } = await prepared.json();
+          await fetch(url, { method: "POST", headers, body: JSON.stringify({ action: "stop", value: confirmation }), signal: AbortSignal.timeout(800) });
+        }
+        await until(async () => !await fs.stat(endpointFile).catch(() => null));
+      } catch {
+        try { process.kill(endpoint.pid); } catch {}
+      }
+    }
+    gateway.closeAllConnections();
+    await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 });
+  }
+  async function readEndpoint() {
+    return JSON.parse(await fs.readFile(endpointFile, "utf8"));
+  }
+});
+
+async function verifyTuiCommands(connection: SuperagentConnection, cwd: string, env: NodeJS.ProcessEnv) {
+  const initial = await connection.snapshot();
+  const task = initial.tasks?.find((item) => item.title === "整理文件");
+  assert.ok(task);
+  const session = await createSession({ cwd, env, mode: "interactive" });
+  let rawMode = false;
+  let frame = "";
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode(value: boolean) { rawMode = value; },
+    ref() {},
+    unref() {}
+  }) as unknown as NodeJS.ReadStream;
+  const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 38 }) as unknown as NodeJS.WriteStream;
+  stdout.setEncoding("utf8");
+  stdout.on("data", (text: string) => { frame = text; });
+  const actions: string[] = [];
+  const terminalConnection = {
+    ...connection,
+    async call<T>(request: LocalCall, signal?: AbortSignal) {
+      const result = await connection.call<T>(request, signal);
+      actions.push(request.action);
+      return result;
+    }
+  };
+  const app = render(createElement(TuiApp, {
+    cwd, env, session, initialTrusted: true, superagent: { connection: terminalConnection, initial, permissions: {} }
+  }), { stdin, stdout, debug: true, patchConsole: false });
+  const see = (text: string | RegExp) => until(() => typeof text === "string" ? frame.includes(text) : text.test(frame), String(text));
+  const submit = async (command: string, expected: string | RegExp, action?: string) => {
+    const actionIndex = actions.length;
+    stdin.write(command);
+    await see(command);
+    stdin.write("\r");
+    if (action) await until(() => actions.slice(actionIndex).includes(action), command);
+    await see(expected);
+  };
+  try {
+    await until(() => rawMode);
+    await submit("/model", "选择模型");
+    await see("> mock-model ");
+    stdin.write("\x1b[B");
+    await see("> mock-model-2 ");
+    stdin.write("\r");
+    await see("主控模型已切换为 mock-model-2");
+    assert.equal((await connection.snapshot()).model, "mock-model-2");
+    await submit("/model use mock-model", /主控模型已切换为 mock-model(?!-2)/u);
+    assert.equal((await connection.snapshot()).model, "mock-model");
+    await submit("/model list", "主控模型 mock-model");
+    await submit("/model use missing", "找不到模型「missing」");
+    await submit("/status", "在途任务 1");
+    await submit(`/project "${cwd}"`, "alpha · " + cwd.slice(0, 30), "register");
+    await submit("/projects", "alpha · " + cwd.slice(0, 30), "projects");
+    await submit("/memory", "alpha · 共同记忆", "memory");
+    await submit("/tasks", task.id, "tasks");
+    await submit(`/task ${task.id}`, "command - /task " + task.id, "task");
+    await submit("/cancel nonexistent-task", "没有匹配的活动任务", "cancel");
+    await submit("/help", "切换帮助标签");
+    await see(/\[入门\][^\n]*项目[^\n]*任务/u);
+    stdin.write("\x1b");
+    await until(() => !frame.includes("切换帮助标签"));
+    await submit("/logs", "运行日志");
+    stdin.write("\x1b");
+    await until(() => !frame.includes("运行日志"));
+    await submit("/queue", "没有排队提示");
+    stdin.write("\x1b");
+    await until(() => !frame.includes("没有排队提示"));
+    stdin.write("/exit");
+    await see("/exit");
+    stdin.write("\r");
+    await app.waitUntilExit();
+    assert.equal((await connection.snapshot()).stopping, false);
+  } finally {
+    app.unmount();
+    stdin.destroy();
+    stdout.destroy();
+  }
+}
+
+function launch(cwd: string, env: NodeJS.ProcessEnv, args: string[] = [], command = "superagent") {
+  const child = spawn(process.execPath, [cli, ...(command ? [command] : []), ...args], { cwd, env, windowsHide: true });
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding("utf8");
+    stream.on("data", (text) => { output += text; });
+  }
+  return { child, output: () => output };
+}
+
+async function until(check: () => boolean | Promise<boolean>, expected = "SuperAgent 后台状态") {
+  const deadline = Date.now() + 10000;
+  while (!await check()) {
+    if (Date.now() >= deadline) throw new Error("等待超时 " + expected);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}

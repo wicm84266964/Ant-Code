@@ -814,7 +814,7 @@ function assertPolicyReady(policy: { enabled: boolean; retentionDays: number | n
 /**
  * @param {Record<string, any> | undefined} transcript
  */
-function normalizeTranscriptPolicy(transcript: Record<string, unknown> = {}): TranscriptPolicy {
+export function normalizeTranscriptPolicy(transcript: Record<string, unknown> = {}): TranscriptPolicy {
   return {
     enabled: transcript.enabled !== false,
     retentionDays: resolveTranscriptRetentionDays(transcript.retentionDays),
@@ -827,7 +827,7 @@ function normalizeTranscriptPolicy(transcript: Record<string, unknown> = {}): Tr
  * @param {{ encryption: string }} policy
  * @param {NodeJS.ProcessEnv} env
  */
-function encryptIfNeeded(plaintext: string, policy: { encryption: string }, env: NodeJS.ProcessEnv) {
+export function encryptIfNeeded(plaintext: string, policy: { encryption: string }, env: NodeJS.ProcessEnv) {
   if (!shouldEncrypt(policy, env)) {
     return null;
   }
@@ -882,7 +882,7 @@ function shouldEncrypt(policy: { encryption: string }, env: NodeJS.ProcessEnv) {
  * @param {{ encryption: string }} policy
  * @param {NodeJS.ProcessEnv} env
  */
-function decodeMetadata(raw: string, policy: { encryption: string }, env: NodeJS.ProcessEnv):
+export function decodeMetadata(raw: string, policy: { encryption: string }, env: NodeJS.ProcessEnv):
   { ok: false; error: { code: string; message: string } } | { ok: true; metadata: Record<string, unknown> } {
   let parsed: unknown;
   try {

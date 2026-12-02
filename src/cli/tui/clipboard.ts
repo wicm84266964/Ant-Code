@@ -1,5 +1,5 @@
 import process from "node:process";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { formatMessageBodyForDisplayClipboard } from "./command-panels.ts";
 import { MESSAGE_ACTIONS, type TuiEntry } from "./types.ts";
 
@@ -44,13 +44,10 @@ export function formatEntryForClipboard(entry: TuiEntry = {}) {
   return `${label}${thinkingNotice}\n${displayBody}`.trim();
 }
 
-export function writeClipboardText(text: string, env?: NodeJS.ProcessEnv) {
-  const value = String(text ?? "");
-  if (!value) {
-    return { ok: false, error: "没有可复制的文本。" };
-  }
+function clipboardCommand() {
   const command = process.platform === "win32"
     ? [
+      "$ErrorActionPreference = 'Stop'",
       "$stream = [Console]::OpenStandardInput()",
       "$buffer = [byte[]]::new(8192)",
       "$memory = [System.IO.MemoryStream]::new()",
@@ -65,6 +62,15 @@ export function writeClipboardText(text: string, env?: NodeJS.ProcessEnv) {
   const args = process.platform === "win32"
     ? ["-NoProfile", "-NonInteractive", "-Command", command]
     : ["-c", command];
+  return { executable, args };
+}
+
+export function writeClipboardText(text: string, env?: NodeJS.ProcessEnv) {
+  const value = String(text ?? "");
+  if (!value) {
+    return { ok: false, error: "没有可复制的文本。" };
+  }
+  const { executable, args } = clipboardCommand();
   const result = spawnSync(executable, args, {
     input: value,
     encoding: "utf8",
@@ -79,4 +85,13 @@ export function writeClipboardText(text: string, env?: NodeJS.ProcessEnv) {
     return { ok: false, error: String(result.stderr || result.stdout || `clipboard exited ${result.status}`).trim() };
   }
   return { ok: true };
+}
+
+export function writeSelectionToClipboard(text: string, env?: NodeJS.ProcessEnv) {
+  const { executable, args } = clipboardCommand();
+  return new Promise<boolean>((resolve) => {
+    const child = execFile(executable, args, { env, windowsHide: true, timeout: 3000 }, (error) => resolve(!error));
+    child.stdin?.on("error", () => resolve(false));
+    child.stdin?.end(text, "utf8");
+  });
 }

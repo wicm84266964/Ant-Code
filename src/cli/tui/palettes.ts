@@ -27,12 +27,12 @@ type ScoredFileCandidate = FileMentionCandidate & {
 /**
  * @param {string} draft
  */
-export function slashPaletteState(draft: string) {
+export function slashPaletteState(draft: string, available = listSlashCommands()) {
   if (!draft.startsWith("/")) {
     return null;
   }
   const query = draft.slice(1).trim().toLowerCase();
-  const commands = listSlashCommands()
+  const commands = available
     .filter((command: SlashCommand) => {
       const aliases = Array.isArray(command.aliases) ? command.aliases : [];
       return !query

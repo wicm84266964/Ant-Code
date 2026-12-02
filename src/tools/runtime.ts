@@ -200,6 +200,7 @@ export type ToolRuntimeOptions = {
     definition: Record<string, unknown>;
   }) => boolean | Promise<boolean>;
   askUser?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  projectWorkSummary?: string;
   onBackgroundAgentEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   onBackgroundTerminalEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   visualEvidence?: import("../core/visual-evidence.ts").VisualEvidenceStore | null;
@@ -211,6 +212,7 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
   const workflowState = options.workflowState ?? createWorkflowState();
 
   return {
+    captureToolInput: options.projectWorkSummary !== undefined,
     cwd: options.cwd,
     config: options.config,
     parentSessionId: options.parentSessionId,
@@ -1274,6 +1276,7 @@ async function runAgentTool(options: ToolRuntimeOptions, input: Record<string, u
     writeScope: input.writeScope,
     acceptance: input.acceptance,
     contextPack: isPlainObject(input.contextPack) ? input.contextPack : undefined,
+    projectWorkSummary: options.projectWorkSummary,
     query: String(input.query ?? ""),
     visualEvidence: resolveAgentVisualEvidence(options, profile, input)
   });
@@ -1405,6 +1408,7 @@ async function startBackgroundAgentTool(
     writeScope: input.writeScope,
     acceptance: input.acceptance,
     contextPack: isPlainObject(input.contextPack) ? input.contextPack : undefined,
+    projectWorkSummary: options.projectWorkSummary,
     query: String(input.query ?? ""),
     visualEvidence: resolveAgentVisualEvidence(options, profile, input)
   });

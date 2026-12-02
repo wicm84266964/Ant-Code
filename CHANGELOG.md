@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.1.0 - 2026-12-02
+
+- 默认终端启动 SuperAgent 全局主控。支持跨项目派发、一次性项目授权、后台续跑和共同记忆。
+- TUI 支持鼠标拖选复制、任务和子智能体详情、过程与交付文件、终端表格和图表，以及居中的确认弹窗。
+- Ink 8 限制终端文本布局缓存。状态未变化时跳过重复渲染。
+- [2.1.0 中文说明](docs/releases/2.1.0-superagent-terminal_zh.md)
+
 ## 2.0.36 - 2026-11-30
 
 已于北京时间 2026-11-30 12:08:45 发布稳定版 [v2.0.36](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.0.36)。标签指向 `e09cd6f83174ca21a3bb7e7a2c5f2a47f8352126`，功能经 [PR #101](https://github.com/wicm84266964/Ant-Code/pull/101) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46350605225)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46350986422) 和[官方发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/46351353408) 均通过。

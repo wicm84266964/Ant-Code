@@ -52,7 +52,7 @@ test("startup banner exposes Ant Code identity and local execution boundary", ()
 });
 
 test("startup confirmation lines are shown even after workspace trust", () => {
-  const lines = startupConfirmLines("C:\\saveproject\\LBJ-workspace\\lab-agent", true);
+  const lines = startupConfirmLines("C:\\workspaces\\example-project", true);
 
   assert.equal(lines[0], "启动 Ant Code");
   assert.ok(lines.some((line) => line.includes("工作区信任：已授权")));
@@ -86,7 +86,7 @@ test("streaming panel lines summarize thinking, answer draft, and tool drafts", 
     ]
   }, 1);
 
-  assert.equal(lines[0].text, "\\ 生成回答 - 第 2 轮");
+  assert.equal(lines[0].text, "⠙ 生成回答 · 第 2 轮");
   assert.ok(lines.some((line) => line.text.includes("thinking：已收到 25 字节，默认隐藏")));
   assert.ok(lines.some((line) => line.text.includes("草稿：I found the issue.")));
   assert.ok(lines.some((line) => line.text.includes("工具：read_file")));
@@ -107,7 +107,7 @@ test("streaming viewport can expand raw thinking when the local toggle is enable
     round: 1,
     thinking: "first raw thought\nsecond raw thought",
     thinkingBytes: 35
-  }, 8, 100, 0, 0, "compact");
+  }, 8, 100, 0, "compact");
   const visible = streamingViewport({
     active: true,
     phase: "thinking",
@@ -115,7 +115,7 @@ test("streaming viewport can expand raw thinking when the local toggle is enable
     thinking: "first raw thought\nsecond raw thought",
     thinkingBytes: 35,
     thinkingVisible: true
-  }, 8, 100, 0, 0, "compact");
+  }, 8, 100, 0, "compact");
   const hiddenText = hidden.lines.map((item) => item.text).join("\n");
   const visibleText = visible.lines.map((item) => item.text).join("\n");
 
@@ -166,7 +166,7 @@ test("session metadata transcript blocks are not hidden behind detail mode", () 
 });
 
 test("trust dialog lines include cwd and keyboard decisions", () => {
-  const lines = trustDialogLines("C:\\saveproject\\LBJ-workspace\\lab-agent");
+  const lines = trustDialogLines("C:\\workspaces\\example-project");
 
   assert.equal(lines[0], "需要信任工作区");
   assert.ok(lines.some((line) => line.includes("cwd:")));
@@ -353,7 +353,7 @@ test("prompt keeps a real editable window while transcript compacts large pasted
   assert.match(promptText, /12 行草稿/);
   assert.equal(prompt.some((item) => item.segments?.some((segment) => segment.cursor)), true);
   assert.match(transcriptText, /\{12 lines, .*粘贴文本\}/);
-  assert.match(transcriptText, /Ctrl\+O/);
+  assert.ok(transcript.some((item) => item.collapsed));
   assert.equal(transcriptText.includes("line 12"), false);
 });
 
@@ -585,13 +585,13 @@ test("streaming viewport scrolls a long live assistant draft", () => {
     phase: "answering",
     round: 3,
     text
-  }, 6, 80, 0, 0, "compact");
+  }, 6, 80, 0, "compact");
   const review = streamingViewport({
     active: true,
     phase: "answering",
     round: 3,
     text
-  }, 6, 80, 6, 0, "compact");
+  }, 6, 80, 6, "compact");
 
   assert.equal(bottom.lines.length, 6);
   assert.ok(bottom.lines.some((item) => item.text.includes("live draft line 16")));

@@ -174,7 +174,7 @@ export function exitTerminalAppMode(stream: WritableStreamLike | null | undefine
 export function enableTerminalMouse(stream: WritableStreamLike | null | undefined, options: TerminalModeOptions = {}) {
   debugTuiInput(options.env, `terminal_mouse enable reason=${options.reason ?? "unknown"} force=${options.forceConsoleMode ? "1" : "0"}`);
   enableWindowsConsoleMouseInput(options);
-  stream?.write?.("\u001b[?1000h\u001b[?1002h\u001b[?1006h\u001b[?1015h\u001b[?1007h");
+  stream?.write?.("\u001b[?1000h\u001b[?1002h\u001b[?1006h\u001b[?1015h\u001b[?1007h\u001b[?1003h");
 }
 
 export function enterTerminalSelectionMode(stream: WritableStreamLike | null | undefined, options: TerminalModeOptions = {}) {
@@ -185,7 +185,7 @@ export function enterTerminalSelectionMode(stream: WritableStreamLike | null | u
 
 export function disableTerminalMouse(stream: WritableStreamLike | null | undefined, options: TerminalModeOptions = {}) {
   debugTuiInput(options.env, `terminal_mouse disable reason=${options.reason ?? "unknown"}`);
-  stream?.write?.("\u001b[?1007l\u001b[?1015l\u001b[?1006l\u001b[?1002l\u001b[?1000l");
+  stream?.write?.("\u001b[?1003l\u001b[?1007l\u001b[?1015l\u001b[?1006l\u001b[?1002l\u001b[?1000l");
 }
 
 let windowsConsoleInputEnabled = false;

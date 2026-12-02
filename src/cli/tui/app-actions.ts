@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import process, { stdin as input, stdout as output } from "node:process";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, render, useApp, useInput, useStdin, useStdout } from "ink";
+import { Box, render, useApp, useInput, usePaste, useStdin, useStdout } from "ink";
+import { isSelectableDetail } from "./components.ts";
 import { parseSlashCommand } from "../../commands/parser.ts";
 import { cancelBackgroundAgentTasks, listBackgroundAgentTasks } from "../../agents/background-registry.ts";
 import { noteWakeHandoff, scheduleIdleWakeContinuation, WAKE_CONTINUATION_PROMPT } from "../../agents/wake-batch.ts";
@@ -100,7 +101,7 @@ import {
 } from "./inspector.ts";
 import {
   hasMouseSequence,
-  mouseClickEvents,
+  mousePointerEvents,
   rawDraftEditOperations,
   rawScrollEvents,
   rawShiftTabPresses,
@@ -120,7 +121,6 @@ import {
   createHelpPanel,
   createLogsPanel,
   createMessageActionsPanel,
-  createMessageExcerptPanel,
   createPermissionsPanel,
   createQueuePanel,
   createResumeChunkPanel,
@@ -205,7 +205,6 @@ import {
   commandPanelVisibleRowsForSize,
   entryAtTranscriptMouseEvent,
   frameForState,
-  isMessageExcerptPanelActive,
   isNativeScrollbackMode,
   maxCommandPanelOffset,
   readTerminalSize,
@@ -239,6 +238,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     props,
     exit,
     inputEvents,
+    stdin,
     stdout,
     theme,
     terminalSize,
@@ -375,7 +375,6 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     rawScrollInputTailRef,
     claimedInkInputRef,
     rawShiftTabInputTailRef,
-    lastTranscriptClickRef,
     bracketedPasteRef,
     lastActivityAtRef,
     idleSilentRef,
@@ -437,8 +436,6 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     switchModel,
     selectedEntry,
     openMessageActions,
-    openMessageExcerpt,
-    freezeAgentTaskExcerpt,
     openAgentTaskLivePanel,
     copyMessageText,
     truncateConversationToEntry,
@@ -446,22 +443,40 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     regenerateFromMessage,
     hydrateEntryFromState,
     runMessageAction,
-    selectTranscriptEntryAtMouse,
     handleTranscriptPointerEvent,
     applyRawDraftOperations
   } = s;
+  usePaste((text) => {
+    markUserActivity("paste");
+    insertPastedText(text, stateRef.current);
+  });
   useEffect(() => {
-    const onRawInput = (chunk: unknown) => {
+    function onTerminalData(chunk: unknown) {
+      const chunkText = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk ?? "");
+      const pasteState = bracketedPasteRef.current;
+      if (readBracketedPaste(chunkText, pasteState) !== null) {
+        // Ink collects the paste body. Retain only enough to match a split end marker.
+        pasteState.buffer = pasteState.buffer.slice(-5);
+        rawScrollInputTailRef.current = "";
+        return;
+      }
+      const text = rawScrollInputTailRef.current + chunkText;
+      const { wheelEvents, remainder } = rawScrollEvents(text);
+      rawScrollInputTailRef.current = remainder;
+      const pointerEvents = mousePointerEvents(text);
+      if (!pointerEvents.length && !wheelEvents.length) return;
+      markUserActivity("mouse");
+      for (const event of pointerEvents) handleTranscriptPointerEvent(event, stateRef.current);
+      if (!isNativeScrollbackMode(stateRef.current)) {
+        for (const event of wheelEvents) applyMouseWheelScroll(event, stateRef.current);
+      }
+    }
+    const onParsedInput = (chunk: unknown) => {
+      claimedInkInputRef.current = false;
       const chunkText = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk ?? "");
       markUserActivity("raw-input");
       debugRawInput(props.env, chunkText);
       const current = stateRef.current;
-      const pasted = readBracketedPaste(chunkText, bracketedPasteRef.current);
-      if (pasted !== null) {
-        claimedInkInputRef.current = true;
-        insertPastedText(pasted, current);
-        return;
-      }
       const draftOperations = rawDraftEditOperations(chunkText);
       if (draftOperations) {
         const draftActive = (current.mode === "question" && current.pendingQuestion)
@@ -494,36 +509,19 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
         }
         return;
       }
-      const clickEvents = mouseClickEvents(chunkText);
-      if (clickEvents.length > 0) {
+      const { pageDirections } = rawScrollEvents(chunkText);
+      if (pageDirections.length > 0) {
         claimedInkInputRef.current = true;
-        for (const clickEvent of clickEvents) {
-          handleTranscriptPointerEvent(clickEvent, current);
-        }
-        return;
-      }
-      const text = `${rawScrollInputTailRef.current}${chunkText}`;
-      const { wheelEvents: events, pageDirections, remainder } = rawScrollEvents(text);
-      rawScrollInputTailRef.current = remainder;
-      if (events.length === 0 && pageDirections.length === 0) {
-        return;
-      }
-      claimedInkInputRef.current = true;
-      if (!isNativeScrollbackMode(stateRef.current)) {
-        for (const event of events) {
-          applyMouseWheelScroll(event, stateRef.current);
-        }
-      }
-      for (const direction of pageDirections) {
-        applyVisibleScroll(direction, stateRef.current, 10);
+        for (const direction of pageDirections) applyVisibleScroll(direction, stateRef.current, 10);
       }
     };
-    inputEvents?.on?.("input", onRawInput);
+    stdin.on("data", onTerminalData);
+    inputEvents.prependListener("input", onParsedInput);
     return () => {
-      inputEvents?.off?.("input", onRawInput);
-      inputEvents?.removeListener?.("input", onRawInput);
+      stdin.off("data", onTerminalData);
+      inputEvents.off("input", onParsedInput);
     };
-  }, [applyMouseWheelScroll, applyRawDraftOperations, applyVisibleScroll, cyclePermissionMode, handleTranscriptPointerEvent, inputEvents, insertPastedText, markUserActivity, props.env]);
+  }, [applyMouseWheelScroll, applyRawDraftOperations, applyVisibleScroll, cyclePermissionMode, handleTranscriptPointerEvent, inputEvents, stdin, markUserActivity, props.env]);
 
   const askApproval = useCallback((request: {
     toolName: string;
@@ -559,6 +557,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
       `input: ${summarizeInput(request.toolName, request.input)}`
     ].filter(Boolean).join("\n"), "approval"), { focus: true });
     setMode("approval");
+    setCommandPanel((panel) => isSelectableDetail(panel) ? null : panel);
     setApprovalChoiceIndex(0);
     return new Promise((resolve: (allowed: boolean) => void) => {
       setPendingApproval({ resolve, approvalKey, toolName: request.toolName, request });
@@ -585,6 +584,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     }));
     replaceQuestionDraft("");
     setMode("question");
+    setCommandPanel((panel) => isSelectableDetail(panel) ? null : panel);
     return new Promise<TuiQuestionAnswer>((resolve) => {
       setPendingQuestion({
         ...prompt,
@@ -806,7 +806,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     const body = [
       `task=${taskId}`,
       `profile=${profile}`,
-      "状态=运行中（双击查看完整输出）",
+      "状态=运行中",
       "右侧任务栏会实时显示当前工具、预算进度和最近步骤。",
       `详情：/agents task ${taskId}`
     ].join("\n");
@@ -835,7 +835,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     const body = [
       `task=${taskId}`,
       `profile=${profile}`,
-      `状态=${agentTaskStatusLabel(status)}（双击查看完整输出）`,
+      `状态=${agentTaskStatusLabel(status)}`,
       summary ? `摘要=${truncatePlainText(summary, 900)}` : null,
       status === "partial" ? `续跑：/agents continue ${taskId}` : null,
       `详情：/agents task ${taskId}`
@@ -865,7 +865,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
       `task=${id}`,
       task.groupId ? `group=${task.groupId}` : null,
       `profile=${profile}`,
-      `状态=${agentTaskStatusLabel(status)}（双击查看完整输出）`,
+      `状态=${agentTaskStatusLabel(status)}`,
       summary ? `摘要=${truncatePlainText(summary, 900)}` : null,
       status === "running" || status === "queued" ? "右侧任务栏会实时显示当前工具、预算进度和最近步骤。" : null,
       status === "partial" ? `续跑：/agents continue ${id}` : null,

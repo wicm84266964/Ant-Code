@@ -286,7 +286,7 @@ export function cursorColumn(text: string, cursor: number | null | undefined): n
   return displayWidth(chars.slice(lineStart, resolvedCursor).join(""));
 }
 
-function toChars(value: string | null | undefined): string[] {
+export function toChars(value: string | null | undefined): string[] {
   const text = value ?? "";
   if (!text) {
     return [];
@@ -416,7 +416,7 @@ function isWhitespace(char: string | undefined): boolean {
   return /\s/u.test(char ?? "");
 }
 
-function graphemeWidth(grapheme: string | undefined, column: number = 0): number {
+export function graphemeWidth(grapheme: string | undefined, column: number = 0): number {
   if (!grapheme) {
     return 0;
   }

@@ -77,7 +77,7 @@ import {
 import { createVisualEvidenceStore } from "./visual-evidence.ts";
 
 export async function createSession(options: CreateSessionOptions): Promise<AgentSession> {
-  let config = await loadConfig({ cwd: options.cwd, env: options.env });
+  let config = options.config ?? await loadConfig({ cwd: options.cwd, env: options.env });
   const clientSurface = normalizeClientSurfaceValue(options.clientSurface ?? (options.mode === "print" ? "print" : "tui"));
   let context = await buildInitialContext({ cwd: options.cwd, config, env: options.env, clientSurface });
   const workspaceDiagnostic = await diagnoseWorkspace(options.cwd);

@@ -3,6 +3,7 @@ import React from "react";
 import { render } from "ink";
 import { createSession } from "../core/session.ts";
 import { resolveWorkspaceTrust } from "../permissions/workspace-trust.ts";
+import { superagentDirectory } from "../superagent/local-protocol.ts";
 import { TuiApp } from "./tui/app.ts";
 import {
   clearTerminalForFullRedraw,
@@ -40,17 +41,18 @@ export async function runTui(options: RunTuiOptions) {
   }
 
   const session = await createSession({
-    cwd: options.cwd,
+    cwd: options.superagent ? superagentDirectory(options.env ?? process.env) : options.cwd,
     mode: "interactive",
     env: options.env,
-    readonly: options.readonly,
+    readonly: options.superagent ? !options.superagent.permissions.approveWorkspace : options.readonly,
+    hooksTrusted: options.superagent ? false : undefined,
     allowWrite: options.allowWrite,
     allowCommand: options.allowCommand,
     fullAccess: options.fullAccess,
     resume: options.resume,
     resumeFullContext: Boolean(options.resume)
   });
-  const trust = await resolveWorkspaceTrust({
+  const trust = options.superagent ? { trusted: true } : await resolveWorkspaceTrust({
     cwd: options.cwd,
     env: options.env,
     sensitivity: session.sensitivity
@@ -67,6 +69,7 @@ export async function runTui(options: RunTuiOptions) {
       cwd: options.cwd,
       env: options.env,
       session,
+      superagent: options.superagent,
       initialTrusted: trust.trusted,
       initialWindowsConsoleInputMode,
       onForceExit: (code: number) => {
@@ -74,7 +77,7 @@ export async function runTui(options: RunTuiOptions) {
       }
     }), {
       exitOnCtrlC: false,
-      incrementalRendering: true,
+      incrementalRendering: !options.superagent,
       maxFps: 60
     });
     await instance.waitUntilExit();

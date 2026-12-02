@@ -10,6 +10,7 @@ import { getToolDefinitions } from "../tools/definitions.ts";
 import { createToolRuntime } from "../tools/runtime.ts";
 import { type ToolResultValue } from "../tools/result.ts";
 import { formatToolResultForModel } from "../tools/result-view.ts";
+import { redactPersistedText } from "../core/session-resume.ts";
 import { estimatePromptPayload } from "../core/context-window.ts";
 import { contextOverflowMessage, preparePromptBudgetForGateway } from "../core/session-health.ts";
 import { createSubagentBudgetSession, extractSystemPromptText, asSessionMessages } from "./budget-session.ts";
@@ -23,6 +24,7 @@ import { formatOutputContract, summarizeContractResult } from "./contracts.ts";
 import { createPlanPackageStore, extractPlanPackage } from "./plan-package-store.ts";
 import { getAgentProfile, listAgentProfileLabels, type AgentProfile } from "./profiles.ts";
 import { createAgentTaskStore } from "./task-store.ts";
+import { setLiveAgentOutput } from "./live-output.ts";
 import { visualEvidenceImageBlocks } from "../core/visual-evidence.ts";
 
 const SUMMARY_PATTERNS = Object.freeze(["src/**/*.js", "tests/**/*.js", "docs/**/*.md"]);
@@ -134,6 +136,7 @@ export async function runSubagent(options: {
   backgroundParentSessionId?: string;
   routeDecision?: Record<string, unknown>;
   contextPack?: Record<string, unknown>;
+  projectWorkSummary?: string;
   writeScope?: unknown;
   acceptance?: unknown;
   allowHiddenProfile?: boolean;
@@ -286,6 +289,7 @@ export async function runSubagent(options: {
       profile,
       query,
       contextPack,
+      projectWorkSummary: options.projectWorkSummary,
       budget: isPlainObject(budget) ? budget : EMPTY_RECORD,
       routeDecision: options.routeDecision,
       gateway,
@@ -306,6 +310,7 @@ export async function runSubagent(options: {
     };
   } finally {
     stopHeartbeat();
+    setLiveAgentOutput(options.cwd, task.id, "");
   }
   if (!isPlainObject(result)) {
     result = {
@@ -454,6 +459,7 @@ async function runModelSubagent(options: {
   signal?: AbortSignal;
   gateway: ReturnType<typeof createLabModelGateway>;
   contextPack?: Record<string, unknown>;
+  projectWorkSummary?: string;
   budget?: Record<string, unknown>;
   routeDecision?: Record<string, unknown>;
   taskStore?: ReturnType<typeof createAgentTaskStore>;
@@ -498,7 +504,7 @@ async function runModelSubagent(options: {
   const messages: AgentChatMessage[] = [
     {
       role: "system",
-      content: [{ type: "text", text: await buildAgentSystemPrompt(options) }]
+      content: [{ type: "text", text: [await buildAgentSystemPrompt(options), options.projectWorkSummary].filter(Boolean).join("\n\n") }]
     },
     formatAgentUserMessage(options)
   ];
@@ -523,6 +529,7 @@ async function runModelSubagent(options: {
   let finalReportRequested = false;
   let lastPromptProgress: Record<string, unknown> = {};
   let providerUsageProgress: Record<string, unknown> = {};
+  let earlierOutput = "";
   const draftCapture = {
     text: "",
     thinking: "",
@@ -636,7 +643,18 @@ async function runModelSubagent(options: {
       sessionId,
       stream: true,
       signal: options.signal,
-      onEvent: (event) => captureSubagentDraftEvent(draftCapture, event)
+      onEvent: (event) => {
+        if (event.type === "gateway_retry") {
+          draftCapture.text = "";
+          if (options.taskId && earlierOutput) setLiveAgentOutput(options.cwd, options.taskId, earlierOutput);
+          return;
+        }
+        captureSubagentDraftEvent(draftCapture, event);
+        if (event.type === "text_delta" && options.taskId && event.text) {
+          const text = earlierOutput ? `${earlierOutput}\n\n${draftCapture.text}` : draftCapture.text;
+          setLiveAgentOutput(options.cwd, options.taskId, text);
+        }
+      }
     });
 
     if (!response.ok) {
@@ -658,6 +676,10 @@ async function runModelSubagent(options: {
         blocked: response.blocked === true,
         decision: response.decision
       };
+    }
+
+    if (draftCapture.text) {
+      earlierOutput = (earlierOutput ? `${earlierOutput}\n\n${draftCapture.text}` : draftCapture.text).slice(-MAX_AGENT_OUTPUT_CHARS);
     }
 
     providerUsageProgress = agentProviderUsageProgress(providerUsageProgress, response.data.usage, {
@@ -761,7 +783,10 @@ async function runModelSubagent(options: {
       const skipReason = finalReportReason && shouldRequestFinalReportAfterBudgetHit(options.profile, finalReportReason)
         ? finalReportReason
         : null;
+      const startedAt = new Date().toISOString();
+      const inputSummary = redactPersistedText(summarizeToolInput(call.name, scopedInput));
       await options.taskStore?.updateTask(options.taskId, {
+        toolCalls: [...toolExecutions, { name: call.name, inputSummary, startedAt, running: true }],
         latestProgress: skipReason ? `跳过工具 ${call.name}，准备阶段汇报` : `运行工具 ${call.name}`
       });
       const executionRaw = skipReason
@@ -794,7 +819,9 @@ async function runModelSubagent(options: {
       });
       toolExecutions.push({
         name: call.name,
-        inputSummary: summarizeToolInput(call.name, scopedInput),
+        inputSummary,
+        startedAt,
+        finishedAt: new Date().toISOString(),
         ok: execution.ok === true,
         blocked: execution.blocked === true,
         interrupted: execution.interrupted === true,

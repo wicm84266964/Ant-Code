@@ -95,7 +95,6 @@ import {
 } from "./inspector.ts";
 import {
   hasMouseSequence,
-  mouseClickEvents,
   rawDraftEditOperations,
   rawScrollEvents,
   rawShiftTabPresses,
@@ -115,7 +114,6 @@ import {
   createHelpPanel,
   createLogsPanel,
   createMessageActionsPanel,
-  createMessageExcerptPanel,
   createPermissionsPanel,
   createQueuePanel,
   createResumeChunkPanel,
@@ -201,7 +199,6 @@ import {
   commandPanelVisibleRowsForSize,
   entryAtTranscriptMouseEvent,
   frameForState,
-  isMessageExcerptPanelActive,
   isNativeScrollbackMode,
   maxCommandPanelOffset,
   readTerminalSize,
@@ -371,7 +368,6 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
     rawScrollInputTailRef,
     claimedInkInputRef,
     rawShiftTabInputTailRef,
-    lastTranscriptClickRef,
     bracketedPasteRef,
     lastActivityAtRef,
     idleSilentRef,
@@ -433,8 +429,6 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
     switchModel,
     selectedEntry,
     openMessageActions,
-    openMessageExcerpt,
-    freezeAgentTaskExcerpt,
     openAgentTaskLivePanel,
     copyMessageText,
     truncateConversationToEntry,
@@ -442,7 +436,6 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
     regenerateFromMessage,
     hydrateEntryFromState,
     runMessageAction,
-    selectTranscriptEntryAtMouse,
     applyRawDraftOperations,
     askApproval,
     askUser,
@@ -517,6 +510,16 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
     }
     if (isCtrlKey(inputValue, key, "c")) {
       handleCtrlCExit(current);
+      return;
+    }
+    if (props.superagent && current.commandPanel?.actions?.some((action) => action.kind === "controller-stop") && key.return) {
+      closeTopPopover(current);
+      return;
+    }
+    const authorization = current.commandPanel?.actions?.find((action) => action.kind === "controller-authorize");
+    if (authorization && (key.return || (!key.ctrl && !key.meta && inputValue.toLowerCase() === "y"))) {
+      if (key.return) closeTopPopover(current);
+      else void s.controller?.select(authorization.kind, authorization.value);
       return;
     }
     if (key.escape || isCtrlKey(inputValue, key, "g")) {
@@ -617,33 +620,12 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
         }
         return;
       }
-      if (panelKind === "message-excerpt") {
-        const entry = current.entries.find((item) => item.id === current.selectedEntryId);
-        if (lowerInput === "c") {
-          runMessageAction(entry, 0);
-          return;
-        }
-        if (lowerInput === "f") {
-          runMessageAction(entry, 1);
-          return;
-        }
-        if (lowerInput === "r") {
-          const actions = messageActionsForEntry(entry);
-          runMessageAction(entry, actions.indexOf("rewind-edit"));
-          return;
-        }
-        if (lowerInput === "g") {
-          const actions = messageActionsForEntry(entry);
-          runMessageAction(entry, actions.indexOf("regenerate"));
-          return;
-        }
-      }
       if (panelKind === "agent-live") {
-        const entry = current.entries.find((item) => item.id === current.selectedEntryId);
-        if (key.return || lowerInput === "c" || lowerInput === "e") {
-          void freezeAgentTaskExcerpt(entry);
-          return;
-        }
+        if (key.upArrow) scrollOverlayBy(-1, current);
+        if (key.downArrow) scrollOverlayBy(1, current);
+        if (key.pageUp || isCtrlKey(inputValue, key, "b")) scrollOverlayBy(-8, current);
+        if (key.pageDown || isCtrlKey(inputValue, key, "f")) scrollOverlayBy(8, current);
+        return;
       }
       if (panelKind === "sessions") {
         if (key.upArrow) {
@@ -722,7 +704,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
           return;
         }
         setCommandPanel(current.commandPanel.kind === "help"
-          ? createHelpPanel({ tabIndex: nextTabIndex })
+          ? createHelpPanel({ tabIndex: nextTabIndex, superagent: Boolean(props.superagent) })
           : { ...current.commandPanel, tabIndex: nextTabIndex });
         setCommandPanelOffset(0);
         return;
@@ -882,7 +864,8 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       if (key.return) {
         const selected = current.modelOptions[current.modelPickerIndex];
         if (selected) {
-          switchModel(selected);
+          if (s.controller) void submitInput("/model use " + selected.id);
+          else switchModel(selected);
         }
         setModelPickerOpen(false);
         return;
@@ -956,7 +939,8 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       if (key.return) {
         const commandText = current.inputBuffer.trim();
         const selected = current.slashPalette.commands[current.slashPaletteIndex];
-        if (selected && !commandText.slice(1).includes(" ")) {
+        const exact = current.slashPalette.commands.some(({ name }) => name === commandText.slice(1).toLowerCase());
+        if (selected && !exact && !/\s/u.test(commandText.slice(1))) {
           void submitInput(`/${selected.name}`);
           return;
         }

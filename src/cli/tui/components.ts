@@ -7,10 +7,11 @@ import { buildTaskTree } from "../../agents/orchestrator.ts";
 import { summarizeContextWindow } from "../../core/context-window.ts";
 import { getAntCodeVersionSync } from "../../version.ts";
 import { formatTuiGoalFooter } from "./goal.ts";
-import type { TuiQueuedPrompt } from "./types.ts";
+import type { TuiCommandPanel, TuiQueuedPrompt } from "./types.ts";
 import { DEFAULT_TUI_THEME, themeColor } from "./theme.ts";
 import {
   colorForKind,
+  DETAIL_RETURN_ACTION,
   detailModeLabel,
   exitConfirmLines,
   interruptConfirmLines,
@@ -21,9 +22,10 @@ import {
   permissionModeLabel,
   promptColor,
   promptLines,
+  sameSidebarAction,
   SIDE_VIEWS,
   splitLines,
-  spinnerFrame,
+  streamActivityLine,
   streamingViewport,
   startupBannerLines,
   startupConfirmLines,
@@ -32,8 +34,17 @@ import {
   transcriptBlockLines,
   truncate,
   truncateMiddle,
+  wrapDisplayLine,
+  type SidebarAction,
+  type SidebarTarget,
+  type TuiLine,
+  type TuiPointerFeedback,
   trustDialogLines
 } from "./format.ts";
+import { selectionParts, type TextSelection, type TextSelectionSurface } from "./transcript-selection.ts";
+import { richPointerAction } from "./format.ts";
+import { displayWidth } from "./input-editor.ts";
+import { renderMarkdownBody } from "./markdown-body.ts";
 
 const h = React.createElement;
 const WORKFLOW_FILTERS = Object.freeze(["incomplete", "completed", "all"]);
@@ -61,17 +72,6 @@ type TuiComposerSegment = {
   text?: string;
   cursor?: boolean;
   hidden?: boolean;
-};
-
-type TuiLine = {
-  text: string;
-  color?: string;
-  dim?: boolean;
-  entryId?: string;
-  entryKind?: string;
-  selectable?: boolean;
-  noWrap?: boolean;
-  segments?: TuiComposerSegment[];
 };
 
 type TuiEntry = {
@@ -154,19 +154,6 @@ type FileMentionCandidate = {
   label?: string;
   recent?: boolean;
   match?: string;
-};
-
-type TuiCommandPanel = {
-  kind?: string;
-  title?: string;
-  subtitle?: string;
-  footer?: string;
-  wrap?: InkWrap | string;
-  borderless?: boolean;
-  tabs?: string[];
-  tabIndex?: number;
-  selectedIndex?: number;
-  lines?: TuiLine[];
 };
 
 type TuiPendingApproval = {
@@ -281,6 +268,13 @@ type FooterHintOptions = {
 };
 
 type TuiViewProps = {
+  pointerFeedback?: TuiPointerFeedback;
+  controllerSidebar?: { view: string; tabs: Array<{ value: string; label: string }>; rows: TuiLine[] };
+  controllerControls?: Array<SidebarAction & { label: string }>;
+  controllerTargetsRef?: React.RefObject<SidebarTarget[]>;
+  promptTargetsRef?: React.RefObject<SidebarTarget[]>;
+  promptTop?: number;
+  controllerFooter?: string;
   session?: AgentSession;
   theme?: TuiTheme;
   cwd?: string;
@@ -297,7 +291,12 @@ type TuiViewProps = {
   streamScrollOffset?: number;
   scrollbackMode?: boolean;
   selectedEntryId?: string | null;
-  transcriptSelection?: { startIndex: number; endIndex: number } | null;
+  transcriptSelection?: TextSelection | null;
+  selectionSurfacesRef?: React.RefObject<TextSelectionSurface[]>;
+  selectedSideTaskId?: string | null;
+  sidebarTargetsRef?: React.RefObject<SidebarTarget[]>;
+  sidebarPageRef?: React.RefObject<{ rows: number; maxOffset: number }>;
+  sidebarLeft?: number;
   view?: string;
   sidePanelOffset?: number;
   taskRecords?: TuiTaskRecord[];
@@ -312,7 +311,9 @@ type TuiViewProps = {
   candidates?: FileMentionCandidate[];
   queuedPrompts?: Array<TuiQueuedPrompt | string>;
   highPerformanceMode?: boolean;
-  models?: LabModel[];
+  models?: Array<Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens">>;
+  controllerModel?: string;
+  superagent?: boolean;
   currentModel?: string;
   panel?: TuiCommandPanel | null;
   offset?: number;
@@ -366,7 +367,7 @@ const EMPTY_ACTIVITY: TuiActivity = {
   eventCount: 0
 };
 
-export function StatusBar({ session, cwd = "", activity, pulse = 0, detailMode = "compact", highPerformanceMode = false, width = 100, theme = DEFAULT_TUI_THEME }: TuiViewProps & { session: AgentSession }) {
+export function StatusBar({ session, cwd = "", activity, detailMode = "compact", highPerformanceMode = false, width = 100, theme = DEFAULT_TUI_THEME, controllerControls, controllerModel, controllerTargetsRef, pointerFeedback }: TuiViewProps & { session: AgentSession }) {
   const gateway = session.config.lab.gatewayUrl
     ? `${session.config.lab.gatewayProtocol ?? "openai-chat"} 已配置`
     : "网关未配置";
@@ -379,68 +380,77 @@ export function StatusBar({ session, cwd = "", activity, pulse = 0, detailMode =
     : "";
   const contextBrief = `ctx≈${formatTokenCount(context.livePromptTokens ?? context.promptTokens ?? context.messageTokens)}/${formatTokenCount(primaryTokenLimit(context))}${inputBrief}${providerBrief} tok c${context.compacted}`;
   const activityStatus = activity?.status ?? "idle";
-  const activityPrefix = isStaticActivityStatus(activityStatus)
-    ? ""
-    : `${spinnerFrame(pulse)} `;
   const cwdWidth = Math.min(44, Math.max(18, Math.floor(width * 0.35)));
-  const executionMode = session.goal?.enabled ? "高性能 · Goal" : highPerformanceMode ? "高性能" : "快速";
-  const statusWidth = Math.max(12, width - cwdWidth - 15 - executionMode.length * 2);
-  const statusText = truncateMiddle(` v${getAntCodeVersionSync()} - ${activityPrefix}${activityStatus} - ${session.model} - ${contextBrief} - ${gateway} - ${permissionModeLabel(session)} - ${session.networkMode} - ${detailModeLabel(detailMode)} - 事件=${activity?.eventCount ?? 0}`, statusWidth);
+  const executionMode = controllerControls ? "SuperAgent" : session.goal?.enabled ? "高性能 · Goal" : highPerformanceMode ? "高性能" : "快速";
+  const controlText = controllerControls?.map((item) => item.label).join(" ") ?? "";
+  let controlLeft = width - displayWidth(controlText);
+  const targets = controllerControls?.map(({ label, ...action }) => {
+    const left = controlLeft;
+    const right = left + displayWidth(label) - 1;
+    controlLeft = right + 2;
+    return { row: 1, left, right, action };
+  });
+  const statusWidth = Math.max(12, width - (targets ? displayWidth(controlText) + 4 : cwdWidth) - 15 - executionMode.length * 2);
+  const statusText = controllerControls
+    ? truncate(` v${getAntCodeVersionSync()} · ${controllerModel ?? "模型未确认"} · ${activityStatus}`, statusWidth)
+    : truncateMiddle(` v${getAntCodeVersionSync()} - ${activityStatus} - ${session.model} - ${contextBrief} - ${gateway} - ${permissionModeLabel(session)} - ${session.networkMode} - ${detailModeLabel(detailMode)} - 事件=${activity?.eventCount ?? 0}`, statusWidth);
   return h(Box, { paddingX: 1, justifyContent: "space-between" },
-    h(Text, null,
+    controllerTargetsRef && targets ? h(TrackSidebarTargets, { target: controllerTargetsRef, targets }) : null,
+    h(Text, { wrap: controllerControls ? "truncate" : undefined },
       h(Text, { color: themeColor(theme, "identity", "cyan"), bold: true }, "Ant Code"),
       h(Text, { bold: true }, " · " + executionMode),
       h(Text, { dimColor: true }, statusText)
     ),
-    h(Text, { dimColor: true }, truncateMiddle(cwd, cwdWidth))
+    controllerControls ? h(Box, { flexShrink: 0 }, h(Text, { color: themeColor(theme, "accent", "cyan") },
+      ...renderPointerLabels(controllerControls, theme, pointerFeedback)))
+      : h(Text, { dimColor: true }, truncateMiddle(cwd, cwdWidth))
   );
 }
 
-function isStaticActivityStatus(status: string) {
-  const value = String(status ?? "idle");
-  return value === "idle"
-    || value === "ready"
-    || value === "就绪"
-    || value === "已中断"
-    || value === "正在中断"
-    || value === "已请求中断"
-    || value === "已停止当前轮次"
-    || value === "静默待机"
-    || value === "已唤醒"
-    || value.startsWith("再次按");
-}
-
-export function LogPane({ entries, width, height, stream, pulse = 0, detailMode = "compact", thinkingVisible = false, scrollOffset = 0, streamScrollOffset = 0, scrollbackMode = false, selectedEntryId = null, transcriptSelection = null, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
+export function LogPane({ entries, width = 100, height, stream, pulse = 0, detailMode = "compact", thinkingVisible = false, scrollOffset = 0, streamScrollOffset = 0, scrollbackMode = false, selectedEntryId = null, transcriptSelection = null, selectionSurfacesRef, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
   const initialLayout = resolveLogPaneLayout({
     height,
     streamActive: Boolean(stream?.active),
     scrollbackMode
   });
   const liveRows = initialLayout.liveRows;
-  const viewportRows = initialLayout.viewportRows;
-  const displayEntries = transcriptEntriesWithThinkingVisibility(entries, thinkingVisible);
-  const viewportProbe = transcriptViewport(displayEntries, viewportRows, width, scrollOffset, detailMode);
-  const { displayRows } = resolveLogPaneLayout({
+  const displayEntries = React.useMemo(() => transcriptEntriesWithThinkingVisibility(entries, thinkingVisible), [entries, thinkingVisible]);
+  const viewportProbe = React.useMemo(() => transcriptViewport(displayEntries, initialLayout.viewportRows, width, scrollOffset, detailMode),
+    [displayEntries, initialLayout.viewportRows, width, scrollOffset, detailMode]);
+  const { displayRows, viewportRows } = resolveLogPaneLayout({
     height,
     streamActive: Boolean(stream?.active),
     scrollbackMode,
+    historyWarning: viewportProbe.offset > 0,
     transcriptTotalRows: viewportProbe.totalRows
   });
-  const viewport = transcriptViewport(displayEntries, displayRows, width, scrollOffset, detailMode);
-  const paddedLines = [
-    ...viewport.lines,
-    ...Array.from({ length: scrollbackMode ? 0 : Math.max(0, viewportRows - viewport.lines.length) }, () => line(""))
-  ];
+  const viewport = React.useMemo(() => displayRows === initialLayout.viewportRows ? viewportProbe
+    : transcriptViewport(displayEntries, displayRows, width, scrollOffset, detailMode),
+  [displayEntries, displayRows, initialLayout.viewportRows, viewportProbe, width, scrollOffset, detailMode]);
   const counter = viewport.totalRows === 0
     ? "0 行"
     : `${viewport.firstRow}-${viewport.lastRow}/${viewport.totalRows}${viewport.offset > 0 ? ` +${viewport.offset}` : scrollbackMode ? " 回看" : " 底部"}`;
   const readingHistory = viewport.offset > 0;
-  const selectionRange = transcriptSelection
-    ? {
-      start: Math.min(transcriptSelection.startIndex, transcriptSelection.endIndex),
-      end: Math.max(transcriptSelection.startIndex, transcriptSelection.endIndex)
+  const history: TextSelectionSurface = { key: "history", left: 3, top: readingHistory ? 5 : 4, width: width - 6, lines: viewport.lines };
+  const liveStream = { ...stream ?? EMPTY_STREAM, thinkingVisible };
+  const liveViewport = React.useMemo(() => streamingViewport({ ...stream ?? EMPTY_STREAM, thinkingVisible },
+    Math.max(1, liveRows - 3), width, streamScrollOffset, detailMode), [stream, thinkingVisible, liveRows, width, streamScrollOffset, detailMode]);
+  const historySelection = selectionForSurface(transcriptSelection, history);
+  const historyLines = historySelection?.surface.lines ?? history.lines;
+  const paddedLines = [
+    ...historyLines,
+    ...Array.from({ length: scrollbackMode ? 0 : Math.max(0, viewportRows - historyLines.length) }, () => line(""))
+  ];
+  const live: TextSelectionSurface = {
+    key: "stream", left: 5, top: history.top + (viewport.totalRows === 0 ? 1 : paddedLines.length) + 2,
+    width: width - 6, lines: liveViewport.lines
+  };
+  const liveSelection = selectionForSurface(transcriptSelection, live);
+  React.useLayoutEffect(() => {
+    if (selectionSurfacesRef) {
+      selectionSurfacesRef.current = [history, live];
     }
-    : null;
+  });
   return h(Box, {
     flexDirection: "column",
     width,
@@ -453,21 +463,31 @@ export function LogPane({ entries, width, height, stream, pulse = 0, detailMode 
       h(Text, { color: themeColor(theme, "conversation", "white") }, "会话"),
       h(Text, { dimColor: true }, counter)
     ),
-    readingHistory ? h(Text, { color: themeColor(theme, "warning", "yellow"), wrap: "truncate" }, "正在查看历史；新输出不会强制拉回底部。PgDn/滚轮向下可回到最新。") : null,
+    readingHistory ? h(Box, { height: 1, flexShrink: 0 },
+      h(Text, { color: themeColor(theme, "warning", "yellow"), wrap: "truncate" }, "正在查看历史；新输出不会强制拉回底部。PgDn/滚轮向下可回到最新。")) : null,
     viewport.totalRows === 0
       ? h(Text, { dimColor: true }, "暂无会话内容。输入 /help 或直接输入提示开始。")
       : h(Box, { flexDirection: "row", flexShrink: 0 },
         h(Box, { flexDirection: "column", width: Math.max(1, (width ?? 100) - 6), flexShrink: 1 },
           paddedLines.map((item, index) => {
-            const rangeSelected = Boolean(selectionRange && index >= selectionRange.start && index <= selectionRange.end);
-            const selected = rangeSelected || (selectedEntryId && item.entryId === selectedEntryId);
+            const selected = selectedEntryId && item.entryId === selectedEntryId && !historySelection;
+            const offset = item.columnOffset ?? 0;
+            const body = renderTranscriptLine(item, historySelection, index, theme, pointerFeedback);
+            const textWidth = item.text ? displayWidth(item.text) : 1;
+            const toggleStyle = item.sidebarAction?.kind === "transcript-toggle" ? pointerStyle(item.sidebarAction, theme, pointerFeedback) : {};
             return h(Text, {
               key: `${viewport.firstRow}-${index}`,
               wrap: "truncate",
-              color: selected ? themeColor(theme, "selection", "cyan") : themedLineColor(theme, item.color),
+              color: selected ? themeColor(theme, "selection", "cyan") : item.userBand
+                ? themeColor(theme, "user", "white") : themedLineColor(theme, item.color),
               dimColor: selected ? false : Boolean(item.dim),
-              inverse: Boolean(selected)
-            }, String(item.text || " "));
+              bold: item.bold,
+              inverse: Boolean(selected && !offset),
+              ...toggleStyle,
+            }, item.userBand
+              ? [" ".repeat(offset - 1), h(Text, { key: "user", inverse: Boolean(selected), backgroundColor: themeColor(theme, "userMessage") },
+                " ", body, " ".repeat(Math.max(0, width - 6 - offset - textWidth)))]
+              : [" ".repeat(offset), body]);
           })
         ),
         h(Box, { flexDirection: "column", width: 1, marginLeft: 1, flexShrink: 0 },
@@ -479,26 +499,55 @@ export function LogPane({ entries, width, height, stream, pulse = 0, detailMode 
         )
       ),
     stream?.active ? h(LiveStreamEntry, {
-      stream: { ...stream, thinkingVisible },
-      pulse,
-      detailMode,
-      width,
-      visibleRows: liveRows,
-      scrollOffset: streamScrollOffset,
+      viewport: liveViewport,
+      activityLine: streamActivityLine(liveStream, pulse),
+      transcriptSelection: liveSelection,
       scrollbackMode,
-      theme
+      theme,
+      pointerFeedback,
     }) : null
   );
 }
 
-export function resolveLogPaneLayout({ height, streamActive = false, scrollbackMode = false, transcriptTotalRows = 0 }: { height?: number; streamActive?: boolean; scrollbackMode?: boolean; transcriptTotalRows?: number } = {}) {
+function selectionForSurface(selection: TextSelection | null | undefined, surface: TextSelectionSurface) {
+  const start = selection?.surface;
+  return start && start.key === surface.key && start.width === surface.width && start.top === surface.top ? selection : null;
+}
+
+function renderSelectedText(text: string, selection: TextSelection | null | undefined, row: number, theme: TuiTheme) {
+  const parts = selectionParts(text, selection, row);
+  return parts?.[1] ? [parts[0], h(Text, { key: "selection", color: themeColor(theme, "selection", "cyan"), inverse: true }, parts[1]), parts[2]] : text || " ";
+}
+
+function renderTranscriptLine(item: TuiLine, selection: TextSelection | null | undefined, row: number, theme: TuiTheme, pointerFeedback?: TuiPointerFeedback) {
+  if (!item.richActions) return renderSelectedText(item.text, selection, row, theme);
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const action of item.richActions) {
+    const start = item.text.indexOf(action.label, cursor);
+    parts.push(item.text.slice(cursor, start));
+    parts.push(h(Text, { key: start, ...pointerStyle(richPointerAction(action, row), theme, pointerFeedback) }, action.label));
+    cursor = start + action.label.length;
+  }
+  parts.push(item.text.slice(cursor));
+  return parts;
+}
+
+function TrackSelectionSurface({ target, surface }: { target: React.RefObject<TextSelectionSurface[]>; surface: TextSelectionSurface }) {
+  React.useLayoutEffect(() => {
+    target.current = [surface];
+  });
+  return null;
+}
+
+export function resolveLogPaneLayout({ height, streamActive = false, scrollbackMode = false, transcriptTotalRows = 0, historyWarning = false }: { height?: number; streamActive?: boolean; scrollbackMode?: boolean; transcriptTotalRows?: number; historyWarning?: boolean } = {}) {
   const safeHeight = Math.max(1, Number(height) || 1);
   const liveRows = streamActive
     ? scrollbackMode
       ? Math.max(10, Math.min(120, safeHeight * 4))
       : Math.min(Math.max(5, Math.floor(safeHeight * 0.45)), Math.max(5, safeHeight - 5))
     : 0;
-  const viewportRows = Math.max(1, safeHeight - 3 - (scrollbackMode ? 0 : liveRows));
+  const viewportRows = Math.max(1, safeHeight - 3 - (scrollbackMode ? 0 : liveRows) - (historyWarning ? 1 : 0));
   const totalRows = Math.max(0, Number(transcriptTotalRows) || 0);
   const displayRows = scrollbackMode
     ? Math.max(viewportRows, totalRows || viewportRows)
@@ -530,15 +579,58 @@ export function transcriptScrollBar(viewport: { totalRows?: number; lastRow?: nu
   });
 }
 
-export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRecords, taskGroupRecords, workflowFilter = "incomplete", taskFilter = "active", visibleRows, width, height, theme = DEFAULT_TUI_THEME }: TuiViewProps & { session: AgentSession }) {
-  const body = view === "workflow"
+export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRecords, taskGroupRecords, workflowFilter = "incomplete", taskFilter = "active", visibleRows, width, height, selectedSideTaskId, sidebarTargetsRef, sidebarPageRef, sidebarLeft = 1, controllerSidebar, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { session: AgentSession }) {
+  const body = controllerSidebar?.rows ?? (view === "workflow"
       ? workflowPanelLines(session, workflowFilter)
       : view === "tasks"
         ? taskPanelLines(taskRecords, taskFilter, taskGroupRecords)
-        : statusPanelLines(session, activity);
-  const headerRows = 1;
-  const viewportRows = Math.max(1, (Number(visibleRows) || 12) - headerRows);
-  const viewport = sidePanelViewport(body, viewportRows, sidePanelOffset);
+        : statusPanelLines(session, activity));
+  const filter = view === "workflow" ? normalizeWorkflowFilter(workflowFilter) : normalizeTaskFilter(taskFilter);
+  const filters = controllerSidebar ? [] : view === "workflow" ? WORKFLOW_FILTERS : view === "tasks" ? TASK_FILTERS : [];
+  const filterLabels = view === "workflow" ? WORKFLOW_FILTER_LABELS : TASK_FILTER_LABELS;
+  const headerRows = filters.length ? 2 : 1;
+  const viewportRows = Math.max(1, (Number(visibleRows) || 12) - headerRows - (controllerSidebar ? 1 : 0));
+  const viewport = sidePanelViewport(filters.length ? body.slice(1) : body, viewportRows, sidePanelOffset);
+  const tabs = controllerSidebar
+    ? controllerSidebar.tabs.map(({ value, label }) => ({ value, label: sideTabLabel(label, value === controllerSidebar.view), selected: value === controllerSidebar.view }))
+    : SIDE_VIEWS.map((value) => ({ value, label: sideTabLabel(panelTitle(value), value === view), selected: value === view }));
+  const subtabs = filters.map((value) => ({
+    value, label: sideTabLabel((filterLabels as Record<string, string>)[value], value === filter), selected: value === filter,
+  }));
+  const tabAction = controllerSidebar ? "controller-tab" : "view";
+  const subtabAction = view === "workflow" ? "workflow-filter" : "task-filter";
+  const contentWidth = Math.max(1, (width ?? 32) - 4);
+  const right = sidebarLeft + contentWidth - 1;
+  const targets: SidebarTarget[] = [];
+  const addTarget = (row: number, left: number, end: number, action: SidebarAction) => {
+    if (left <= right) targets.push({ row, left, right: Math.min(right, end), action });
+  };
+  const addTabs = (items: Array<{ value: string; label: string }>, row: number, kind: SidebarAction["kind"]) => {
+    let left = sidebarLeft;
+    for (const { value, label } of items) {
+      const cells = displayWidth(label);
+      addTarget(row, left, left + cells - 1, { kind, value });
+      left += cells + 1;
+    }
+  };
+  addTabs(tabs, 3, tabAction);
+  if (subtabs.length) addTabs(subtabs, 4, subtabAction);
+  const footerLabels = [
+    ...(viewport.offset > 0 ? [{ label: "[上页]", value: "-1" }] : []),
+    ...(viewport.hiddenRows > 0 ? [{ label: "[下页]", value: "1" }] : [])
+  ];
+  const footerRow = 4 + headerRows - 1 + viewport.visible.length;
+  addTabs(footerLabels, footerRow, "scroll");
+  const bodyRows = viewport.visible.map((item, index) => {
+    const action = item.taskId ? { kind: "task" as const, value: item.taskId } : item.sidebarAction;
+    const selected = item.sidebarSelected === true
+      || Boolean(item.taskId && item.taskId === selectedSideTaskId)
+      || (action?.kind === "controller-child" && action.value === selectedSideTaskId);
+    if (action) addTarget(4 + headerRows - 1 + index, sidebarLeft, right, action);
+    return h(Text, { key: index, wrap: "truncate", dimColor: !selected && !action && item.dim,
+      color: selected ? themeColor(theme, "selection", "cyan") : action ? themeColor(theme, "accent", "cyan") : item.color,
+      ...pointerStyle(action ?? null, theme, pointerFeedback, selected) }, item.text || " ");
+  });
 
   return h(Box, {
     flexDirection: "column",
@@ -549,14 +641,52 @@ export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRe
     borderStyle: "round",
     borderColor: themedSideColor(theme, view),
     paddingX: 1,
-    marginLeft: 1
+    marginLeft: sidebarLeft === 3 && controllerSidebar ? 0 : 1
   },
-    h(Text, { color: themedSideColor(theme, view), bold: true, wrap: "truncate" }, sidePanelTabsText(view)),
-    ...viewport.visible.map((item, index) => h(Text, { key: index, wrap: "truncate", dimColor: item.dim, color: item.color }, item.text)),
-    viewport.hiddenRows > 0
-      ? h(Text, { dimColor: true }, `... 还有 ${viewport.hiddenRows} 行，滚轮查看`)
-      : null
+    sidebarTargetsRef ? h(TrackSidebarTargets, { target: sidebarTargetsRef, targets, pageRef: sidebarPageRef,
+      page: { rows: viewport.visible.length, maxOffset: viewport.maxOffset } }) : null,
+    h(Text, { color: themedSideColor(theme, view), bold: true, wrap: "truncate" },
+      ...renderPointerLabels(tabs.map((tab) => ({ ...tab, kind: tabAction })), theme, pointerFeedback)),
+    subtabs.length ? h(Text, { color: themedSideColor(theme, view), wrap: "truncate" },
+      ...renderPointerLabels(subtabs.map((tab) => ({ ...tab, kind: subtabAction })), theme, pointerFeedback)) : null,
+    ...bodyRows,
+    footerLabels.length ? h(Text, { color: themeColor(theme, "accent", "cyan"), wrap: "truncate" },
+      ...renderPointerLabels(footerLabels.map((label) => ({ ...label, kind: "scroll" })), theme, pointerFeedback)) : null
   );
+}
+
+function pointerStyle(action: SidebarAction | null, theme: TuiTheme, feedback?: TuiPointerFeedback, selected = false) {
+  const hovered = action !== null && sameSidebarAction(action, feedback?.hovered ?? null);
+  const pressed = action !== null && sameSidebarAction(action, feedback?.pressed ?? null);
+  if (!hovered && !pressed && !selected) return {};
+  const backgroundColor = pressed ? themeColor(theme, "pointerPressed")
+    : selected ? themeColor(theme, "pointerSelected")
+      : themeColor(theme, "pointerHover");
+  return backgroundColor ? { backgroundColor } : { inverse: true };
+}
+
+function renderPointerLabels(items: Array<SidebarAction & { label: string; selected?: boolean }>, theme: TuiTheme, feedback?: TuiPointerFeedback) {
+  return items.map(({ label, selected, ...action }, index) => h(React.Fragment, { key: index },
+    index > 0 ? " " : null,
+    h(Text, pointerStyle(action, theme, feedback, selected), label)
+  ));
+}
+
+function TrackSidebarTargets({ target, targets, pageRef, page }: {
+  target: React.RefObject<SidebarTarget[]>;
+  targets: SidebarTarget[];
+  pageRef?: TuiViewProps["sidebarPageRef"];
+  page?: { rows: number; maxOffset: number };
+}) {
+  React.useLayoutEffect(() => {
+    target.current = targets;
+    if (pageRef && page) pageRef.current = page;
+  });
+  return null;
+}
+
+function sideTabLabel(label: string, active: boolean) {
+  return active ? `[${label}]` : label;
 }
 
 export function sidePanelTabsText(activeView: string = "") {
@@ -639,26 +769,24 @@ function ConversationEntry({ entry, theme = DEFAULT_TUI_THEME }: TuiViewProps & 
   );
 }
 
-function LiveStreamEntry({ stream = EMPTY_STREAM, pulse = 0, detailMode = "compact", width = 80, visibleRows = 5, scrollOffset = 0, scrollbackMode = false, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
-  const rowBudget = Math.max(1, Number(visibleRows ?? 5) - 2);
-  const viewport = streamingViewport(stream, rowBudget, width, scrollOffset, pulse, detailMode);
-  const lines = viewport.lines;
+function LiveStreamEntry({ viewport, activityLine, scrollbackMode = false, transcriptSelection, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { viewport: ReturnType<typeof streamingViewport>; activityLine: TuiLine }) {
+  const lines = transcriptSelection?.surface.lines ?? viewport.lines;
   const counter = viewport.totalRows === 0
-    ? "0 rows"
-    : `${viewport.firstRow}-${viewport.lastRow}/${viewport.totalRows}${viewport.offset > 0 ? ` +${viewport.offset}` : scrollbackMode ? " scrollback" : " live"}`;
+    ? ""
+    : `${viewport.firstRow}-${viewport.lastRow}/${viewport.totalRows}${viewport.offset > 0 ? ` +${viewport.offset}` : scrollbackMode ? " 回看" : " 实时"}`;
   return h(Box, { flexDirection: "column", marginBottom: 1 },
     h(Box, { justifyContent: "space-between" },
-      h(Text, { color: themeColor(theme, "assistant", "green") }, `ant-code ${spinnerFrame(pulse)}`),
+      h(Text, { color: themeColor(theme, "assistant", "green") }, "Ant Code"),
       h(Text, { dimColor: true }, counter)
     ),
-    ...(lines.length === 0
-      ? [h(Text, { key: "draft-empty", dimColor: true }, "  正在接收响应...")]
-      : lines.map((item, index) => h(Text, {
+    h(Text, { color: themedLineColor(theme, activityLine.color), wrap: "truncate" }, "  ", activityLine.text),
+    ...lines.map((item, index) => h(Text, {
         key: index,
-        wrap: "wrap",
+        wrap: "truncate",
         color: themedLineColor(theme, item.color),
-        dimColor: item.dim
-      }, `  ${item.text}`)))
+        dimColor: item.dim,
+        bold: item.bold
+      }, "  ", renderTranscriptLine(item, transcriptSelection, index, theme, pointerFeedback)))
   );
 }
 
@@ -669,7 +797,8 @@ function TranscriptEntry({ entry, theme = DEFAULT_TUI_THEME }: TuiViewProps & { 
       key: index,
       wrap: "wrap",
       color: themedLineColor(theme, item.color),
-      dimColor: item.dim
+      dimColor: item.dim,
+      bold: item.bold
     }, index === 0 ? item.text : item.text))
   );
 }
@@ -771,7 +900,7 @@ export function QueuedPromptLine({ queuedPrompts, theme = DEFAULT_TUI_THEME }: T
   );
 }
 
-export function ModelPicker({ models, currentModel, index = 0, width, height, visibleRows, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
+export function ModelPicker({ models, currentModel, index = 0, width, height, visibleRows, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
   const list = models ?? [];
   if (list.length === 0) {
     return null;
@@ -799,27 +928,52 @@ export function ModelPicker({ models, currentModel, index = 0, width, height, vi
         dimColor: !focused && !active
       }, `${marker} ${model.id}${thinking}${context} - ${model.description}`);
     }),
-    h(Text, { dimColor: true }, "  模型是本地网关别名；原始 thinking 默认隐藏，可用 /thinking 展开，随本地 transcript 保存。")
+    !superagent && h(Text, { dimColor: true }, "  模型是本地网关别名；原始 thinking 默认隐藏，可用 /thinking 展开，随本地 transcript 保存。")
   );
 }
 
-export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, height, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
+export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, height, theme = DEFAULT_TUI_THEME, selectionSurfacesRef, transcriptSelection, pointerFeedback }: TuiViewProps) {
+  const { lines, visible, boundedOffset, firstRow, lastRow, totalRows } = commandPanelViewport(panel, offset, visibleRows, width);
   if (!panel) {
     return null;
   }
-  const { lines, visible, boundedOffset, firstRow, lastRow, totalRows } = commandPanelViewport(panel, offset, visibleRows);
-  if (panel.borderless) {
-    return BorderlessCommandPanel({
-      panel,
-      visible,
-      lines,
-      firstRow,
-      lastRow,
-      totalRows,
-      width,
-      height,
-      theme
-    });
+  if (selectionSurfacesRef && isSelectableDetail(panel)) {
+    const centered = Boolean(panel.dialog);
+    const dialogWidth = compactDialogWidth(width);
+    const dialogHeight = visible.length + 5;
+    const panelWidth = centered ? dialogWidth : width;
+    const panelHeight = centered ? dialogHeight : height;
+    const marginLeft = centered ? Math.floor(((width ?? 100) - dialogWidth) / 2) : 0;
+    const marginTop = centered ? Math.max(0, Math.floor(((height ?? 30) - dialogHeight) / 2)) : 0;
+    const left = marginLeft + 3;
+    const bodyTop = marginTop + (centered ? 3 : 4);
+    const toolbarRow = centered ? bodyTop + visible.length : 3;
+    const close = panel.dialog === "confirm" && panel.actions?.length ? "[取消]" : "[返回]";
+    const color = panel.dialog === "confirm" ? themeColor(theme, "warning", "yellow") : themedPanelKindColor(theme, panel.kind ?? "");
+    const surface: TextSelectionSurface = {
+      key: `detail:${panel.kind}:${panel.taskId ?? ""}`, left, top: bodyTop,
+      width: (panelWidth ?? 100) - 4, lines: visible,
+      closeControl: { row: toolbarRow, left, right: left + displayWidth(close) - 1 }
+    };
+    const selection = selectionForSurface(transcriptSelection, surface);
+    const toolbar = h(Text, { color: themeColor(theme, "accent", "cyan"), wrap: "truncate" },
+      ...renderPointerLabels([{ ...DETAIL_RETURN_ACTION, label: close }, ...(panel.actions ?? [])], theme, pointerFeedback));
+    return h(Box, { flexDirection: "column", width: panelWidth, height: panelHeight, marginLeft, marginTop, flexShrink: 0,
+      borderStyle: "round", borderColor: color, paddingX: 1
+    },
+    h(TrackSelectionSurface, { target: selectionSurfacesRef, surface }),
+    h(Text, { color, bold: true, wrap: "truncate" },
+      panel.subtitle ? `${panel.title} · ${panel.subtitle}` : panel.title),
+    centered ? null : toolbar,
+    ...(selection?.surface.lines ?? visible).map((item, index) =>
+      h(Text, { key: index, color: themedLineColor(theme, item.color), dimColor: item.dim, bold: item.bold, wrap: "truncate" },
+        item.sidebarAction
+          ? h(Text, pointerStyle(item.sidebarAction, theme, pointerFeedback), item.text)
+          : renderTranscriptLine(item, selection, index, theme, pointerFeedback))),
+    centered ? toolbar : null,
+    h(Text, { dimColor: true, wrap: "truncate" }, centered && lines.length === visible.length
+      ? panel.footer || " "
+      : `${firstRow}-${lastRow}/${totalRows}  ${panel.footer ?? ""}`));
   }
   const tabs = panel.tabs ?? [];
   const rowBudget = Number(height) || undefined;
@@ -847,7 +1001,8 @@ export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, heigh
       key: `${boundedOffset}-${index}`,
       wrap: bodyWrap,
       color: themedLineColor(theme, item.color),
-      dimColor: item.dim
+      dimColor: item.dim,
+      bold: item.bold
     }, item.text || " ")),
     lines.length > visible.length ? h(Text, { dimColor: true, wrap: "truncate" },
       `  显示第 ${firstRow}-${lastRow} 行，共 ${totalRows} 行`
@@ -859,32 +1014,20 @@ export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, heigh
   );
 }
 
-function BorderlessCommandPanel({ panel, visible = [], lines = [], firstRow, lastRow, totalRows, width, height, theme = DEFAULT_TUI_THEME }: TuiViewProps & { panel: TuiCommandPanel }) {
-  const rowBudget = Number(height) || undefined;
-  const footerText = commandPanelFooterText(panel.footer);
-  const paddingX = panel.kind === "message-excerpt" ? 0 : 1;
-  return h(Box, {
-    flexDirection: "column",
-    width,
-    height: rowBudget,
-    flexShrink: 0,
-    paddingX
-  },
-    ...visible.map((item, index) => h(Text, {
-      key: `${firstRow}-${index}`,
-      wrap: "truncate",
-      color: themedLineColor(theme, item.color),
-      dimColor: item.dim
-    }, item.text || " ")),
-    lines.length > visible.length ? h(Text, { dimColor: true, wrap: "truncate" },
-      `显示第 ${firstRow}-${lastRow} 行，共 ${totalRows} 行`
-    ) : null,
-    h(Text, { dimColor: true, wrap: "truncate" }, footerText || " ")
-  );
-}
-
-export function commandPanelViewport(panel: TuiCommandPanel | null | undefined, offset: number = 0, visibleRows: number = 12) {
-  const lines = panel?.lines ?? [];
+export function commandPanelViewport(panel: TuiCommandPanel | null | undefined, offset: number = 0, visibleRows: number = 12, width?: number) {
+  const sourceLines = panel?.lines ?? [];
+  const panelWidth = panel?.dialog ? compactDialogWidth(width) : width ?? 100;
+  const bodyWidth = Math.max(2, panelWidth - 4);
+  const lines = sourceLines.flatMap((item) => {
+    if (item.markdown) {
+      return renderMarkdownBody(item.text, { ...item.markdown, width: bodyWidth, interactive: isSelectableDetail(panel) })
+        .flatMap((row) => wrapDisplayLine(row, bodyWidth));
+    }
+    if (panel?.kind === "resume-chunk" || (isSelectableDetail(panel) && width)) {
+      return wrapDisplayLine(item.noWrap ? { ...item, noWrap: false } : item, bodyWidth);
+    }
+    return [item];
+  });
   const rowBudget = Math.max(4, Number(visibleRows) || 12);
   const maxOffset = Math.max(0, lines.length - rowBudget);
   const boundedOffset = Math.min(Math.max(0, Number(offset) || 0), maxOffset);
@@ -900,7 +1043,15 @@ export function commandPanelViewport(panel: TuiCommandPanel | null | undefined, 
   };
 }
 
-export function PromptBox({ mode = "input", busy, inputBuffer, inputCursor, inputVisibleStart, questionBuffer, questionCursor, questionVisibleStart, queuedPrompts, pendingApproval, pendingQuestion, pulse = 0, width, height, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
+export function isSelectableDetail(panel: { kind?: string } | null | undefined) {
+  return panel?.kind === "agent-live" || panel?.kind === "side-detail";
+}
+
+function compactDialogWidth(width = 100) {
+  return Math.min(64, width - 4);
+}
+
+export function PromptBox({ mode = "input", busy, inputBuffer, inputCursor, inputVisibleStart, questionBuffer, questionCursor, questionVisibleStart, queuedPrompts, pendingApproval, pendingQuestion, pulse = 0, width, height, theme = DEFAULT_TUI_THEME, promptTargetsRef, promptTop = 1, pointerFeedback }: TuiViewProps) {
   const colorToken = promptColor(mode, busy);
   const color = themedPromptColor(theme, colorToken);
   const showCursor = Math.floor(pulse / 2) % 2 === 0;
@@ -918,12 +1069,20 @@ export function PromptBox({ mode = "input", busy, inputBuffer, inputCursor, inpu
     draftColumns,
     maxPromptLines
   });
+  const targets = lines.flatMap((item, index) => item.sidebarAction ? [{
+    row: promptTop + 1 + index, left: 3,
+    right: 2 + Math.min(draftColumns, item.sidebarAction.kind === "question-submit"
+      ? displayWidth(item.sidebarAction.value) + 2 : displayWidth(item.text)),
+    action: item.sidebarAction,
+  }] : []);
   return h(Box, { flexDirection: "column", width, height, flexShrink: 0, borderStyle: "round", borderColor: color, paddingX: 1 },
+    promptTargetsRef ? h(TrackSidebarTargets, { target: promptTargetsRef, targets }) : null,
     ...lines.map((item, index) => h(Text, {
       key: index,
       wrap: "truncate",
       color: item.color ? themedLineColor(theme, item.color) : index === 0 ? color : undefined,
-      dimColor: index > 0 && item.dim
+      dimColor: index > 0 && item.dim,
+      ...pointerStyle(item.sidebarAction ?? null, theme, pointerFeedback),
     }, item.segments ? renderSegments(item.segments, theme, color) : item.text))
   );
 }
@@ -989,9 +1148,9 @@ export function InterruptConfirmNotice({ active, theme = DEFAULT_TUI_THEME }: Tu
   );
 }
 
-export function FooterBar({ sideView, wide, detailMode = "compact", thinkingVisible = false }: TuiViewProps) {
+export function FooterBar({ sideView, wide, detailMode = "compact", thinkingVisible = false, controllerFooter }: TuiViewProps) {
   return h(Box, { paddingX: 1, height: 1, flexShrink: 0 },
-    h(Text, { dimColor: true, wrap: "truncate" }, footerHintText({ sideView, wide, detailMode, thinkingVisible }))
+    h(Text, { dimColor: true, wrap: "truncate" }, controllerFooter ?? footerHintText({ sideView, wide, detailMode, thinkingVisible }))
   );
 }
 
@@ -1044,11 +1203,11 @@ function permissionFooterColor(mode: string, theme: TuiTheme) {
 export function footerHintText({ sideView, wide, detailMode = "compact", thinkingVisible = false }: FooterHintOptions = EMPTY_FOOTER_HINT) {
   const sideHint = wide ? sideFooterHint(sideView) : "宽终端会显示侧边栏";
   const byId = keybindingMap();
-  return `${sideHint} | 单击消息提示，双击进入摘录面板 | ${byId.wheel.key}/PageUp/PageDown 滚动 | /logs 运行日志 | /guide 响应后引导，/guide 停止只中断 | /thinking=${thinkingVisible ? "显示" : "隐藏"} | ${byId.close.key} 两次/${byId.interrupt.key} 中断 | ${byId["permission-mode"].key} 权限 | ${byId["transcript-detail"].key}=${detailModeLabel(detailMode)} | ${byId.exit.key} 两次退出`;
+  return `拖选复制 | ${sideHint} | ${byId.wheel.key}/PageUp/PageDown 滚动 | /logs 运行日志 | /guide 响应后引导，/guide 停止只中断 | /thinking=${thinkingVisible ? "显示" : "隐藏"} | ${byId.close.key} 两次/${byId.interrupt.key} 中断 | ${byId["permission-mode"].key} 权限 | ${byId["transcript-detail"].key}=${detailModeLabel(detailMode)} | ${byId.exit.key} 两次退出`;
 }
 
 function sideFooterHint(sideView: string = "") {
-  const base = `侧栏：Tab 切换栏，←/→ 分类，当前 ${panelTitle(sideView)}`;
+  const base = `侧栏：${panelTitle(sideView)}`;
   if (sideView === "status") {
     return `${base}，/context 或 /usage 查看完整用量`;
   }
@@ -1100,7 +1259,7 @@ export function TrustDialog({ cwd = "", status = "needed", theme = DEFAULT_TUI_T
 function statusPanelLines(session: AgentSession, activity: TuiActivity = EMPTY_ACTIVITY) {
   const context = summarizeContextWindow(session);
   const workflow: TuiWorkflow = session.workflow ?? EMPTY_WORKFLOW;
-  return [
+  const rows = [
     line("会话", true),
     line(`id: ${truncate(session.id, 18)}`),
     line(`轮次：${session.turnCount}`),
@@ -1115,7 +1274,7 @@ function statusPanelLines(session: AgentSession, activity: TuiActivity = EMPTY_A
     ...(Number.isFinite(context.promptTokens)
       ? [line(`最近模型输入：${formatTokenCount(context.promptTokens)}/${formatTokenCount(primaryTokenLimit(context))} tokens（本地估算）`, true)]
       : []),
-    ...providerStatusLines(context),
+    ...providerStatusLines(context).filter((item) => item !== null),
     line(`模型消息链：${formatTokenCount(context.messageTokens)} tokens`, true),
     ...(context.promptTokens
       ? [
@@ -1145,6 +1304,19 @@ function statusPanelLines(session: AgentSession, activity: TuiActivity = EMPTY_A
     line(`验证：${workflow.validations?.length ?? 0}`),
     line("")
   ];
+  let section = "";
+  const groups = new Map<string, string[]>();
+  for (const row of rows) {
+    if (["会话", "上下文", "活动", "工作流"].includes(row.text)) section = row.text;
+    if (!row.text || !section) continue;
+    if (!groups.has(section)) groups.set(section, []);
+    groups.get(section)?.push(row.text);
+    row.sidebarAction = { kind: "detail", value: section, title: section };
+  }
+  for (const row of rows) {
+    if (row.sidebarAction) row.sidebarAction.text = groups.get(row.sidebarAction.value)?.join("\n");
+  }
+  return rows;
 }
 
 function workflowPanelLines(session: AgentSession, filter: string = "incomplete") {
@@ -1163,13 +1335,13 @@ function workflowPanelLines(session: AgentSession, filter: string = "incomplete"
     line("待办", true),
     ...(visibleTodos.length === 0
       ? [line(selectedFilter === "all" ? "暂无待办。" : "此分类暂无待办。", true)]
-      : visibleTodos.map((todo, index) => line(`${index + 1}. ${statusMark(todo.status ?? "")} ${truncate(workflowItemText(todo), 72)}`))),
+      : visibleTodos.map((todo, index) => sidebarDetailLine(`${index + 1}. ${statusMark(todo.status ?? "")} ${truncate(workflowItemText(todo), 72)}`, "待办", todo))),
     line(""),
     line("计划", true),
-    ...(workflow.plan?.explanation ? [line(truncate(workflow.plan.explanation, 82), true)] : []),
+    ...(workflow.plan?.explanation ? [sidebarDetailLine(truncate(workflow.plan.explanation, 82), "计划", { content: workflow.plan.explanation })] : []),
     ...(visibleSteps.length === 0
       ? [line(selectedFilter === "all" ? "暂无计划步骤。" : "此分类暂无计划步骤。", true)]
-      : visibleSteps.map((step, index) => line(`${index + 1}. ${statusMark(step.status ?? "")} ${truncate(workflowItemText(step), 72)}`))),
+      : visibleSteps.map((step, index) => sidebarDetailLine(`${index + 1}. ${statusMark(step.status ?? "")} ${truncate(workflowItemText(step), 72)}`, "计划步骤", step))),
     line(""),
     line("改动", true),
     ...(latestChanges.length === 0
@@ -1180,14 +1352,19 @@ function workflowPanelLines(session: AgentSession, filter: string = "incomplete"
           change.edited ? "编辑" : null,
           change.diffTruncated ? "diff截断" : null
         ].filter(Boolean).join(",");
-        return line(`${flags || "改动"} ${truncate(change.path ?? "", 76)}`);
+        return sidebarDetailLine(`${flags || "改动"} ${truncate(change.path ?? "", 76)}`, "文件改动", change);
       })),
     line(""),
     line("验证", true),
     ...(latestValidations.length === 0
       ? [line("暂无验证记录。", true)]
-      : latestValidations.map((validation) => line(`${validation.passed ? "[ok]" : "[fail]"} ${truncate(validation.command ?? validation.toolName ?? "", 76)}`)))
+      : latestValidations.map((validation) => sidebarDetailLine(`${validation.passed ? "[ok]" : "[fail]"} ${truncate(validation.command ?? validation.toolName ?? "", 76)}`, "验证记录", validation)))
   ];
+}
+
+function sidebarDetailLine(label: string, title: string, record: TuiWorkflowItem) {
+  const text = JSON.stringify(record, null, 2);
+  return line(label, false, undefined, { sidebarAction: { kind: "detail", value: record.id ?? text, title, text } });
 }
 
 function workflowItemText(item: TuiWorkflowItem) {
@@ -1251,11 +1428,12 @@ export function startupEntry(session: AgentSession) {
   };
 }
 
-function taskPanelLines(taskRecords: TuiTaskRecord[] | unknown = [], filter: string = "active", taskGroupRecords: TuiTaskGroupRecord[] | unknown = []) {
+export function taskPanelLines(taskRecords: TuiTaskRecord[] | unknown = [], filter: string = "active", taskGroupRecords: TuiTaskGroupRecord[] | unknown = []) {
   const tasks = Array.isArray(taskRecords) ? taskRecords : [];
   const groups = Array.isArray(taskGroupRecords) ? taskGroupRecords : [];
   if (tasks.length === 0 && groups.length === 0) {
     return [
+      line(sideSubtabsText(TASK_FILTERS, TASK_FILTER_LABELS, normalizeTaskFilter(filter)), true, "cyan"),
       line("本会话暂无子智能体任务。", true),
       line("模型调用 agent_run 或运行 /agents run 后会显示在这里。"),
       line("工作区历史任务可用 /agents tasks 查看。", true)
@@ -1272,11 +1450,8 @@ function taskPanelLines(taskRecords: TuiTaskRecord[] | unknown = [], filter: str
   if (visibleGroups.length > 0) {
     rows.push(line(""));
     rows.push(line(`任务组：${visibleGroups.length}/${groups.length}`, true, "cyan"));
-    for (const group of visibleGroups.slice(0, 5)) {
+    for (const group of visibleGroups) {
       pushTaskGroupPanelNode(rows, group);
-    }
-    if (visibleGroups.length > 5) {
-      rows.push(line(`... 还有 ${visibleGroups.length - 5} 个任务组`, true));
     }
     rows.push(line(""));
   }
@@ -1286,24 +1461,20 @@ function taskPanelLines(taskRecords: TuiTaskRecord[] | unknown = [], filter: str
   for (const root of tree) {
     pushTaskPanelNode(rows, root, 0);
   }
-  rows.push(line(""));
-  rows.push(line("/agents route <任务> 预览调度", true));
-  rows.push(line("/agents orchestrate <任务> 并行只读调查", true));
-  rows.push(line("/agents task <task-id> 查看详情", true));
-  rows.push(line("/background run <profile> <任务> 后台运行", true));
   return rows;
 }
 
 function pushTaskGroupPanelNode(rows: TuiLine[], group: TuiTaskGroupRecord) {
   const status = taskStatusMark(group.status ?? "");
   const wake = group.wakePromptQueuedAt ? "已唤醒" : group.wakeParent ? "自动唤醒" : "仅记录";
-  rows.push(line(`${status} 组 ${truncate(group.id ?? "", 28)} ${wake}`));
+  const meta = group.id ? { sidebarAction: { kind: "group" as const, value: group.id } } : undefined;
+  rows.push(line(`${status} 组 ${truncate(group.id ?? "", 28)} ${wake}`, false, undefined, meta));
   const progress = group.latestProgress || group.summary || `${group.taskIds?.length ?? 0} 个子任务`;
-  rows.push(line(`  ${truncate(progress, 64)}`, true));
-  rows.push(line(`  /agents group ${truncate(group.id ?? "", 30)}`, true));
+  rows.push(line(`  ${truncate(progress, 64)}`, true, undefined, meta));
 }
 
 function pushTaskPanelNode(rows: TuiLine[], task: TuiTaskRecord, depth: number) {
+  const start = rows.length;
   const indent = "  ".repeat(depth);
   const title = task.title || task.profile;
   const status = taskStatusMark(task.status ?? "");
@@ -1335,11 +1506,13 @@ function pushTaskPanelNode(rows: TuiLine[], task: TuiTaskRecord, depth: number) 
   } else if (task.prompt) {
     rows.push(line(`${indent}  ${truncate(task.prompt, Math.max(34, 72 - depth * 2))}`, true));
   }
-  for (const child of (task.children ?? []).slice(0, 6)) {
-    pushTaskPanelNode(rows, child, depth + 1);
+  if (task.id) {
+    for (const row of rows.slice(start)) {
+      row.taskId = task.id;
+    }
   }
-  if ((task.children ?? []).length > 6) {
-    rows.push(line(`${indent}  ... 还有 ${(task.children ?? []).length - 6} 个子任务`, true));
+  for (const child of task.children ?? []) {
+    pushTaskPanelNode(rows, child, depth + 1);
   }
 }
 

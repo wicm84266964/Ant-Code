@@ -12,7 +12,6 @@ import {
   createLogsPanel,
   createPermissionsPanel,
   createQueuePanel,
-  createMessageExcerptPanel,
   createResumeChunkPanel,
   createResumeHelpPanel,
   createResumePanel,
@@ -21,6 +20,7 @@ import {
   createUndoRedoPanel,
   createUsagePanel
 } from "../../src/cli/tui/command-panels.ts";
+import { transcriptBlockLines, transcriptViewport } from "../../src/cli/tui/format.ts";
 import { assertTerminalBounds } from "../helpers/terminal-snapshot.ts";
 
 test("help panel exposes slash command tabs without dumping plain command output", () => {
@@ -321,29 +321,18 @@ test("resume panels keep session restore in /sessions and view current chunks on
   assert.doesNotMatch(text, /<session-id>/);
 });
 
-test("message excerpt panel exposes full text and keyboard actions for native selection", () => {
-  const panel = createMessageExcerptPanel({
-    entry: {
-      id: "entry-a",
-      kind: "assistant",
-      body: "第一段可以拖选。\n\n第二段保留给局部复制。"
-    }
-  });
-  const text = panel.lines.map((item) => item.text).join("\n");
+test("folded messages reveal their complete content inline", () => {
+  const entry = { id: "entry-a", kind: "user", body: Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n") };
+  const compact = transcriptViewport([entry], 30, 80).lines;
+  const expanded = transcriptViewport([{ ...entry, expanded: true }], 30, 80).lines;
 
-  assert.equal(panel.kind, "message-excerpt");
-  assert.equal(panel.title, "消息摘录");
-  assert.equal(panel.borderless, true);
-  assert.match(text, /鼠标可直接拖选下方文字/);
-  assert.match(text, /不会混入右侧框线/);
-  assert.match(text, /Ant Code/);
-  assert.match(text, /第一段可以拖选/);
-  assert.match(text, /第二段保留给局部复制/);
-  assert.match(panel.footer, /C 复制整条/);
-  assert.match(panel.footer, /R 回退编辑/);
+  assert.equal(compact.find((row) => row.entryToggle)?.text, "[展开]");
+  assert.equal(compact.some((row) => row.text.includes("line 12")), false);
+  assert.equal(expanded.find((row) => row.entryToggle)?.text, "[收起]");
+  assert.ok(expanded.some((row) => row.entryId === entry.id && row.text.includes("line 12")));
 });
 
-test("agent task excerpt panel exposes full persisted task details", () => {
+test("agent task formatter includes full persisted task details", () => {
   const task = {
     id: "task-demo",
     title: "审计模块",
@@ -362,26 +351,12 @@ test("agent task excerpt panel exposes full persisted task details", () => {
     output: "完整输出内容\n第二行",
     continuationPrompt: "继续检查 tests"
   };
-  const body = formatAgentTaskExcerptBody(task, {
+  const text = formatAgentTaskExcerptBody(task, {
     kind: "agent",
     taskId: "task-demo",
     title: "子任务阶段暂停"
   });
-  const panel = createMessageExcerptPanel({
-    entry: {
-      kind: "agent",
-      taskId: "task-demo",
-      title: "子任务阶段暂停",
-      body,
-      task
-    }
-  });
-  const text = panel.lines.map((item) => item.text).join("\n");
-
-  assert.equal(panel.kind, "message-excerpt");
-  assert.equal(panel.title, "子智能体摘录");
-  assert.equal(panel.borderless, true);
-  assert.match(text, /子智能体/);
+  assert.match(text, /审计模块/);
   assert.match(text, /task：task-demo/);
   assert.match(text, /profile：explorer/);
   assert.match(text, /grep \[ok\]/);
@@ -390,7 +365,7 @@ test("agent task excerpt panel exposes full persisted task details", () => {
   assert.match(text, /continuationPrompt/);
 });
 
-test("agent task live panel exposes refreshable progress and freeze hint", () => {
+test("agent task live panel exposes refreshable progress and direct mouse copy", () => {
   const task = {
     id: "task-demo",
     title: "审计模块",
@@ -438,8 +413,7 @@ test("agent task live panel exposes refreshable progress and freeze hint", () =>
   assert.equal(panel.kind, "agent-live");
   assert.equal(panel.title, "子智能体详情");
   assert.equal(panel.taskId, "task-demo");
-  assert.match(text, /运行态详情/);
-  assert.match(text, /Enter\/C 冻结到摘录层/);
+  assert.match(text, /实时输出/);
   assert.match(text, /状态：运行中/);
   assert.match(text, /运行工具 grep/);
   assert.match(text, /工具=2/);
@@ -454,10 +428,10 @@ test("agent task live panel exposes refreshable progress and freeze hint", () =>
   assert.match(text, /拆分：消息 42k \/ 工具定义 12k \/ 工具结果 7.4k/);
   assert.match(text, /ctx≈23456/);
   assert.match(text, /grep \[ok\] pattern=TODO/);
-  assert.match(panel.footer, /Enter\/C 冻结摘录/);
+  assert.match(panel.footer, /拖选复制/);
 });
 
-test("agent task live panel previews the newest output instead of stale leading lines", () => {
+test("agent task live panel shows the streaming draft while running and full output when complete", () => {
   const output = Array.from({ length: 12 }, (_, index) => `输出行 ${index + 1}`).join("\n");
   const panel = createAgentTaskLivePanel({
     task: {
@@ -468,6 +442,7 @@ test("agent task live panel previews the newest output instead of stale leading 
       latestProgress: "继续写入输出",
       output
     },
+    draft: output,
     entry: {
       id: "agent-task-tail",
       kind: "agent",
@@ -476,15 +451,15 @@ test("agent task live panel previews the newest output instead of stale leading 
     }
   });
   const text = panel.lines.map((item) => item.text).join("\n");
-  const renderedLines = panel.lines.map((item) => item.text);
-
-  assert.match(text, /最新输出预览/);
-  assert.match(text, /上方还有 4 行/);
-  assert.equal(renderedLines.includes("输出行 1"), false);
+  assert.match(text, /实时输出/);
+  assert.match(text, /输出行 1\n/);
   assert.match(text, /输出行 12/);
+  const finished = createAgentTaskLivePanel({ task: { status: "completed", output: "最终正文" }, draft: "旧草稿" });
+  assert.match(finished.lines.map((item) => item.text).join("\n"), /任务输出\n最终正文/);
+  assert.equal(finished.lines.some((item) => item.text === "旧草稿"), false);
 });
 
-test("message excerpt panel renders assistant markdown table as aligned text", () => {
+test("inline assistant messages render markdown tables as aligned text", () => {
   const body = [
     "Here is a table:",
     "",
@@ -496,22 +471,20 @@ test("message excerpt panel renders assistant markdown table as aligned text", (
     "End of table."
   ].join("\n");
 
-  const panel = createMessageExcerptPanel({
-    entry: { id: "entry-table", kind: "assistant", body }
-  });
-  const text = panel.lines.map((item) => item.text).join("\n");
+  const text = transcriptBlockLines({ kind: "assistant", body }, "full", { tableWidth: 96 })
+    .map((item) => item.text).join("\n");
 
   assert.ok(text.includes("Name"), "Should contain table header 'Name'");
   assert.ok(text.includes("Alice"), "Should contain table data 'Alice'");
   assert.ok(text.includes("Bob"), "Should contain table data 'Bob'");
   assert.ok(text.includes("Here is a table:"), "Should contain intro paragraph");
   assert.ok(text.includes("End of table."), "Should contain outro paragraph");
-  assert.ok(text.includes("  |Name |Age|"), "Should render an aligned table header");
-  assert.ok(text.includes("  |-----|---|"), "Should render an aligned table separator");
+  assert.ok(text.includes("  │ Name  │ Age │"), "Should render an aligned table header");
+  assert.ok(text.includes("  ├───────┼─────┤"), "Should render an aligned table separator");
   assert.equal(text.includes("  | --- | --- |"), false, "Should not expose the raw markdown separator in assistant excerpts");
 });
 
-test("message excerpt panel expands oversized tables without dropping cell content", () => {
+test("inline message expansion keeps oversized table cells", () => {
   const longValue = "alpha-beta-gamma-delta-epsilon-zeta-eta-theta-iota-kappa-lambda-mu";
   const body = [
     "| Column A With A Very Long Header | Column B With A Very Long Header | Column C With A Very Long Header | Column D With A Very Long Header |",
@@ -519,17 +492,15 @@ test("message excerpt panel expands oversized tables without dropping cell conte
     `| ${longValue} | second ${longValue} | third ${longValue} | fourth ${longValue} |`
   ].join("\n");
 
-  const panel = createMessageExcerptPanel({
-    entry: { id: "entry-wide-table", kind: "assistant", body }
-  });
-  const text = panel.lines.map((item) => item.text).join("\n");
+  const lines = transcriptBlockLines({ kind: "assistant", body }, "full", { tableWidth: 96 });
+  const text = lines.map((item) => item.text).join("\n");
   const compactText = text.replace(/\s+/g, "");
-  const tableLines = panel.lines
+  const tableLines = lines
     .map((item) => item.text)
-    .filter((textLine) => /^\s*\|.*\|$/.test(textLine));
+    .filter((textLine) => /^\s*│.*│$/.test(textLine));
 
   assert.ok(tableLines.length > 4, "Wide excerpt table should wrap into multiple pipe table rows");
-  assert.ok(tableLines.every((textLine) => textLine.trim().startsWith("|") && textLine.trim().endsWith("|")));
+  assert.ok(tableLines.every((textLine) => textLine.trim().startsWith("│") && textLine.trim().endsWith("│")));
   assert.doesNotMatch(text, /表格展开/);
   assert.doesNotMatch(text, /Column A With A Very Long Header：/);
   assert.ok(containsOrderedCharacters(compactText, longValue));
@@ -537,45 +508,22 @@ test("message excerpt panel expands oversized tables without dropping cell conte
   assert.doesNotMatch(text, /…/);
 });
 
-test("message excerpt panel does NOT apply table rendering for user messages", () => {
+test("inline user message expansion preserves raw table syntax", () => {
   const body = [
     "| Name | Age |",
     "| --- | --- |",
     "| Alice | 30 |"
   ].join("\n");
 
-  const panel = createMessageExcerptPanel({
-    entry: { id: "entry-user", kind: "user", body }
-  });
-  // User messages should use plain wrapExcerptText, not table rendering
-  // Verify no line contains a fully aligned table row (with both leading and trailing |)
-  const pipeLines = panel.lines.filter(
-    (l) => typeof l.text === "string" && /^\s*\|.*\|$/.test(l.text.trim())
-  );
-  // wrapExcerptText may split pipe rows across multiple lines, so at most the
-  // raw pipe content appears but NOT as a single noWrap aligned row.
-  // The key check: user messages don't use parseMarkdownBlocks at all.
-  // Just verify the content is present in some form.
-  const text = panel.lines.map((item) => item.text).join("\n");
-  assert.ok(text.includes("Alice"), "User message content should still appear");
+  const lines = transcriptBlockLines({ kind: "user", body }, "full");
+  assert.deepEqual(lines.slice(1).map((item) => item.text.trimStart()), body.split("\n"));
 });
 
-test("message excerpt panel falls back to soft-wrap for assistant body without tables", () => {
+test("inline plain assistant content does not add table decorations", () => {
   const body = "This is a plain paragraph without any tables at all.";
-  const panel = createMessageExcerptPanel({
-    entry: { id: "entry-plain", kind: "assistant", body }
-  });
-  const text = panel.lines.map((item) => item.text).join("\n");
+  const text = transcriptBlockLines({ kind: "assistant", body }, "full").map((item) => item.text).join("\n");
   assert.ok(text.includes("This is a plain paragraph"), "Plain text should be present");
-  // No pipe characters from table rendering in content lines.
-  // Exclude the UI hint lines and footer (which contain | separators).
-  const contentLines = panel.lines.filter(
-    (l) => typeof l.text === "string" && !l.dim && !l.text.includes("复制") && !l.text.includes("消息摘录") && !l.text.includes("提示：") && l.text.length > 0
-  );
-  const pipeContentLines = contentLines.filter(
-    (l) => l.text.includes("|")
-  );
-  assert.equal(pipeContentLines.length, 0, "No pipe characters expected in content for plain text");
+  assert.doesNotMatch(text, /\|/);
 });
 
 test("display clipboard formatter copies assistant tables as rendered text", () => {
@@ -597,9 +545,9 @@ test("display clipboard formatter copies assistant tables as rendered text", () 
 
   assert.ok(text.includes("Before"));
   assert.ok(text.includes("After"));
-  assert.ok(text.includes("|Name |Age|"));
-  assert.ok(text.includes("|-----|---|"));
-  assert.ok(text.includes("|Alice| 30|"));
+  assert.ok(text.includes("│ Name  │ Age │"));
+  assert.ok(text.includes("├───────┼─────┤"));
+  assert.ok(text.includes("│ Alice │  30 │"));
   assert.equal(text.includes("| --- | ---: |"), false);
 });
 
@@ -615,7 +563,7 @@ test("display clipboard formatter expands oversized assistant tables without tru
     kind: "assistant",
     body
   });
-  const tableLines = text.split(/\r?\n/).filter((textLine) => /^\|.*\|$/.test(textLine));
+  const tableLines = text.split(/\r?\n/).filter((textLine) => /^│.*│$/.test(textLine));
   const compactText = text.replace(/\s+/g, "");
 
   assert.ok(tableLines.length > 4, "Clipboard text should keep oversized tables as wrapped pipe tables");
@@ -638,7 +586,7 @@ test("display clipboard formatter leaves user markdown untouched", () => {
 function fakeSession(config = {}) {
   return {
     id: "session-test",
-    cwd: "C:\\saveproject\\LBJ-workspace\\lab-agent",
+    cwd: "C:\\workspaces\\example-project",
     turnCount: 2,
     model: "claude-sonnet-4-5-20250929",
     networkMode: "offline",

@@ -1,12 +1,11 @@
 import type { AgentSession } from "../../core/session.ts";
-import { listSlashCommandGroups } from "../../commands/registry.ts";
+import { listSlashCommandGroups, listSuperagentCommands } from "../../commands/registry.ts";
 import { summarizeContextWindow } from "../../core/context-window.ts";
 import { listConfiguredModels, type LabModel } from "../../model-gateway/models.ts";
 import { INSPECTOR_FILTERS, inspectorFilterLabel, inspectorPanelLines, type InspectorItem } from "./inspector.ts";
-import { displayWidth } from "./input-editor.ts";
 import { line, permissionModeDescription, permissionModeLabel, truncate, truncateMiddle, type TuiLine } from "./format.ts";
 import { formatTuiGoalFooter, tuiGoalStatusLabel } from "./goal.ts";
-import { parseMarkdownBlocks, renderTable } from "./markdown-table.ts";
+import { renderMarkdownBody } from "./markdown-body.ts";
 import type { TuiQueuedPrompt } from "./types.ts";
 
 type ContextSummary = ReturnType<typeof summarizeContextWindow>;
@@ -167,7 +166,6 @@ type CommandPanel = {
   subtitle?: string;
   footer?: string;
   wrap?: string;
-  borderless?: boolean;
   tabs?: string[];
   tabIndex?: number;
   selectedIndex?: number;
@@ -209,27 +207,6 @@ type PermissionMatrixRow = {
   dim?: boolean;
 };
 
-type MarkdownParagraphBlock = { type: "paragraph"; text: string };
-type MarkdownCodeBlock = { type: "code"; text: string };
-type MarkdownTableBlock = {
-  type: "table";
-  headers: string[];
-  alignments: string[];
-  rows: string[][];
-  raw: string;
-  text?: string;
-};
-type MarkdownBlock = MarkdownParagraphBlock | MarkdownCodeBlock | MarkdownTableBlock;
-
-type WrapExcerptOptions = {
-  prefix?: string;
-  color?: string;
-};
-
-type PreviewMultilineOptions = {
-  fromEnd?: boolean;
-};
-
 const EMPTY_ACTIVITY: StatusActivity = {};
 const EMPTY_AGENT_TASK: AgentTaskRecord = {};
 const EMPTY_PANEL_ENTRY: PanelEntry = {};
@@ -237,8 +214,6 @@ const EMPTY_RESUME_CHUNK: ResumeChunk = {};
 const EMPTY_BUDGET: AgentTaskBudget = {};
 const EMPTY_BUDGET_PROGRESS: AgentTaskBudgetProgress = {};
 const EMPTY_USAGE: TokenUsageView = {};
-const EMPTY_WRAP_OPTIONS: WrapExcerptOptions = {};
-const EMPTY_PREVIEW_OPTIONS: PreviewMultilineOptions = {};
 const EMPTY_COMPACT_RESULT: CompactResult = {};
 const EMPTY_LOGS_OPTIONS: {
   inspector?: InspectorItem | Record<string, unknown> | null;
@@ -252,7 +227,6 @@ const EMPTY_LOGS_OPTIONS: {
 type QueuePanelOptions = { queuedPrompts?: Array<TuiQueuedPrompt | string>; selectedIndex?: number; busy?: boolean };
 const EMPTY_QUEUE_OPTIONS: QueuePanelOptions = {};
 const EMPTY_MESSAGE_ACTIONS_OPTIONS: { entry?: PanelEntry | Record<string, unknown> | null; actionIndex?: number } = {};
-const EMPTY_EXCERPT_OPTIONS: { entry?: PanelEntry | Record<string, unknown> | null } = {};
 const EMPTY_AGENT_LIVE_OPTIONS: {
   task?: Record<string, unknown> | AgentTaskRecord | null;
   entry?: PanelEntry | Record<string, unknown> | null;
@@ -268,15 +242,13 @@ const EMPTY_CLEAR_OPTIONS: { session?: AgentSession } = {};
 const EMPTY_UNDO_OPTIONS: { session?: AgentSession; gitAvailable?: boolean; gitStatus?: string } = {};
 const EMPTY_HELP_OPTIONS: { tabIndex?: number } = {};
 
-const MESSAGE_EXCERPT_WRAP_WIDTH = 72;
 const MESSAGE_EXCERPT_LINE_WIDTH = 100;
-const MESSAGE_EXCERPT_TABLE_WIDTH = MESSAGE_EXCERPT_LINE_WIDTH - 2;
 
 /**
  * @param {{ tabIndex?: number }} options
  */
-export function createHelpPanel(options: { tabIndex?: number } = EMPTY_HELP_OPTIONS) {
-  const groups = listSlashCommandGroups();
+export function createHelpPanel(options: { tabIndex?: number; superagent?: boolean } = EMPTY_HELP_OPTIONS) {
+  const groups = listSlashCommandGroups(options.superagent ? listSuperagentCommands({ tui: true }) : undefined);
   const tabIndex = clampIndex(options.tabIndex ?? 0, groups.length);
   const group = groups[tabIndex] ?? groups[0];
   return panel({
@@ -635,50 +607,12 @@ export function createMessageActionsPanel(options: { entry?: PanelEntry | Record
 }
 
 /**
- * @param {{ entry?: Record<string, any> | null }} options
- */
-export function createMessageExcerptPanel(options: { entry?: PanelEntry | Record<string, unknown> | null } = EMPTY_EXCERPT_OPTIONS) {
-  const entry = options.entry ? asPanelEntry(options.entry) : null;
-  const isAgentTask = entry?.kind === "agent";
-  const title = isAgentTask
-    ? "子智能体"
-    : entry?.kind === "user"
-      ? "用户消息"
-      : entry?.kind === "assistant"
-        ? "助手消息"
-        : entry?.kind
-          ? `${entry.kind} 消息`
-          : "消息";
-  const contentLines = entry
-    ? messageExcerptContentLines(entry)
-    : [line("未选中消息。", true)];
-  return panel({
-    kind: "message-excerpt",
-    title: isAgentTask ? "子智能体摘录" : "消息摘录",
-    subtitle: entry
-      ? isAgentTask && entry.task
-        ? `${truncate(asAgentTask(entry.task).title ?? entry.title ?? "子任务", 48)} · ${truncate(asAgentTask(entry.task).profile ?? entry.profile ?? "unknown", 24)} · ${truncate(asAgentTask(entry.task).status ?? entry.taskStatus ?? "unknown", 24)}`
-        : `${title} - ${truncate(messageActionPreview(entry), 72)}`
-      : "未选中消息",
-    borderless: true,
-    lines: [
-      excerptUiLine("消息摘录：鼠标可直接拖选下方文字复制片段；Esc 返回。", "yellow"),
-      excerptUiLine("键盘：C 复制整条 | F 复制到最新 | R 回退编辑 | G 重新生成 | PgUp/PgDn 滚动"),
-      line(""),
-      ...contentLines,
-      line(""),
-      excerptUiLine("提示：此区域无边框，复制时不会混入右侧框线。")
-    ],
-    footer: "C 复制整条 | F 复制到最新 | R 回退编辑 | G 重新生成 | PgUp/PgDn 滚动 | Esc 返回"
-  });
-}
-
-/**
  * @param {{ task?: Record<string, any> | null; entry?: Record<string, any> | null }} options
  */
 export function createAgentTaskLivePanel(options: {
   task?: Record<string, unknown> | AgentTaskRecord | null;
   entry?: PanelEntry | Record<string, unknown> | null;
+  draft?: string;
 } = EMPTY_AGENT_LIVE_OPTIONS) {
   const task = asAgentTask(options.task);
   const entry = asPanelEntry(options.entry);
@@ -689,28 +623,25 @@ export function createAgentTaskLivePanel(options: {
   return panel({
     kind: "agent-live",
     title: "子智能体详情",
-    subtitle: `${truncate(String(title), 48)} · ${truncate(profile, 24)} · ${agentTaskStatusLabel(status)}`,
+    subtitle: `${title} · ${agentTaskStatusLabel(status)}${task.latestProgress ? ` · ${task.latestProgress}` : ` · ${profile}`}`,
     taskId,
     entryId: entry.id ?? null,
     task,
     entry,
     lines: [
-      line("运行态详情：这里会随任务记录刷新，用来确认后台子智能体还在做什么。", false, "cyan"),
-      line("Enter/C 冻结到摘录层；摘录层停止刷新，适合鼠标拖选复制。", false, "yellow"),
-      line(""),
       ...agentTaskIdentityLines(task, entry),
+      line(""),
+      ...agentTaskToolLines(task),
       line(""),
       ...agentTaskProgressLines(task),
       line(""),
       ...agentTaskBudgetLines(task),
       line(""),
-      ...agentTaskToolLines(task),
+      ...agentTaskContinuationLines(task),
       line(""),
-      ...agentTaskOutputPreviewLines(task),
-      line(""),
-      ...agentTaskContinuationLines(task)
+      ...agentTaskLiveOutputLines(task, options.draft)
     ],
-    footer: "Enter/C 冻结摘录 | Up/Down 或滚轮滚动 | Esc 返回"
+    footer: "拖选复制 | 滚轮滚动 | Esc 返回"
   });
 }
 
@@ -952,28 +883,6 @@ function messageActionsForEntry(entry: PanelEntry | null): MessageAction[] {
   return base;
 }
 
-function messageExcerptContentLines(entry: PanelEntry = EMPTY_PANEL_ENTRY): TuiLine[] {
-  const rows: TuiLine[] = [
-    line(messageRoleLabel(entry.kind), false, entry.kind === "assistant" ? "green" : entry.kind === "user" || entry.kind === "agent" ? "cyan" : undefined)
-  ];
-  if (entry.title && entry.kind !== "user" && entry.kind !== "assistant" && entry.kind !== "agent") {
-    rows.push(...wrapExcerptText(entry.title, { prefix: "  ", color: "cyan" }));
-  }
-  const body = entry.excerptBody ?? entry.body ?? "";
-  if (!body) {
-    rows.push(line("  [空消息]", true));
-    return rows;
-  }
-  if (entry.kind === "assistant") {
-    rows.push(...assistantExcerptBodyLines(body, { prefix: "  " }));
-    return rows;
-  }
-  for (const text of body.split(/\r?\n/)) {
-    rows.push(...wrapExcerptText(text, { prefix: "  " }));
-  }
-  return rows;
-}
-
 export function formatMessageBodyForDisplayClipboard(entry: PanelEntry | Record<string, unknown> = EMPTY_PANEL_ENTRY) {
   const view = asPanelEntry(entry);
   const body = view.excerptBody ?? view.body ?? "";
@@ -1133,14 +1042,13 @@ function agentTaskBudgetLines(task: AgentTaskRecord = EMPTY_AGENT_TASK): TuiLine
 function agentTaskToolLines(task: AgentTaskRecord = EMPTY_AGENT_TASK): TuiLine[] {
   const calls = Array.isArray(task.toolCalls) ? task.toolCalls : [];
   const lines = [
-    line(`工具调用（最近 ${Math.min(12, calls.length)}/${calls.length}）`, false, "cyan")
+    line(`工具调用（${calls.length}）`, false, "cyan")
   ];
   if (calls.length === 0) {
     lines.push(line("暂无工具调用记录。", true));
     return lines;
   }
-  for (const [index, call] of calls.slice(-12).entries()) {
-    const absolute = calls.length - Math.min(12, calls.length) + index + 1;
+  for (const [index, call] of calls.entries()) {
     const status = call.interrupted ? "interrupted" : call.ok ? "ok" : call.blocked ? "blocked" : "failed";
     const color = call.ok ? "green" : call.blocked || call.interrupted ? "yellow" : "red";
     const details = [
@@ -1149,30 +1057,24 @@ function agentTaskToolLines(task: AgentTaskRecord = EMPTY_AGENT_TASK): TuiLine[]
       call.decision ? `decision=${call.decision}` : null,
       call.truncated ? "truncated" : null
     ].filter(Boolean).join("  ");
-    lines.push(line(`${absolute}. ${call.name} [${status}]${details ? ` ${details}` : ""}`, false, color));
+    lines.push(line(`${index + 1}. ${call.name} [${status}]${details ? ` ${details}` : ""}`, false, color));
   }
   return lines;
 }
 
-function agentTaskOutputPreviewLines(task: AgentTaskRecord = EMPTY_AGENT_TASK): TuiLine[] {
-  const lines = [line("最新输出预览", false, "green")];
-  if (task.output) {
-    lines.push(...previewMultiline(task.output, 8, 120, { fromEnd: true }));
-    return lines;
-  }
-  if (task.outputSummary) {
-    lines.push(...previewMultiline(task.outputSummary, 5, 120, { fromEnd: true }));
-    return lines;
-  }
-  lines.push(line("任务完成前通常只有进度和工具记录；完整输出会在结束后写入。", true));
-  return lines;
+function agentTaskLiveOutputLines(task: AgentTaskRecord, draft?: string): TuiLine[] {
+  const running = task.status === "running" || task.status === "queued" || (Boolean(draft) && (!task.status || task.status === "unknown"));
+  const text = (running ? draft : task.output) || (running ? "" : task.outputSummary);
+  const heading = line(running ? "实时输出" : "任务输出", false, "green");
+  return [heading, text ? line(text, false, undefined, { markdown: { streaming: running } })
+    : line(running ? "等待模型输出…" : "暂无正文。", true)];
 }
 
 function agentTaskContinuationLines(task: AgentTaskRecord = EMPTY_AGENT_TASK): TuiLine[] {
   const lines: TuiLine[] = [];
   if (task.continuationPrompt) {
     lines.push(line("续跑提示", false, "yellow"));
-    lines.push(...previewMultiline(task.continuationPrompt, 5, 120));
+    lines.push(...task.continuationPrompt.split(/\r?\n/).map((text) => line(text)));
   }
   if (task.error) {
     if (lines.length > 0) {
@@ -1180,10 +1082,6 @@ function agentTaskContinuationLines(task: AgentTaskRecord = EMPTY_AGENT_TASK): T
     }
     lines.push(line("错误", false, "red"));
     lines.push(line(truncateJson(task.error, 220), false, "red"));
-  }
-  if (lines.length === 0) {
-    lines.push(line("操作", false, "cyan"));
-    lines.push(line(task.status === "partial" ? `可用 /agents continue ${task.id} 续跑。` : "如需完整复制，按 Enter/C 进入冻结摘录层。", true));
   }
   return lines;
 }
@@ -1217,24 +1115,6 @@ function agentTaskStatusLabel(status: string | null | undefined) {
   return value;
 }
 
-function previewMultiline(value: string | null | undefined, maxLines: number = 6, maxWidth: number = 120, options: PreviewMultilineOptions = EMPTY_PREVIEW_OPTIONS): TuiLine[] {
-  const lines = (value ?? "").split(/\r?\n/);
-  const fromEnd = options.fromEnd === true;
-  const hidden = Math.max(0, lines.length - maxLines);
-  const source = fromEnd && hidden > 0 ? lines.slice(-maxLines) : lines.slice(0, maxLines);
-  const visible = source.map((text) => line(truncate(text || " ", maxWidth), false));
-  if (hidden > 0) {
-    const hint = fromEnd
-      ? `... 上方还有 ${hidden} 行；这里显示最新内容，Enter/C 进入摘录层查看完整内容`
-      : `... 还有 ${hidden} 行；Enter/C 进入摘录层查看完整内容`;
-    if (fromEnd) {
-      visible.unshift(line(hint, true));
-    } else {
-      visible.push(line(hint, true));
-    }
-  }
-  return visible.length > 0 ? visible : [line("[空]", true)];
-}
 
 function truncateMultiline(value: string | null | undefined, max: number) {
   return truncate((value ?? "").replace(/\s+/g, " ").trim(), max);
@@ -1297,10 +1177,10 @@ function resumeChunkMessageLines(messages: ResumeMessage[] = []): TuiLine[] {
     if (!body) {
       rows.push(line("  [空消息]", true));
     } else if (message?.role === "assistant") {
-      rows.push(...assistantExcerptBodyLines(body, { prefix: "  " }));
+      rows.push(line(body, false, undefined, { markdown: { prefix: "  " } }));
     } else {
       for (const text of body.split(/\r?\n/)) {
-        rows.push(...wrapExcerptText(text, { prefix: "  " }));
+        rows.push(line(`  ${text}`));
       }
     }
     rows.push(line(""));
@@ -1336,88 +1216,9 @@ function nonNegativeInteger(value: unknown) {
   return Number.isInteger(number) && number >= 0 ? number : null;
 }
 
-function assistantExcerptBodyLines(body: string, options: WrapExcerptOptions = EMPTY_WRAP_OPTIONS): TuiLine[] {
-  const prefix = options.prefix ?? "";
-  const blocks = asMarkdownBlocks(parseMarkdownBlocks(body));
-  if (blocks.length === 0) {
-    return [];
-  }
-  const rows: TuiLine[] = [];
-  for (const block of blocks) {
-    if (block.type === "table") {
-      rows.push(...renderExcerptTableLines(block, { prefix }));
-      continue;
-    }
-    for (const text of (block.text ?? "").split(/\r?\n/)) {
-      rows.push(...wrapExcerptText(text, { prefix }));
-    }
-  }
-  return rows;
-}
-
 function renderAssistantBodyForClipboard(body: string) {
-  const blocks = asMarkdownBlocks(parseMarkdownBlocks(body));
-  if (blocks.length === 0) {
-    return "";
-  }
-  const rows: string[] = [];
-  for (const block of blocks) {
-    if (block.type === "table") {
-      rows.push(...renderExcerptTableLines(block).map((item) => item.text));
-    } else {
-      rows.push(block.text ?? "");
-    }
-  }
-  return rows.join("\n").trimEnd();
-}
-
-function renderExcerptTableLines(block: MarkdownTableBlock, options: WrapExcerptOptions = EMPTY_WRAP_OPTIONS): TuiLine[] {
-  const prefix = options.prefix ?? "";
-  const tableWidth = Math.max(16, MESSAGE_EXCERPT_TABLE_WIDTH - displayWidth(prefix));
-  return renderTable(block, tableWidth, displayWidth, {
-    summarizeLarge: false,
-    wrapCells: true,
-    minColumnWidth: 10
-  }).map((item) => ({ ...item, text: `${prefix}${item.text}` }));
-}
-
-function wrapExcerptText(value: string, options: WrapExcerptOptions = EMPTY_WRAP_OPTIONS): TuiLine[] {
-  const prefix = options.prefix ?? "";
-  const color = options.color;
-  const text = value ?? "";
-  const available = Math.max(16, MESSAGE_EXCERPT_WRAP_WIDTH - displayWidth(prefix));
-  if (text.length === 0) {
-    return [line(prefix || " ", false, color)];
-  }
-  const rows: TuiLine[] = [];
-  let current = "";
-  let currentWidth = 0;
-  for (const char of Array.from(text)) {
-    const charWidth = Math.max(0, displayWidth(char));
-    if (current && currentWidth + charWidth > available) {
-      rows.push(line(`${prefix}${current}`, false, color));
-      current = char;
-      currentWidth = charWidth;
-    } else {
-      current += char;
-      currentWidth += charWidth;
-    }
-  }
-  rows.push(line(`${prefix}${current}`, false, color));
-  return rows;
-}
-
-function excerptUiLine(text: string, color?: string) {
-  return line(padExcerptLine(text), color ? false : true, color);
-}
-
-function padExcerptLine(text: string) {
-  const value = text ?? "";
-  const width = displayWidth(value);
-  if (width >= MESSAGE_EXCERPT_LINE_WIDTH) {
-    return value;
-  }
-  return `${value}${" ".repeat(MESSAGE_EXCERPT_LINE_WIDTH - width)}`;
+  return renderMarkdownBody(body, { width: MESSAGE_EXCERPT_LINE_WIDTH })
+    .map((row) => row.text).join("\n").trimEnd();
 }
 
 function messageRoleLabel(kind: string | undefined) {
@@ -1652,8 +1453,4 @@ function asCompactResult(value: CompactResult | Record<string, unknown> | null |
     return EMPTY_COMPACT_RESULT;
   }
   return value as CompactResult;
-}
-
-function asMarkdownBlocks(blocks: ReturnType<typeof parseMarkdownBlocks>): MarkdownBlock[] {
-  return blocks as MarkdownBlock[];
 }

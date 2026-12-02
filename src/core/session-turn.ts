@@ -130,7 +130,9 @@ import {
 export async function runSessionTurn(session: AgentSession, options: RunSessionTurnOptions) {
   const previousChanges = new Set(session.workflow.changes);
   const quickMode = options.quickMode === true && !session.goal?.enabled;
-  const systemText = quickMode ? QUICK_SYSTEM_PROMPT : undefined;
+  const workSummary = options.projectWorkSummary;
+  const systemText = quickMode ? [QUICK_SYSTEM_PROMPT, workSummary].filter(Boolean).join("\n\n") : undefined;
+  if (workSummary && !quickMode && !session.context.system.includes(workSummary)) session.context.system.push(workSummary);
   const quickSources = quickMode ? createQuickSources() : undefined;
   const tools = quickMode ? session.context.tools.filter((tool) => !QUICK_EXCLUDED_TOOLS.has(String(tool.name))) : session.context.tools;
   const displayPrompt = typeof options.displayPrompt === "string" ? options.displayPrompt : options.prompt;
@@ -214,6 +216,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     readToolEvidence: (input) => readToolEvidence(session, input, options.env),
     approve: options.approvalCallback,
     askUser: options.userInputCallback,
+    projectWorkSummary: workSummary,
     parentSessionId: session.id,
     backgroundParentSessionId: session.id,
     hooksTrusted: options.hooksTrusted,

@@ -4,7 +4,9 @@ import path from "node:path";
 import { parseArgs } from "./args.ts";
 import { runInteractiveChat } from "./interactive.ts";
 import { createPrintEventCollector } from "./print-output.ts";
-import { runTui } from "./tui.ts";
+import { runSuperagentCli } from "./superagent.ts";
+import { runSuperagentService } from "../superagent/local-service.ts";
+import { SERVICE_FLAG } from "../superagent/local-protocol.ts";
 import { parseSlashCommand } from "../commands/parser.ts";
 import { runSlashCommand } from "../commands/runtime.ts";
 import { runPrintTurn } from "../core/session.ts";
@@ -19,6 +21,10 @@ import { ensureConfigV2 } from "../config-v2/activate.ts";
 const ROOT_DIR = resolvePackageRoot();
 
 async function main() {
+  if (process.argv[2] === SERVICE_FLAG && process.argv.length === 3) {
+    await runSuperagentService(process.env);
+    return;
+  }
   const args = parseArgs(process.argv.slice(2));
 
   if (args.help) {
@@ -49,21 +55,8 @@ async function main() {
     return;
   }
 
-  if (args.command === "chat" || args.command === "interactive") {
+  if (args.command === "chat" || args.command === "interactive" || (!args.command && !args.print && args.resume)) {
     await runInteractiveChat({
-      cwd: process.cwd(),
-      env: process.env,
-      readonly: args.readonly,
-      allowWrite: args.allowWrite,
-      allowCommand: args.allowCommand,
-      fullAccess: args.fullAccess,
-      resume: args.resume
-    });
-    return;
-  }
-
-  if (args.command === "tui") {
-    await runTui({
       cwd: process.cwd(),
       env: process.env,
       readonly: args.readonly,
@@ -132,6 +125,11 @@ async function main() {
     return;
   }
 
+  if (args.command === "tui" || args.command === "superagent") {
+    await startTerminal();
+    return;
+  }
+
   const stdinText = await readStdinIfAvailable();
   if (stdinText.trim().length > 0) {
     const result = await runPrintTurn({
@@ -147,15 +145,17 @@ async function main() {
     return;
   }
 
-  await runTui({
-    cwd: process.cwd(),
-    env: process.env,
-    readonly: args.readonly,
-    allowWrite: args.allowWrite,
-    allowCommand: args.allowCommand,
-    fullAccess: args.fullAccess,
-    resume: args.resume
-  });
+  await startTerminal();
+
+  async function startTerminal() {
+    if (args.resume) throw new Error("终端主控会自动接续后台。恢复原项目会话请用 ant-code chat --resume <会话>。");
+    if (args.fullAccess) throw new Error("终端主控按注册项目授权。项目内自动审批请用 --auto-approve-workspace。");
+    await runSuperagentCli({
+      cwd: process.cwd(), env: process.env, project: args.dashboard.project,
+      readonly: args.readonly,
+      approveWorkspace: args.allowWrite || args.allowCommand
+    });
+  }
 }
 
 /**

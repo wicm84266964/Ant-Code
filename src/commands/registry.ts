@@ -90,9 +90,33 @@ export function listSlashCommands() {
   return SLASH_COMMANDS.map((item) => ({ ...item }));
 }
 
-export function listSlashCommandGroups() {
-  const commands = listSlashCommands();
-  return CATEGORY_ORDER.map((category) => ({
+export const SUPERAGENT_TUI_COMMANDS = ["help", "logs", "queue"] as const;
+
+export function listSuperagentCommands({ tui = false } = {}) {
+  return [
+    command("help", "入门", "帮助", "显示主控可用命令。"),
+    command("project", "项目", "开启项目", "开启指定目录。用法 /project <目录>。"),
+    command("projects", "项目", "项目列表", "查看已开启的项目。"),
+    command("memory", "项目", "共同记忆", "查看当前项目的工作记忆。用法 /memory [history | add | correct | remove]。"),
+    command("status", "入门", "主控状态", "查看后台状态和任务数量。"),
+    command("model", "配置", "主控模型", tui
+      ? "打开模型选择器。/model list 列出模型，/model use <模型名> 切换。"
+      : "查看或切换主控模型。用法 /model list 或 /model use <模型名>。"),
+    command("tasks", "任务", "分身任务", "查看项目分身的运行和完成状态。"),
+    command("task", "任务", "任务详情", "查看指定任务。用法 /task <ID>。"),
+    command("cancel", "任务", "取消任务", "取消指定任务。用法 /cancel <ID>。"),
+    ...(!tui ? [
+      command("questions", "任务", "需求确认", "查看等待回答的分身任务。"),
+      command("answer", "任务", "回答确认", "用法 /answer <ID> <回答>，或 /answer <ID> 取消回答。")
+    ] : []),
+    ...(tui ? listSlashCommands().filter(({ name }) => name !== "help" && SUPERAGENT_TUI_COMMANDS.some((item) => item === name)) : []),
+    command("exit", "会话", "断开终端", "返回终端，后台继续运行。")
+  ];
+}
+
+export function listSlashCommandGroups(commands = listSlashCommands()) {
+  const categories = new Set([...CATEGORY_ORDER, ...commands.map((command) => command.category)]);
+  return Array.from(categories, (category) => ({
     category,
     commands: commands.filter((item) => item.category === category)
   })).filter((group) => group.commands.length > 0);

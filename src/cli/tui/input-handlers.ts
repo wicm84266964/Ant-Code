@@ -183,7 +183,7 @@ export function handleQuestionInput(inputValue: unknown, key: InkKey, current: T
     return;
   }
   if (key.return) {
-    const customAnswer = current.questionBuffer.trim();
+    const customAnswer = prompt.allowCustom ? current.questionBuffer.trim() : "";
     const pending = current.pendingQuestion;
     const refreshedPrompt = normalizeQuestionPrompt(pending);
     const selectedIndices = refreshedPrompt.multiple
@@ -197,6 +197,7 @@ export function handleQuestionInput(inputValue: unknown, key: InkKey, current: T
       .map((index: number) => refreshedPrompt.choices[index]?.label)
       .filter((label): label is string => Boolean(label));
     const answer = customAnswer || selectedChoices.join(", ");
+    if (pending.remoteQuestionId && !answer) return;
     setPendingQuestion(null);
     replaceQuestionDraft("");
     setMode("input");

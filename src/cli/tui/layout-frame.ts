@@ -1,4 +1,4 @@
-import { commandPanelViewport, resolveLogPaneLayout } from "./components.ts";
+import { commandPanelViewport, isSelectableDetail, resolveLogPaneLayout } from "./components.ts";
 import {
   promptLines,
   streamingViewport,
@@ -45,7 +45,7 @@ export type TuiLayoutOptions = {
   modelCount?: number;
 };
 
-export function readTerminalSize(stdout: { columns?: number; rows?: number } | null | undefined): TuiTerminalSize {
+export function readTerminalSize(stdout: (NodeJS.WritableStream & { columns?: number; rows?: number }) | null | undefined): TuiTerminalSize {
   return {
     columns: Math.max(60, Number(stdout?.columns) || 100),
     rows: Math.max(18, Number(stdout?.rows) || 30)
@@ -54,11 +54,13 @@ export function readTerminalSize(stdout: { columns?: number; rows?: number } | n
 
 export function commandPanelVisibleRowsForSize(size: TuiTerminalSize | unknown, current: Partial<TuiUiState> = {}) {
   const rows = size && typeof size === "object" && "rows" in size ? Number(size.rows) : 30;
-  if (current.commandPanel?.kind === "message-excerpt") {
-    return Math.max(1, Math.max(18, rows || 30) - 4);
+  const width = size && typeof size === "object" && "columns" in size ? Number(size.columns) : 100;
+  if (isSelectableDetail(current.commandPanel)) {
+    return Math.max(4, Math.max(18, rows || 30) - 5);
   }
   const layout = resolveTuiLayoutRows({
     height: Math.max(18, rows || 30),
+    width,
     mode: current.mode ?? "input",
     busy: Boolean(current.busy),
     inputBuffer: current.inputBuffer ?? "",
@@ -79,7 +81,8 @@ export function commandPanelVisibleRowsForSize(size: TuiTerminalSize | unknown, 
 }
 
 export function maxCommandPanelOffset(panel: TuiCommandPanel | null | undefined, size: TuiTerminalSize | unknown, current: Partial<TuiUiState> = {}) {
-  return commandPanelViewport(panel, 0, commandPanelVisibleRowsForSize(size, { ...current, commandPanel: panel })).maxOffset;
+  const width = size && typeof size === "object" && "columns" in size ? Number(size.columns) : 100;
+  return commandPanelViewport(panel, 0, commandPanelVisibleRowsForSize(size, { ...current, commandPanel: panel }), width).maxOffset;
 }
 
 export function resolveTuiLayoutRows(options: TuiLayoutOptions = {}) {
@@ -149,7 +152,10 @@ export function promptContentRowsForMode(mode: string) {
 
 export function desiredPanelRows(kind: string, height: number, options: TuiLayoutOptions = {}) {
   if (kind === "command") {
-    const lineCount = Math.max(0, options.commandPanel?.lines?.length ?? 0);
+    const panel = options.commandPanel;
+    const lineCount = panel?.kind === "resume-chunk"
+      ? commandPanelViewport(panel, 0, 12, options.width).totalRows
+      : panel?.lines?.length ?? 0;
     const tabs = (options.commandPanel?.tabs?.length ?? 0) > 0 ? 1 : 0;
     const chrome = 1 + tabs + 1 + 1 + 2;
     return Math.min(Math.max(12, Math.floor(height * 0.52)), Math.max(12, Math.min(28, lineCount + chrome)));
@@ -199,10 +205,6 @@ export function activeOverlayKind(current: Partial<TuiUiState> = {}) {
   return null;
 }
 
-export function isMessageExcerptPanelActive(current: Partial<TuiUiState> = {}) {
-  return current.commandPanel?.kind === "message-excerpt";
-}
-
 export function frameForState(current: Partial<TuiUiState> = {}) {
   const size = current.terminalSize ?? { columns: 100, rows: 30 };
   const width = Math.max(60, Number(size.columns) || 100);
@@ -210,6 +212,7 @@ export function frameForState(current: Partial<TuiUiState> = {}) {
   const overlayKind = activeOverlayKind(current);
   const rows = resolveTuiLayoutRows({
     height,
+    width,
     mode: current.mode ?? "input",
     busy: Boolean(current.busy),
     inputBuffer: current.inputBuffer ?? "",
@@ -324,7 +327,7 @@ export function transcriptRegionForState(current: Partial<TuiUiState> = {}) {
   );
   return createScrollableRegion({
     totalRows: viewport.totalRows,
-    visibleRows: logLayout.displayRows,
+    visibleRows: Math.max(1, logLayout.displayRows - (viewport.offset > 0 ? 1 : 0)),
     offset: current.transcriptScrollOffset ?? 0
   });
 }
@@ -338,15 +341,14 @@ export function streamRegionForState(current: Partial<TuiUiState> = {}) {
   });
   const viewport = streamingViewport(
     { ...(current.stream ?? initialStream()), thinkingVisible: Boolean(current.thinkingVisible) },
-    Math.max(1, logLayout.liveRows - 2),
+    Math.max(1, logLayout.liveRows - 3),
     frame.mainWidth,
     current.streamScrollOffset ?? 0,
-    0,
     current.detailMode ?? "compact"
   );
   return createScrollableRegion({
     totalRows: viewport.totalRows,
-    visibleRows: Math.max(1, logLayout.liveRows - 2),
+    visibleRows: Math.max(1, logLayout.liveRows - 3),
     offset: current.streamScrollOffset ?? 0
   });
 }

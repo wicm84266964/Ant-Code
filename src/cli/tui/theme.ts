@@ -22,6 +22,9 @@ const SEMANTIC_KEYS = [
   "info",
   "accent",
   "selection",
+  "pointerHover",
+  "pointerSelected",
+  "pointerPressed",
   "cursor",
   "diffAdd",
   "diffRemove",
@@ -29,6 +32,7 @@ const SEMANTIC_KEYS = [
   "conversation",
   "assistant",
   "user",
+  "userMessage",
   "tool",
   "gateway",
   "approval",
@@ -42,10 +46,17 @@ const SEMANTIC_KEYS = [
   "status"
 ];
 
+const POINTER_COLORS = {
+  pointerHover: "ansi256(236)",
+  pointerSelected: "ansi256(238)",
+  pointerPressed: "ansi256(240)",
+};
+
 const GOLD_BLACK: Theme = Object.freeze({
   name: "gold-black",
   label: "Gold Black",
   colors: Object.freeze({
+    ...POINTER_COLORS,
     identity: "#e8c547",
     text: "#f5f5f5",
     dim: "#c8c8c8",
@@ -64,6 +75,7 @@ const GOLD_BLACK: Theme = Object.freeze({
     conversation: "#f5f5f5",
     assistant: "#e8c547",
     user: "#f5f5f5",
+    userMessage: "#29251b",
     tool: "#c9a227",
     gateway: "#e8c547",
     approval: "#f6c86f",
@@ -82,6 +94,7 @@ const SKY_BLUE: Theme = Object.freeze({
   name: "sky-blue",
   label: "Sky Blue",
   colors: Object.freeze({
+    ...POINTER_COLORS,
     identity: "#38bdf8",
     text: "white",
     dim: "gray",
@@ -100,6 +113,7 @@ const SKY_BLUE: Theme = Object.freeze({
     conversation: "white",
     assistant: "#22c55e",
     user: "#7dd3fc",
+    userMessage: "#172a40",
     tool: "#67e8f9",
     gateway: "#a78bfa",
     approval: "#facc15",
@@ -135,6 +149,7 @@ const TERMINAL_DEFAULT: Theme = Object.freeze({
     identity: "cyan",
     text: undefined,
     panel: undefined,
+    userMessage: undefined,
     border: "gray",
     accent: "cyan",
     selection: "cyan",
