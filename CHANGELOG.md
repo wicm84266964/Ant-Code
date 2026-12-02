@@ -4,6 +4,10 @@
 
 ## 2.1.0 - 2026-12-02
 
+已于北京时间 2026-12-02 21:08:15 发布稳定版 [v2.1.0](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.0)。标签指向 `5ea6b1fa913427ab8d6a84d0488186eadc00ea2d`，功能通过 [PR #103](https://github.com/wicm84266964/Ant-Code/pull/103) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46886618927)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46887571026) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/46888225049) 均通过。
+
+开发仓和正式仓均通过 Windows 完整发布验证。按 Node 测试运行器口径，单元与集成 1,656 项、Dashboard 浏览器 47 项，均通过。重复覆盖只计一次。跨仓比对覆盖 67 个字节一致文件和 13 项审阅差异。
+
 - 默认终端启动 SuperAgent 全局主控。支持跨项目派发、一次性项目授权、后台续跑和共同记忆。
 - TUI 支持鼠标拖选复制、任务和子智能体详情、过程与交付文件、终端表格和图表，以及居中的确认弹窗。
 - Ink 8 限制终端文本布局缓存。状态未变化时跳过重复渲染。
