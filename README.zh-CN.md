@@ -160,23 +160,13 @@ configure-gateway.cmd
 
 ## 启动方式
 
-默认命令仍然启动 TUI：
+默认命令打开 SuperAgent 全局主控：
 
 ```powershell
 ant-code
 ```
 
-无人值守 Goal 与 Dashboard 同一套元数据：
-
-```text
-/goal <目标>
-/goal pause
-/goal resume
-/goal exit
-/goal status
-```
-
-Goal 开启时权限锁定完全访问，Shift+Tab 不能改权限，需先 `/goal exit`。
+使用 `/project <目录>` 开启项目。首次授权后，主控派发任务时会自动选择快速或高性能模式。关闭终端后，主控可以继续在本机后台运行。使用 `ant-code chat --resume latest` 恢复项目的行式会话。
 
 WebUI Dashboard 使用独立入口：
 

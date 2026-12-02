@@ -21,6 +21,7 @@ import { extractImagePayloads, registerVisualEvidence } from "./visual-evidence.
 import { countLineChanges, previewUnifiedDiff } from "../tools/diff.ts";
 import { createToolRuntime } from "../tools/runtime.ts";
 import { toolLabel } from "../tools/labels.ts";
+import { sanitizeSensitiveValue } from "../dashboard/permissions.ts";
 import { createWorkflowState, formatWorkflowContext, summarizeWorkflow, syncWorkflowCompletionOnFinal, type WorkflowState } from "../tools/workflow-tools.ts";
 import { getAgentProfile } from "../agents/profiles.ts";
 import { resolveMaxParallelReadonlyAgentRuns } from "../agents/orchestration-config.ts";
@@ -182,7 +183,8 @@ export async function executeOneToolCall(call: import("../model-gateway/protocol
     name: call.name,
     taskId,
     profile: call.name === "agent_run" ? effectiveInput?.profile ?? effectiveInput?.profileName ?? null : null,
-    inputKeys: Object.keys(effectiveInput ?? {}).sort()
+    inputKeys: Object.keys(effectiveInput ?? {}).sort(),
+    ...(toolRuntime.captureToolInput ? { inputSummary: JSON.stringify(sanitizeSensitiveValue(effectiveInput)) } : {})
   });
   let execution: import("../tools/runtime.ts").ToolExecutionResult = await toolRuntime.execute(call.name, effectiveInput) as import("../tools/runtime.ts").ToolExecutionResult;
   options.reviewGate?.observeToolResult(call.name, effectiveInput, execution);

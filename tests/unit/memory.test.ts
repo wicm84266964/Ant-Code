@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import { loadProjectMemory, loadProjectMemoryManifest } from "../../src/memory/loader.ts";
 import { appendProjectMemory, projectMemoryPath } from "../../src/memory/store.ts";
+import { projectRecords } from "../../src/superagent/project-records.ts";
+import { randomUUID } from "node:crypto";
 
 test("appendProjectMemory writes project-local memory", async () => {
   const cwd = await makeTempWorkspace();
@@ -91,3 +93,22 @@ test("appendProjectMemory preserves concurrent entries exactly once", async () =
 async function makeTempWorkspace() {
   return fs.mkdtemp(path.join(os.tmpdir(), "lab-agent-test-"));
 }
+
+test("working memory honors encryption, correction and explicit deletion", async () => {
+  const directory = await makeTempWorkspace();
+  const projectId = randomUUID();
+  const policy = { encryption: "required" };
+  const records = projectRecords(directory, projectId, policy, { LAB_AGENT_TRANSCRIPT_KEY: "test-secret" });
+  const original = await records.appendMemory({ kind: "decision", text: "Use the old workflow." });
+  const revised = await records.appendMemory({ kind: "decision", text: "Use the approved workflow.", supersedes: original.id });
+  const disk = await fs.readFile(path.join(directory, "project-records", projectId, "work-memory.json"), "utf8");
+  assert.equal(JSON.parse(disk).encrypted, true);
+  assert.doesNotMatch(disk, /approved workflow/);
+  assert.deepEqual((await records.readMemory()).map(({ id }) => id), [revised.id]);
+  assert.equal((await records.readMemory(true)).length, 2);
+  await assert.rejects(projectRecords(directory, projectId, policy, {}).readMemory(), /TRANSCRIPT_KEY/);
+  assert.equal(await records.removeMemory(revised.id), true);
+  assert.deepEqual(await records.readMemory(true), []);
+  const disabled = projectRecords(directory, projectId, { enabled: false }, {});
+  await assert.rejects(disabled.appendMemory({ kind: "decision", text: "Do not save" }), /关闭/);
+});

@@ -1,10 +1,15 @@
 import { execFile, spawnSync } from "node:child_process";
+import { stripVTControlCharacters } from "node:util";
 import crypto from "node:crypto";
 import { appendFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process, { stdin as input, stdout as output } from "node:process";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { EventEmitter } from "node:events";
+import { isSelectableDetail } from "./components.ts";
+import type { TextSelection, TextSelectionSurface } from "./transcript-selection.ts";
+import type { SidebarAction, SidebarTarget } from "./format.ts";
 import { Box, render, useApp, useInput, useStdin, useStdout } from "ink";
 import { parseSlashCommand } from "../../commands/parser.ts";
 import { cancelBackgroundAgentTasks, listBackgroundAgentTasks } from "../../agents/background-registry.ts";
@@ -94,7 +99,6 @@ import {
 } from "./inspector.ts";
 import {
   hasMouseSequence,
-  mouseClickEvents,
   rawDraftEditOperations,
   rawScrollEvents,
   rawShiftTabPresses,
@@ -114,7 +118,6 @@ import {
   createHelpPanel,
   createLogsPanel,
   createMessageActionsPanel,
-  createMessageExcerptPanel,
   createPermissionsPanel,
   createQueuePanel,
   createResumeChunkPanel,
@@ -134,6 +137,8 @@ import {
   slashPaletteState
 } from "./palettes.ts";
 import { resolveTheme } from "./theme.ts";
+import { mergeSuperagentEntries, projectAuthorizationPanel, superagentEntries, useSuperagentState } from "./superagent.ts";
+import { listSuperagentCommands } from "../../commands/registry.ts";
 import { createScrollableRegion } from "./scroll-region.ts";
 import {
   boundedIndex,
@@ -202,7 +207,6 @@ import {
   commandPanelVisibleRowsForSize,
   entryAtTranscriptMouseEvent,
   frameForState,
-  isMessageExcerptPanelActive,
   isNativeScrollbackMode,
   maxCommandPanelOffset,
   readTerminalSize,
@@ -235,13 +239,14 @@ export function useTuiAppCore(props: TuiAppProps) {
     props.session.permissionReadonlyLocked = Boolean(props.session.readonly);
   }
   const { exit } = useApp();
-  const { internal_eventEmitter: inputEvents } = useStdin();
+  const { stdin, internal_eventEmitter: inputEvents } = useStdin() as ReturnType<typeof useStdin> & { internal_eventEmitter: EventEmitter };
   const { stdout } = useStdout();
   const theme = useMemo(() => resolveTheme(props.env?.LAB_AGENT_TUI_THEME ?? "", {
     noColor: props.env?.NO_COLOR === "1" || props.env?.LAB_AGENT_NO_COLOR === "1"
   }), [props.env]);
   const [terminalSize, setTerminalSize] = useState(() => readTerminalSize(stdout));
-  const [entries, setEntries] = useState(() => initialEntries(props.session));
+  const [entries, setEntries] = useState(() => props.superagent
+    ? [...initialEntries(props.session), ...superagentEntries(props.superagent.initial)] : initialEntries(props.session));
   const [activeModel, setActiveModel] = useState(props.session.model);
   const [highPerformanceMode, setHighPerformanceMode] = useState(false);
   const highPerformanceSessions = useRef(new Set<string>());
@@ -251,7 +256,7 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [questionCursor, setQuestionCursor] = useState(0);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState("input");
-  const [startupConfirmed, setStartupConfirmed] = useState(false);
+  const [startupConfirmed, setStartupConfirmed] = useState(Boolean(props.superagent));
   const [trusted, setTrusted] = useState(Boolean(props.initialTrusted));
   const [trustStatus, setTrustStatus] = useState(props.initialTrusted ? "trusted" : "needed");
   const [detailMode, setDetailMode] = useState("compact");
@@ -289,7 +294,20 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [taskGroupRecords, setTaskGroupRecords] = useState<TuiTaskGroupRecord[]>([]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelPickerIndex, setModelPickerIndex] = useState(0);
-  const [commandPanel, setCommandPanel] = useState<TuiCommandPanel | null>(null);
+  const [commandPanel, setCommandPanel] = useState<TuiCommandPanel | null>(() => {
+    const project = props.superagent?.openingProject;
+    return project && !project.fullAccessGranted && !props.superagent?.permissions.readonly ? projectAuthorizationPanel(project) : null;
+  });
+  const controller = useSuperagentState(props.superagent, props.cwd, commandPanel?.controllerReader, setCommandPanel, exit);
+  const controllerSnapshot = controller?.snapshot;
+  useEffect(() => {
+    if (!controllerSnapshot) return;
+    const pending = controllerSnapshot.pending;
+    const text = stripVTControlCharacters(pending?.text ?? "");
+    setStream(pending ? initialStream({ active: true, messageId: pending.id,
+      phase: text ? "answering" : "starting", text }) : initialStream());
+    setEntries((previous) => limitTranscriptEntries(mergeSuperagentEntries(previous, controllerSnapshot), MAX_ENTRIES));
+  }, [controllerSnapshot]);
   const [commandPanelOffset, setCommandPanelOffset] = useState(0);
   const [approvalChoiceIndex, setApprovalChoiceIndex] = useState(0);
   const [exitConfirmUntil, setExitConfirmUntil] = useState(0);
@@ -299,7 +317,15 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [streamScrollOffset, setStreamScrollOffset] = useState(0);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [selectedEntryHighlightUntil, setSelectedEntryHighlightUntil] = useState(0);
-  const [transcriptSelection, setTranscriptSelection] = useState<{ startIndex: number; endIndex: number } | null>(null);
+  const [transcriptSelection, setTranscriptSelection] = useState<TextSelection | null>(null);
+  const [selectedSideTaskId, setSelectedSideTaskId] = useState<string | null>(null);
+  const [clipboardFeedback, setClipboardFeedback] = useState("");
+  const clipboardWriteRef = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    if (!clipboardFeedback) return;
+    const timer = setTimeout(() => setClipboardFeedback(""), 2200);
+    return () => clearTimeout(timer);
+  }, [clipboardFeedback]);
   const [messageActionIndex, setMessageActionIndex] = useState(0);
   const commandPanelKindRef = useRef<string | null>(null);
   const entryIdCounterRef = useRef(0);
@@ -320,8 +346,17 @@ export function useTuiAppCore(props: TuiAppProps) {
   const rawScrollInputTailRef = useRef("");
   const claimedInkInputRef = useRef(false);
   const rawShiftTabInputTailRef = useRef("");
-  const lastTranscriptClickRef = useRef<{ entryId: string | null; at: number }>({ entryId: null, at: 0 });
-  const transcriptDragRef = useRef<{ x: number; y: number; lineIndex: number } | null>(null);
+  const transcriptDragRef = useRef<TextSelection | null>(null);
+  const selectionSurfacesRef = useRef<TextSelectionSurface[]>([]);
+  const sidebarTargetsRef = useRef<SidebarTarget[]>([]);
+  const headerTargetsRef = useRef<SidebarTarget[]>([]);
+  const promptTargetsRef = useRef<SidebarTarget[]>([]);
+  const [hoveredAction, setHoveredAction] = useState<SidebarAction | null>(null);
+  const [pressedAction, setPressedAction] = useState<SidebarAction | null>(null);
+  const sidebarPageRef = useRef({ rows: 1, maxOffset: 0 });
+  const sideTaskPressRef = useRef<SidebarAction | null>(null);
+  const detailPressRef = useRef(false);
+  const lastSideTaskClickRef = useRef<{ id: string; at: number } | null>(null);
   const bracketedPasteRef = useRef({ active: false, buffer: "", prefix: "" });
   const lastActivityAtRef = useRef(Date.now());
   const idleSilentRef = useRef(false);
@@ -511,15 +546,25 @@ export function useTuiAppCore(props: TuiAppProps) {
   }, [setStreamOffset]);
 
   const scrollSidePanelBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
-    setSideOffset((value) => value + rows);
+    if (current.terminalSize.columns >= 108 || current.controllerSidebarOpen) {
+      const max = sidebarPageRef.current.maxOffset;
+      setSideOffset((value) => Math.min(max, Math.min(value, max) + rows));
+    }
   }, [setSideOffset]);
 
   const scrollOverlayBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
     if (current.commandPanel) {
-      setCommandPanelOffset((value) => Math.min(
-        maxCommandPanelOffset(current.commandPanel, current.terminalSize, current),
-        Math.max(0, value + rows)
-      ));
+      const max = maxCommandPanelOffset(current.commandPanel, current.terminalSize, current);
+      if (isSelectableDetail(current.commandPanel)) {
+        transcriptDragRef.current = null;
+        setTranscriptSelection(null);
+        setCommandPanelOffset((value) => {
+          const next = Math.max(0, Math.min(value, max) + rows);
+          return current.commandPanel?.kind === "agent-live" && next >= max ? Infinity : Math.min(next, max);
+        });
+      } else {
+        setCommandPanelOffset((value) => Math.min(max, Math.max(0, value + rows)));
+      }
       return true;
     }
     const direction = rows > 0 ? 1 : -1;
@@ -571,6 +616,19 @@ export function useTuiAppCore(props: TuiAppProps) {
   ), [applyTargetScroll]);
 
   const applyMouseWheelScroll = useCallback((event: TuiRuntimeEvent, current: TuiUiState = stateRef.current, rows: number = 4) => {
+    transcriptDragRef.current = null;
+    sideTaskPressRef.current = null;
+    detailPressRef.current = false;
+    setHoveredAction(null);
+    setPressedAction(null);
+    lastSideTaskClickRef.current = null;
+    setTranscriptSelection(null);
+    if (isSelectableDetail(current.commandPanel)) {
+      return applyTargetScroll("overlay", Number(event.direction) || 0, current, rows);
+    }
+    if (current.controllerSidebarOpen && current.terminalSize.columns < 108) {
+      return applyTargetScroll("side", Number(event.direction) || 0, current, rows);
+    }
     const frame = frameForState(current);
     let target = resolveScrollTarget(event, frame, {
       activeOverlay: Boolean(activeOverlayKind(current)),
@@ -624,14 +682,6 @@ export function useTuiAppCore(props: TuiAppProps) {
     };
     const scheduleMouseRefresh = (size: TuiTerminalSize) => {
       clearResizeTimers();
-      if (commandPanelKindRef.current === "message-excerpt") {
-        enterTerminalSelectionMode(stdout, {
-          env: props.env,
-          reason: "resize-message-excerpt",
-          initialWindowsConsoleInputMode: props.initialWindowsConsoleInputMode
-        });
-        return;
-      }
       if (shouldUseScrollbackMode(size.rows, {
         pinnedSidePanel: size.columns >= 108,
         streamActive: Boolean(stateRef.current.stream?.active)
@@ -654,6 +704,10 @@ export function useTuiAppCore(props: TuiAppProps) {
     };
     const onResize = () => {
       rawScrollInputTailRef.current = "";
+      sideTaskPressRef.current = null;
+      detailPressRef.current = false;
+      setHoveredAction(null);
+      setPressedAction(null);
       const nextSize = readTerminalSize(stdout);
       const sizeChanged = nextSize.columns !== lastSize.columns || nextSize.rows !== lastSize.rows;
       if (initialized && sizeChanged) {
@@ -675,15 +729,6 @@ export function useTuiAppCore(props: TuiAppProps) {
   }, [stdout]);
 
   useEffect(() => {
-    const excerptMode = commandPanel?.kind === "message-excerpt";
-    if (excerptMode) {
-      enterTerminalSelectionMode(stdout, {
-        env: props.env,
-        reason: "message-excerpt",
-        initialWindowsConsoleInputMode: props.initialWindowsConsoleInputMode
-      });
-      return undefined;
-    }
     const nativeScrollback = shouldUseScrollbackMode(terminalSize.rows, {
       pinnedSidePanel: terminalSize.columns >= 108,
       streamActive: Boolean(stream?.active)
@@ -700,9 +745,12 @@ export function useTuiAppCore(props: TuiAppProps) {
     return undefined;
   }, [stdout, terminalSize.columns, terminalSize.rows, stream?.active, commandPanel?.kind]);
 
-  const slashPalette = useMemo(() => slashPaletteDismissed ? null : slashPaletteState(inputBuffer), [inputBuffer, slashPaletteDismissed]);
-  const fileMention = useMemo(() => fileMentionDismissed ? null : fileMentionState(inputBuffer), [inputBuffer, fileMentionDismissed]);
-  const modelOptions = useMemo(() => listConfiguredModels(sessionRef.current.config), [activeModel]);
+  const slashPalette = useMemo(() => slashPaletteDismissed ? null
+    : slashPaletteState(inputBuffer, props.superagent ? listSuperagentCommands({ tui: true }) : undefined),
+  [inputBuffer, slashPaletteDismissed, props.superagent]);
+  const fileMention = useMemo(() => props.superagent || fileMentionDismissed ? null : fileMentionState(inputBuffer), [inputBuffer, fileMentionDismissed, props.superagent]);
+  const localModelOptions = useMemo(() => listConfiguredModels(sessionRef.current.config), [activeModel]);
+  const modelOptions = controller ? controller.modelCatalog?.models ?? [] : localModelOptions;
 
   useEffect(() => {
     if (!slashPalette) {
@@ -731,11 +779,12 @@ export function useTuiAppCore(props: TuiAppProps) {
     };
   }, [fileMention?.fragment, fileMention?.start, props.cwd, recentFiles]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     inputDraftRef.current = clampDraftCursor({ ...inputDraftRef.current, text: inputBuffer, cursor: inputCursor });
     questionDraftRef.current = clampDraftCursor({ ...questionDraftRef.current, text: questionBuffer, cursor: questionCursor });
     stateRef.current = {
       entries,
+      controllerSidebarOpen: controller?.sidebarOpen,
       inputBuffer,
       inputCursor,
       inputVisibleStart: inputDraftRef.current.visibleStart ?? 0,
@@ -794,7 +843,7 @@ export function useTuiAppCore(props: TuiAppProps) {
       terminalSize,
       modelOptions
     };
-  }, [entries, inputBuffer, inputCursor, questionBuffer, questionCursor, busy, mode, stream, startupConfirmed, trusted, trustStatus, pendingApproval, pendingQuestion, history, historyIndex, sideView, workflowFilter, taskFilter, inspectorIndex, inspectorOffset, inspectorFilter, inspectorItems, inspectorPatchFileIndex, sidePanelOffset, detailMode, thinkingVisible, permissionMode, slashPalette, slashPaletteIndex, fileMention, fileMentionCandidates, fileMentionIndex, recentFiles, queuedPrompts, queuePanelIndex, sessionRecords, sessionPickerIndex, taskRecords, taskGroupRecords, modelPickerOpen, modelPickerIndex, commandPanel, commandPanelOffset, approvalChoiceIndex, exitConfirmUntil, interruptConfirmUntil, backgroundExitPending, idleSilent, transcriptScrollOffset, streamScrollOffset, selectedEntryId, selectedEntryHighlightUntil, transcriptSelection, messageActionIndex, terminalSize, modelOptions]);
+  }, [entries, controller?.sidebarOpen, inputBuffer, inputCursor, questionBuffer, questionCursor, busy, mode, stream, startupConfirmed, trusted, trustStatus, pendingApproval, pendingQuestion, history, historyIndex, sideView, workflowFilter, taskFilter, inspectorIndex, inspectorOffset, inspectorFilter, inspectorItems, inspectorPatchFileIndex, sidePanelOffset, detailMode, thinkingVisible, permissionMode, slashPalette, slashPaletteIndex, fileMention, fileMentionCandidates, fileMentionIndex, recentFiles, queuedPrompts, queuePanelIndex, sessionRecords, sessionPickerIndex, taskRecords, taskGroupRecords, modelPickerOpen, modelPickerIndex, commandPanel, commandPanelOffset, approvalChoiceIndex, exitConfirmUntil, interruptConfirmUntil, backgroundExitPending, idleSilent, transcriptScrollOffset, streamScrollOffset, selectedEntryId, selectedEntryHighlightUntil, transcriptSelection, messageActionIndex, terminalSize, modelOptions]);
 
   useEffect(() => {
     if (commandPanel?.kind !== "queue") {
@@ -823,9 +872,6 @@ export function useTuiAppCore(props: TuiAppProps) {
   }, [idleSilent]);
 
   useEffect(() => {
-    if (commandPanel?.kind === "message-excerpt") {
-      return undefined;
-    }
     if (idleSilent) {
       return undefined;
     }
@@ -833,7 +879,7 @@ export function useTuiAppCore(props: TuiAppProps) {
       setPulse((value) => value + 1);
     }, busy || stream.active ? 140 : 480);
     return () => clearInterval(timer);
-  }, [busy, commandPanel?.kind, idleSilent, stream.active]);
+  }, [busy, idleSilent, stream.active]);
 
   useEffect(() => {
     if (exitConfirmUntil <= Date.now()) {
@@ -857,8 +903,15 @@ export function useTuiAppCore(props: TuiAppProps) {
 
   return {
     props,
+    controller,
+    headerTargetsRef,
+    promptTargetsRef,
+    pointerFeedback: { hovered: hoveredAction, pressed: pressedAction },
+    setHoveredAction,
+    setPressedAction,
     exit,
     inputEvents,
+    stdin,
     stdout,
     theme,
     terminalSize,
@@ -1001,8 +1054,18 @@ export function useTuiAppCore(props: TuiAppProps) {
     rawScrollInputTailRef,
     claimedInkInputRef,
     rawShiftTabInputTailRef,
-    lastTranscriptClickRef,
     transcriptDragRef,
+    selectionSurfacesRef,
+    sideTaskPressRef,
+    sidebarTargetsRef,
+    sidebarPageRef,
+    detailPressRef,
+    lastSideTaskClickRef,
+    selectedSideTaskId,
+    setSelectedSideTaskId,
+    clipboardFeedback,
+    setClipboardFeedback,
+    clipboardWriteRef,
     bracketedPasteRef,
     lastActivityAtRef,
     idleSilentRef,

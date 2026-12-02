@@ -24,7 +24,7 @@ import { makeExitFrame, makePermissionFrame, makePromptFrame, makeStartupFrame, 
 
 test("stage 1 startup frame harness enforces compact terminal bounds", () => {
   const frame = makeStartupFrame({
-    cwd: "C:\\saveproject\\LBJ-workspace\\lab-agent",
+    cwd: "C:\\workspaces\\example-project",
     trusted: true,
     session: {
       model: "claude-sonnet-4-5-20250929",
@@ -48,6 +48,23 @@ test("stage 2 prompt frame includes cursor-width-safe wide characters", () => {
   const frame = makePromptFrame({ input: "编辑 README", cursor: 2 });
 
   assertTerminalBounds(frame, { columns: 80, rows: 8 });
+});
+
+test("sidebar registers mouse targets for rendered tabs, pinned filters and visible summaries", () => {
+  const ref = { current: [] };
+  const panel = SidePanel({
+    view: "tasks", session: { id: "s", workflow: {} }, width: 38, visibleRows: 6,
+    sidebarLeft: 85, sidebarTargetsRef: ref, sidePanelOffset: 1,
+    taskRecords: [
+      { id: "task-1", title: "子任务", status: "running", latestProgress: "正在读取" },
+      { id: "task-2", title: "另一个任务", status: "queued" }
+    ]
+  });
+  const targets = panel.props.children.find((child) => child?.props?.target === ref).props.targets;
+  assert.equal(targets.find((target) => target.action.value === "workflow").row, 3);
+  assert.equal(targets.find((target) => target.action.value === "completed").row, 4);
+  assert.equal(targets.find((target) => target.action.value === "task-1").row, 5);
+  assert.equal(targets.find((target) => target.action.value === "task-1").left, 85);
 });
 
 test("prompt layout grows for soft-wrapped long drafts", () => {
@@ -278,7 +295,7 @@ test("prompt layout falls back safely when width is missing", () => {
 
 test("stage 1 and 2 acceptance frames fit compact and wide resize targets", () => {
   const startup = makeStartupFrame({
-    cwd: "C:\\saveproject\\LBJ-workspace\\lab-agent",
+    cwd: "C:\\workspaces\\example-project",
     trusted: false,
     session: {
       model: "claude-haiku-4-5-20251001",
@@ -329,13 +346,13 @@ test("footer hints match real interrupt and logs shortcuts", () => {
   assert.match(compact, /\/guide 响应后引导/);
   assert.match(compact, /\/guide 停止只中断/);
   assert.match(compact, /\/thinking=隐藏/);
-  assert.match(compact, /双击进入摘录面板/);
+  assert.match(compact, /^拖选复制/);
   assert.match(compact, /Esc 两次\/Ctrl\+G 中断/);
-  assert.match(wide, /侧栏：Tab 切换栏，←\/→ 分类，当前 子智能体/);
+  assert.match(wide, /侧栏：子智能体/);
   assert.match(wide, /\/logs 运行日志/);
   assert.match(wide, /Ctrl\+O=详细/);
   assert.doesNotMatch(wide, /检查过滤|Ctrl\+T|Ctrl\+R\/E|当前 检查/);
-  assert.match(statusWide, /侧栏：Tab 切换栏，←\/→ 分类，当前 状态/);
+  assert.match(statusWide, /侧栏：状态/);
   assert.match(statusWide, /\/context 或 \/usage 查看完整用量/);
 });
 
@@ -546,7 +563,6 @@ test("tasks side panel exposes live tool and budget progress", () => {
   assert.match(text, /输出：1.2k tokens/);
   assert.match(text, /合计：60.2k tokens/);
   assert.match(text, /最近工具：grep 完成/);
-  assert.match(text, /\/agents task <task-id> 查看详情/);
 });
 
 test("tasks side panel shows background groups even before task records arrive", () => {
@@ -602,7 +618,7 @@ test("tasks side panel is session-scoped and does not hide extra root tasks", ()
   assert.match(text, /本会话任务：12\/12/);
   assert.match(text, /任务 12/);
   assert.doesNotMatch(text, /还有 \d+ 个根任务/);
-  assert.match(text, /\/agents task <task-id> 查看详情/);
+  assert.match(text, /已完成 \[全部\]/);
 });
 
 test("subagent side panel separates active, failed, and completed task categories", () => {
@@ -641,26 +657,23 @@ test("command panel viewport clamps to the last full page", () => {
   assert.equal(viewport.maxOffset, 1);
 });
 
-test("message excerpt command panel renders without box borders for clean selection", () => {
+test("subagent details use the shared drag selection surface", () => {
+  const surfaces = { current: [] };
   const panel = CommandPanel({
     panel: {
-      kind: "message-excerpt",
-      title: "消息摘录",
-      borderless: true,
-      lines: [
-        { text: "消息摘录：鼠标拖选下方文字即可复制片段。" },
-        { text: "  partial text" }
-      ],
+      kind: "agent-live",
+      title: "子智能体详情",
+      lines: [{ text: "  partial text" }],
       footer: "Esc 返回"
     },
     width: 80,
     height: 6,
-    visibleRows: 4
+    visibleRows: 4,
+    selectionSurfacesRef: surfaces
   });
-  const text = elementText(panel);
-
-  assert.match(text, /partial text/);
-  assert.doesNotMatch(text, /│|╭|╮|╰|╯/);
+  const surface = panel.props.children.find((child) => child?.props?.target === surfaces).props.surface;
+  assert.equal(surface.lines[0].text, "  partial text");
+  assert.ok(surface.closeControl);
 });
 
 test("side panel viewport keeps wide layout from expanding terminal height", () => {

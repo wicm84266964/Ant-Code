@@ -1,6 +1,7 @@
 import type { LabModel } from "../../model-gateway/models.ts";
 import type { AgentSession, SessionMessage } from "../../core/session.ts";
 import type { TuiLine } from "./format.ts";
+import type { TextSelection } from "./transcript-selection.ts";
 import type { InputDraft } from "./input-editor.ts";
 import { fileMentionState, slashPaletteState } from "./palettes.ts";
 import { resolveTuiFrame } from "./layout.ts";
@@ -153,6 +154,7 @@ export type TuiPendingApproval = {
 };
 
 export type TuiPendingQuestion = {
+  remoteQuestionId?: string;
   focusedIndex?: number;
   choices?: TuiQuestionChoice[];
   allowCustom?: boolean;
@@ -337,6 +339,8 @@ export type TuiEntry = {
   at?: string;
   taskId?: string;
   excerptBody?: string;
+  timelineLabel?: string;
+  expanded?: boolean;
   taskStatus?: string;
   profile?: string;
   task?: TuiTaskRecord;
@@ -349,22 +353,27 @@ export type TuiEntry = {
 };
 
 export type TuiCommandPanel = {
+  dialog?: "confirm" | "info";
+  projectAuthorizationTurnId?: string;
+  controllerReader?: { kind: "task" | "child" | "file" | "approval"; id: string };
+  actions?: Array<import("./format.ts").SidebarAction & { label: string }>;
   kind?: string;
   title?: string;
   subtitle?: string;
   footer?: string;
   wrap?: string;
-  borderless?: boolean;
   tabs?: string[];
   tabIndex?: number;
   selectedIndex?: number;
   sessionId?: string | null;
   taskId?: string;
   task?: TuiTaskRecord;
+  entry?: Pick<TuiEntry, "id" | "kind" | "title" | "taskId" | "taskStatus" | "profile">;
   lines?: TuiLine[];
 };
 
 export type TuiUiState = {
+  controllerSidebarOpen?: boolean;
   entries: TuiEntry[];
   inputBuffer: string;
   inputCursor: number;
@@ -419,13 +428,14 @@ export type TuiUiState = {
   streamScrollOffset: number;
   selectedEntryId: string | null;
   selectedEntryHighlightUntil: number;
-  transcriptSelection: { startIndex: number; endIndex: number } | null;
+  transcriptSelection: TextSelection | null;
   messageActionIndex: number;
   terminalSize: TuiTerminalSize;
-  modelOptions: LabModel[];
+  modelOptions: Array<Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens">>;
 };
 
 export type RunTuiOptions = {
+  superagent?: import("./superagent.ts").TuiSuperagentOptions;
   cwd: string;
   env?: NodeJS.ProcessEnv;
   readonly?: boolean;
@@ -437,6 +447,7 @@ export type RunTuiOptions = {
 };
 
 export type TuiAppProps = {
+  superagent?: import("./superagent.ts").TuiSuperagentOptions;
   cwd: string;
   env?: NodeJS.ProcessEnv;
   session: AgentSession;

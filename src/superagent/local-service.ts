@@ -1,0 +1,277 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
+import { redactText } from "../core/events.ts";
+import { atomicWriteFile, withFileMutationLock } from "../storage/durable-file.ts";
+import { createSuperagent } from "./controller.ts";
+import { SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalSnapshot } from "./local-protocol.ts";
+
+export async function runSuperagentService(env: NodeJS.ProcessEnv) {
+  const directory = superagentDirectory(env);
+  const endpointFile = path.join(directory, "endpoint.json");
+  await withFileMutationLock(path.join(directory, "controller"), async () => {
+    const token = randomBytes(32).toString("hex");
+    const notices: string[] = [];
+    const controller = await createSuperagent({
+      directory, env,
+      notify(message) {
+        notices.push(message);
+        if (notices.length > 30) notices.shift();
+      },
+      onUpdate: publishChatUpdate
+    });
+    let active: { id: string; prompt: string; text: string; abort: AbortController; result: Promise<string> } | null = null;
+    let chatRevision = 0;
+    const chatWaiters = new Set<() => void>();
+    function publishChatUpdate() {
+      chatRevision += 1;
+      for (const send of chatWaiters) send();
+    }
+    let projectOpening: LocalSnapshot["projectOpening"];
+    let resumeProjectOpening: ((project: NonNullable<LocalSnapshot["projectOpening"]>["project"]) => void) | undefined;
+    async function finishActiveChat() {
+      const chat = active;
+      chat?.abort.abort();
+      await chat?.result.catch(() => {});
+    }
+    let stopping = false;
+    const confirmations = new Map<string, number>();
+    let requestStop!: () => void;
+    const stopRequested = new Promise<void>((resolve) => { requestStop = resolve; });
+    const stop = () => {
+      stopping = true;
+      requestStop();
+    };
+    const snapshot = (): LocalSnapshot => ({
+      chatRevision,
+      conversation: controller.conversation,
+      pending: active ? { id: active.id, prompt: active.prompt, text: active.text } : null,
+      projectOpening,
+      model: controller.model,
+      notices: notices.slice(),
+      pendingApprovals: controller.listApprovals().length,
+      approvals: controller.approvalSummaries(),
+      questions: controller.questionSummaries(),
+      activeTasks: controller.activeTasks,
+      projectCount: controller.projects.length,
+      projects: controller.projects,
+      currentProjectId: controller.currentProjectId,
+      tasks: controller.listOverviewTasks(),
+      stopping
+    });
+    const server = http.createServer((request, response) => {
+      void handle(request, response).catch((error: unknown) => {
+        if (!response.headersSent) reply(response, 400, { error: redactText(error instanceof Error ? error.message : String(error)) });
+      });
+    });
+    async function handle(request: IncomingMessage, response: ServerResponse) {
+      if (request.headers.authorization !== `Bearer ${token}` || request.headers.origin) {
+        reply(response, 403, { error: "访问被拒绝。" });
+        return;
+      }
+      if (request.method === "GET" && (request.url === "/state" || request.url?.startsWith("/state?"))) {
+        const after = new URLSearchParams(request.url.split("?", 2)[1]).get("afterChatRevision");
+        if (after !== String(chatRevision) || stopping) {
+          reply(response, 200, snapshot());
+          return;
+        }
+        function cleanup() {
+          clearTimeout(timer);
+          chatWaiters.delete(send);
+        }
+        function send() {
+          cleanup();
+          if (!response.destroyed) reply(response, 200, snapshot());
+        }
+        const timer = setTimeout(send, 550);
+        chatWaiters.add(send);
+        response.once("close", cleanup);
+        return;
+      }
+      if (request.method !== "POST" || request.url !== "/call") {
+        reply(response, 404, { error: "找不到请求的操作。" });
+        return;
+      }
+      const call = await readCall(request);
+      if (stopping) throw new Error("后台正在关闭。");
+      if (call.action === "confirm-stop") {
+        const now = Date.now();
+        for (const [key, expiry] of confirmations) {
+          if (expiry <= now) confirmations.delete(key);
+        }
+        const confirmation = randomBytes(24).toString("hex");
+        confirmations.set(confirmation, now + 120_000);
+        reply(response, 200, { confirmation, activeTasks: controller.activeTasks });
+      } else if (call.action === "stop") {
+        const expiry = confirmations.get(call.value ?? "");
+        if (!expiry || expiry <= Date.now()) throw new Error("关闭确认已失效，请重新打开确认弹窗。");
+        confirmations.clear();
+        stopping = true;
+        response.once("finish", requestStop);
+        response.once("close", requestStop);
+        reply(response, 200, true);
+      } else {
+        reply(response, 200, await execute(call));
+      }
+    }
+    async function execute(call: LocalCall): Promise<unknown> {
+      const value = call.value ?? "";
+      switch (call.action) {
+        case "register":
+          if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
+          return controller.register(value);
+        case "trust":
+          if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
+          return controller.trustProject(await fs.realpath(value));
+        case "authorize-project": {
+          const project = await controller.authorizeProject(value);
+          if (projectOpening?.project.id === project.id) {
+            projectOpening = undefined;
+            resumeProjectOpening?.(project);
+            resumeProjectOpening = undefined;
+            publishChatUpdate();
+          }
+          return project;
+        }
+        case "projects": return controller.projects;
+        case "models": return controller.modelCatalog();
+        case "select-model": return controller.selectModel(value);
+        case "select-project": return controller.selectProject(value);
+        case "tasks": return controller.listTasks();
+        case "memory": return controller.manageMemory(call.id ?? "list", value, call.permissions?.readonly === true);
+        case "task": {
+          const task = controller.getTask(value);
+          if (!task) throw new Error("找不到任务。");
+          const output = await controller.getResult(task);
+          if (call.id !== "view" && call.id !== "detail") return { task, output };
+          const { draft, activity, children, operations } = await controller.getActivity(task, call.id === "detail");
+          return { task, output: output || draft, activity, children, operations };
+        }
+        case "task-files": {
+          const task = controller.getTask(value);
+          if (!task) throw new Error("找不到任务。");
+          return controller.getFiles(task);
+        }
+        case "cancel": return controller.cancel(value);
+        case "approvals": return controller.listApprovals();
+        case "approve": return controller.respondToApproval(value, true);
+        case "deny": return controller.respondToApproval(value, false);
+        case "answer-question": {
+          const answer = call.answer;
+          if (!answer || typeof answer.answer !== "string" || (answer.cancelled !== true && !answer.answer.trim())) {
+            throw new Error("请先填写回答或选择选项。");
+          }
+          return controller.answerQuestion(value, answer);
+        }
+        case "cancel-project-authorization":
+          if (active && active.id === call.id && projectOpening?.turnId === active.id) {
+            active.abort.abort();
+            return true;
+          }
+          return false;
+        case "interrupt":
+          if (active && active.id === call.id) {
+            active.abort.abort();
+            return true;
+          }
+          return false;
+        case "chat": {
+          if (!value.trim() || !call.id) throw new Error("请输入消息。");
+          if (active) throw new Error("主控正在处理上一条消息。");
+          const abort = new AbortController();
+          const turnId = call.id;
+          projectOpening = undefined;
+          const result = controller.chat(value, abort.signal, {
+            readonly: call.permissions?.readonly === true,
+            approveWorkspace: call.permissions?.approveWorkspace === true
+          }, {
+            onText(text) {
+              if (active?.id === turnId && active.text !== text) {
+                active.text = text;
+                publishChatUpdate();
+              }
+            },
+            onProject(project) {
+              abort.signal.throwIfAborted();
+              projectOpening = { turnId, project };
+              publishChatUpdate();
+              if (call.awaitProjectAuthorization !== true) return;
+              return new Promise<typeof project>((resolve, reject) => {
+                const cancel = () => reject(new Error("已取消项目授权，本轮已结束。"));
+                resumeProjectOpening = (authorized) => {
+                  abort.signal.removeEventListener("abort", cancel);
+                  resolve(authorized);
+                };
+                abort.signal.addEventListener("abort", cancel, { once: true });
+              });
+            }
+          });
+          active = { id: turnId, prompt: value, text: "", abort, result };
+          publishChatUpdate();
+          try {
+            return await result;
+          } finally {
+            active = null;
+            if (call.awaitProjectAuthorization === true) {
+              projectOpening = undefined;
+              resumeProjectOpening = undefined;
+            }
+            publishChatUpdate();
+          }
+        }
+        default: throw new Error("未知操作。");
+      }
+    }
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("SuperAgent 后台监听失败。");
+      await atomicWriteFile(endpointFile, JSON.stringify({ version: SERVICE_VERSION, port: address.port, token, pid: process.pid }));
+      await stopRequested;
+    } finally {
+      stopping = true;
+      await finishActiveChat();
+      try {
+        await controller.close();
+      } finally {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+        await fs.rm(endpointFile, { force: true });
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
+      }
+    }
+  }, { timeoutMs: 3000, staleMs: 500 });
+}
+
+async function readCall(request: IncomingMessage): Promise<LocalCall> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) throw new Error("请求过大。");
+    chunks.push(chunk);
+  }
+  const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (!data || typeof data !== "object" || !("action" in data) || typeof data.action !== "string") {
+    throw new Error("请求格式无效。");
+  }
+  const call = data as LocalCall;
+  if ((call.value !== undefined && typeof call.value !== "string") || (call.id !== undefined && typeof call.id !== "string")) {
+    throw new Error("请求参数无效。");
+  }
+  return call;
+}
+
+function reply(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.end(JSON.stringify(body ?? null));
+}

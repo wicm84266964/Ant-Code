@@ -164,7 +164,7 @@ export function mouseWheelEvents(inputValue: unknown) {
   return events;
 }
 
-export function mouseClickEvents(inputValue: unknown) {
+export function mousePointerEvents(inputValue: unknown) {
   const value = String(inputValue ?? "");
   const events = [];
 
@@ -377,13 +377,10 @@ function mouseButtonKind(code: number, finalByte: string) {
     return null;
   }
   const button = code & 3;
-  if (button !== 0) {
-    return null;
+  if ((code & 32) !== 0 && finalByte === "M") {
+    return button === 0 ? "drag" : button === 3 ? "move" : null;
   }
-  if ((code & 32) !== 0) {
-    return "drag";
-  }
-  return finalByte === "m" ? "release" : "press";
+  return button === 0 ? (finalByte === "m" ? "release" : "press") : null;
 }
 
 function trailingIncompleteScrollInput(value: unknown) {

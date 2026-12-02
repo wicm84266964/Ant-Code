@@ -1,0 +1,615 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
+import { PassThrough, Writable } from "node:stream";
+import test, { type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
+import React from "react";
+import { render } from "ink";
+import chalk from "chalk";
+import { TuiApp } from "../../src/cli/tui/app.ts";
+import { createSession } from "../../src/core/session.ts";
+import { displayWidth } from "../../src/cli/tui/input-editor.ts";
+import type { LocalCall, LocalSnapshot } from "../../src/superagent/local-protocol.ts";
+import type { ProjectRegistration } from "../../src/superagent/state.ts";
+
+const session = await createSession({
+  cwd: fileURLToPath(new URL("../fixtures/", import.meta.url)), env: {},
+  mode: "interactive", hooksTrusted: false
+});
+
+test("controller uses the original slash palette and displays pending reply text after attaching", async () => {
+  const calls: LocalCall[] = [];
+  const draft = "正文正在流式生成";
+  const state: LocalSnapshot = {
+    conversation: [], pending: { id: "pending", prompt: "测试流式回复", text: draft },
+    notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false
+  };
+  const terminal = renderController(state, async (call) => { calls.push(call); });
+  try {
+    await until(() => terminal.frame.includes(draft));
+    assert.ok(terminal.point("测试流式回复").x > terminal.point(draft).x + 20);
+    const spinner = /[\u2801-\u28ff]/g;
+    assert.equal(terminal.frame.match(spinner)?.length, 1);
+    assert.match(terminal.frame, /[\u2801-\u28ff] 生成回答/);
+    assert.doesNotMatch(terminal.frame.split("\n")[0], /[\u2801-\u28ff]/);
+    state.pending = { ...state.pending!, text: Array.from({ length: 12 }, (_, i) => "正在生成第 " + (i + 1) + " 行").join("\n") };
+    await until(() => terminal.frame.includes("正在生成第 12 行"));
+    assert.equal(terminal.frame.match(spinner)?.length, 1);
+    state.pending = null;
+    state.conversation = [{ role: "user", content: "测试流式回复" }, { role: "assistant", content: "流式回复已完成" }];
+    await until(() => terminal.frame.includes("流式回复已完成"));
+    assert.doesNotMatch(terminal.frame, /正在生成第 12 行|[\u2801-\u28ff]/);
+    assert.ok(terminal.point("测试流式回复").x > terminal.point("流式回复已完成").x + 20);
+    terminal.stdin.write("/logs");
+    await until(() => terminal.frame.includes("斜杠命令"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("运行日志"));
+    terminal.stdin.write("\x1b");
+    await until(() => !terminal.frame.includes("运行日志"));
+    terminal.stdin.write("/run echo blocked\r");
+    await until(() => terminal.frame.includes("当前主控不支持该命令"));
+    assert.deepEqual(calls, []);
+    state.projectOpening = { turnId: "opened-by-chat", project: { id: "project-b", name: "数据集", cwd: process.cwd() } };
+    await until(() => terminal.frame.includes("授权项目完全访问？"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("全局总览"));
+    assert.deepEqual(calls, []);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("SuperAgent slash menu runs its commands and keeps replies below existing conversation", async () => {
+  const project = { id: "project-a", name: "项目甲", cwd: process.cwd(), fullAccessGranted: true };
+  const task = { id: "task-a", projectId: project.id, project: project.name, title: "导出表格", status: "completed",
+    mode: "quick", modeLabel: "快速", reason: "日常任务", createdAt: "2026-12-01" } as const;
+  const state: LocalSnapshot = {
+    conversation: Array.from({ length: 16 }, (_, index) => ({ role: "assistant", content: "先前回复 " + index })),
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+    model: "model-a", projects: [project], projectCount: 1, tasks: [task],
+  };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    switch (call.action) {
+      case "models": return { current: state.model, models: ["model-a", "model-b"].map((id) =>
+        ({ id, label: id, description: "测试模型", thinking: false, contextTokens: null })) };
+      case "select-model": return state.model = call.value;
+      case "register": return project;
+      case "projects": return [project];
+      case "tasks": return [task];
+      case "task": return { task, output: "任务详情正文" };
+      case "memory": return "共同记忆正文";
+      case "cancel": return false;
+      default: assert.fail("意外命令 " + call.action);
+    }
+  });
+  const type = (input: string) => terminal.stdin.write(input + "\r");
+  try {
+    terminal.stdin.write("/model");
+    await until(() => terminal.frame.includes("斜杠命令: model"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("选择模型") && terminal.frame.includes("model-b"));
+    terminal.stdin.write("\x1b[B");
+    await until(() => terminal.frame.includes("> model-b"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("主控模型已切换为 model-b"));
+    assert.match(terminal.frame.split("\n")[0], /model-b/);
+    type("/model model-a");
+    await until(() => terminal.frame.includes("主控模型已切换为 model-a"));
+
+    type('/project "."');
+    await until(() => calls.some((call) => call.action === "register"));
+    assert.equal(calls.find((call) => call.action === "register")?.value, process.cwd());
+    type("/projects");
+    await until(() => calls.some((call) => call.action === "projects") && terminal.frame.includes("command - /projects"));
+    type("/status");
+    await until(() => terminal.frame.includes("在途任务 0"));
+    type("/memory");
+    await until(() => terminal.frame.includes("共同记忆正文"));
+    type("/tasks");
+    await until(() => terminal.frame.includes("导出表格"));
+    terminal.stdin.write("/task");
+    await until(() => terminal.frame.includes("斜杠命令"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("用法 /task <任务 ID>"));
+    type("/task task-a");
+    await until(() => terminal.frame.includes("command - /task task-a"));
+    type("/cancel task-a");
+    await until(() => terminal.frame.includes("没有匹配的活动任务"));
+    type("/help");
+    await until(() => terminal.frame.includes("/status (主控状态)"));
+    assert.doesNotMatch(terminal.frame, /\/run \(运行命令\)/);
+    terminal.stdin.write("\x1b");
+    await until(() => !terminal.frame.includes("/status (主控状态)"));
+    type("/queue");
+    await until(() => terminal.frame.includes("没有排队提示") || terminal.frame.includes("暂无排队提示"));
+    terminal.stdin.write("\x1b");
+    await until(() => !terminal.frame.includes("暂无排队提示") && !terminal.frame.includes("没有排队提示"));
+    const exit = terminal.app.waitUntilExit();
+    type("/exit");
+    await exit;
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("first project open asks before persisting full access", async () => {
+  const project = { id: "project-a", name: "alpha", cwd: process.cwd() };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(undefined, async (call) => {
+    calls.push(call);
+    return call.action === "authorize-project" ? { ...project, fullAccessGranted: true } : project;
+  }, project);
+  try {
+    await until(() => terminal.frame.includes("授权项目完全访问？"));
+    const title = terminal.point("授权项目完全访问？");
+    const cancel = terminal.point("[取消]");
+    assert.ok(title.x > 20 && title.y > 6);
+    assert.ok(cancel.y > terminal.point(project.cwd).y);
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("全局总览"));
+    assert.equal(calls.length, 0);
+    terminal.stdin.write("/project .\r");
+    await until(() => terminal.frame.includes("[授权]"));
+    terminal.click("[取消]");
+    await until(() => terminal.frame.includes("全局总览"));
+    assert.deepEqual(calls.map((call) => call.action), ["register"]);
+    terminal.stdin.write("/project .\r");
+    await until(() => terminal.frame.includes("[授权]"));
+    terminal.click("[授权]");
+    await until(() => terminal.frame.includes("已授权 alpha 完全访问"));
+    assert.deepEqual(calls.map((call) => call.action), ["register", "register", "authorize-project"]);
+    assert.equal(calls[2].value, project.id);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("an active reply shows project authorization and continues after one click", async () => {
+  const project = { id: "project-a", name: "资料整理", cwd: process.cwd() + "/很长的项目目录".repeat(5) + "/项目路径末尾" };
+  const calls: LocalCall[] = [];
+  const state: LocalSnapshot = {
+    conversation: [], pending: { id: "active", prompt: "打开项目并查看用途" },
+    projectOpening: { turnId: "active", project }, notices: [], pendingApprovals: 0,
+    activeTasks: 0, stopping: false,
+  };
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    if (call.action === "authorize-project") {
+      state.projectOpening = undefined;
+      state.pending = { ...state.pending!, text: "正在接续原请求" };
+      return { ...project, fullAccessGranted: true };
+    }
+  });
+  try {
+    await until(() => terminal.frame.includes("[授权]"));
+    terminal.resize(60, 18);
+    await until(() => terminal.point("授权项目完全访问？").x < 10);
+    const title = terminal.point("授权项目完全访问？");
+    const approve = terminal.point("[授权]");
+    assert.ok(title.y > 2 && approve.y < 17);
+    assert.ok(approve.y > terminal.point("项目路径末尾").y);
+    terminal.click("[授权]");
+    await until(() => terminal.frame.includes("正在接续原请求"));
+    assert.deepEqual(calls, [{ action: "authorize-project", value: project.id }]);
+    assert.doesNotMatch(terminal.frame, /授权项目完全访问/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("empty controller keeps the composer at the bottom when the terminal narrows", async () => {
+  const terminal = renderController();
+  try {
+    await until(() => terminal.frame.includes("全局总览"));
+    assert.equal(terminal.frame.match(/全局总览/g)?.length, 1);
+    assert.match(terminal.frame, /\[总览\] 子智能体 项目 文件/);
+    assert.match(terminal.frame, /暂无在途任务/);
+    assert.equal(terminal.point(">").y, 21);
+
+    terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("[侧栏]") && !terminal.frame.includes("全局总览"));
+    assert.equal(terminal.point(">").y, 17);
+    terminal.click("[侧栏]");
+    await until(() => terminal.frame.includes("暂无在途任务"));
+    terminal.click("子智能体");
+    await until(() => terminal.frame.includes("[子智能体]") && terminal.frame.includes("暂无分身任务"));
+    terminal.click("文件");
+    await until(() => terminal.frame.includes("[文件]") && terminal.frame.includes("暂无分身任务"));
+    assert.equal(terminal.point(">").y, 17);
+    terminal.click("[返回主控]");
+    await until(() => terminal.frame.includes("会话") && !terminal.frame.includes("全局总览"));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("a reply table opens and closes inline with the mouse", async () => {
+  const body = ["| 项目 | 数量 |", "| --- | ---: |",
+    ...Array.from({ length: 35 }, (_, index) => "| 记录 " + (index + 1) + " | " + index + " |")].join("\n");
+  const terminal = renderController({
+    conversation: [{ role: "assistant", content: body }], pending: null, notices: [],
+    pendingApprovals: 0, activeTasks: 0, stopping: false
+  });
+  try {
+    terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("[展开]"));
+    terminal.click("[展开]");
+    await until(() => terminal.frame.includes("[收起]"));
+    assert.match(terminal.frame, /记录 16/);
+    terminal.click("[收起]");
+    await until(() => terminal.frame.includes("[展开]"));
+    assert.doesNotMatch(terminal.frame, /记录 16/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("table drag and explicit copy controls send structured data to the clipboard", async (t) => {
+  let copied = "";
+  const clipboard = t.mock.method(childProcess, "execFile", (_command, _args, _options, done) => {
+    const stdin = new PassThrough();
+    stdin.setEncoding("utf8");
+    stdin.on("data", (text) => { copied += text; });
+    stdin.on("end", () => done(null));
+    return { stdin };
+  });
+  syncBuiltinESMExports();
+  const table = "| 项目 | 数量 |\n| --- | --- |\n| 样本甲 | 12 |\n| 样本乙 | 14 |";
+  const terminal = renderController({
+    conversation: [{ role: "assistant", content: table }], pending: null, notices: [],
+    pendingApprovals: 0, activeTasks: 0, stopping: false,
+  });
+  try {
+    await until(() => terminal.frame.includes("[复制 TSV]"));
+    const first = terminal.point("样本甲");
+    const last = terminal.point("14");
+    terminal.stdin.write("\x1b[<0;" + first.x + ";" + first.y + "M");
+    terminal.stdin.write("\x1b[<32;" + last.x + ";" + last.y + "M");
+    terminal.stdin.write("\x1b[<0;" + last.x + ";" + last.y + "m");
+    await until(() => copied === "样本甲\t12\n样本乙\t14");
+    copied = "";
+    terminal.click("[CSV]");
+    await until(() => copied === "项目,数量\r\n样本甲,12\r\n样本乙,14");
+    copied = "";
+    terminal.click("[Markdown]");
+    await until(() => copied === table);
+  } finally {
+    terminal.app.unmount();
+    clipboard.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("the timeline jumps to a task result and returns to the latest reply", async () => {
+  const terminal = renderController({
+    conversation: [
+      { role: "user", content: "派发一次历史核查" },
+      { role: "assistant", content: "这里是历史核查的正文", timelineLabel: "「历史核查」已完成。" },
+      ...Array.from({ length: 12 }, (_, i) => ({ role: "assistant" as const, content: "后续回复 " + (i + 1) })),
+    ],
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+  });
+  try {
+    terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("[时间轴]") && terminal.frame.includes("后续回复 12"));
+    terminal.click("[时间轴]");
+    await until(() => terminal.frame.includes("「历史核查」已完成。"));
+    terminal.click("「历史核查」已完成。");
+    await until(() => terminal.frame.includes("这里是历史核查的正文") && !terminal.frame.includes("会话时间轴"));
+    terminal.click("[时间轴]");
+    await until(() => terminal.frame.includes("[最新]"));
+    terminal.click("[最新]");
+    await until(() => terminal.frame.includes("后续回复 12") && !terminal.frame.includes("会话时间轴"));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("a task question sends a clicked answer and an explicit cancellation back to the right question", async () => {
+  const state: LocalSnapshot = {
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false,
+    questions: [{ id: "q1", taskId: "t1", title: "了解项目用途", project: "alpha",
+      request: { question: "读取哪些内容？", choices: ["仅读说明", "加上实验记录"], allowCustom: false } }]
+  };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    state.questions = state.questions?.filter((item) => item.id !== call.value);
+    return true;
+  });
+  try {
+    terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("[侧栏]") && terminal.frame.includes("[需求确认 1]"));
+    terminal.click("[需求确认 1]");
+    await until(() => terminal.frame.includes("[确认]"));
+    terminal.click("加上实验记录");
+    await until(() => terminal.frame.includes("> (x) 加上实验记录"));
+    terminal.click("[确认]");
+    await until(() => calls.length === 1 && !terminal.frame.includes("[需求确认 1]"));
+    assert.equal(calls[0].action, "answer-question");
+    assert.equal(calls[0].value, "q1");
+    assert.deepEqual(calls[0].answer?.selectedChoices, ["加上实验记录"]);
+    state.questions = [{ id: "q2", taskId: "t2", title: "另一任务", project: "alpha", request: { question: "请提供名称" } }];
+    await until(() => terminal.frame.includes("[需求确认 1]"));
+    terminal.click("[需求确认 1]");
+    await until(() => terminal.frame.includes("回答>"));
+    terminal.stdin.write("\x1b");
+    await until(() => calls.length === 2 && !terminal.frame.includes("回答>"));
+    assert.equal(calls[1].value, "q2");
+    assert.equal(calls[1].answer?.cancelled, true);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("project tab and rows show mouse feedback while switching the current project", async (t) => {
+  enableTestColor(t);
+  const projects = [
+    { id: "alpha", name: "资料整理", cwd: process.cwd(), fullAccessGranted: true },
+    { id: "beta", name: "气象记录", cwd: process.cwd(), fullAccessGranted: true }
+  ];
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0,
+    activeTasks: 0, stopping: false, projects, currentProjectId: "alpha" };
+  const calls: LocalCall[] = [];
+  const switchProject = Promise.withResolvers<void>();
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    await switchProject.promise;
+    state.currentProjectId = call.value;
+    return projects.find((item) => item.id === call.value);
+  });
+  try {
+    await until(() => terminal.frame.includes("当前 · 资料整理"));
+    terminal.mouse("项目", 35);
+    await until(() => terminal.styled("项目", "48;5;236"));
+    assert.equal(terminal.styled("项目", "4"), false);
+    terminal.mouse("会话", 35);
+    await until(() => !terminal.styled("项目", "48;5;236"));
+    terminal.mouse("项目", 0);
+    await until(() => terminal.styled("项目", "48;5;240"));
+    terminal.mouse("项目", 0, "m");
+    await until(() => terminal.frame.includes("气象记录 · 完全访问"));
+    assert.match(terminal.frame, /\[项目\]/);
+    assert.ok(terminal.styled("[项目]", "48;5;238"));
+    terminal.click("气象记录 · 完全访问");
+    await until(() => terminal.frame.includes("正在切换项目"));
+    switchProject.resolve();
+    await until(() => terminal.frame.includes("当前 · 气象记录"));
+    assert.ok(terminal.styled("当前 · 气象记录 · 完全访问", "48;5;238"));
+    assert.deepEqual(calls, [{ action: "select-project", value: "beta" }]);
+  } finally {
+    switchProject.resolve();
+    terminal.app.unmount();
+  }
+});
+
+test("controller edits Chinese and joined emoji with terminal Backspace and Delete sequences", async () => {
+  const calls: LocalCall[] = [];
+  const terminal = renderController(undefined, async (call) => { calls.push(call); });
+  const { stdin } = terminal;
+  try {
+    await until(() => terminal.frame.includes("Ant Code · SuperAgent"));
+    stdin.write("你好👨‍👩‍👧\x7f");
+    await until(() => terminal.frame.includes("> 你好"));
+    assert.doesNotMatch(terminal.frame, /👨/);
+
+    stdin.write("\x1b[D\x1b[3~");
+    await until(() => terminal.frame.includes("> 你 "));
+    assert.doesNotMatch(terminal.frame, /> 你好/);
+
+    stdin.write("\x1b[8;1:3u界\x1b[8u\x1b[200~再见\x1b[201~\x08");
+    await until(() => terminal.frame.includes("> 你再 "));
+    stdin.write("\r");
+    await until(() => calls.length === 1);
+    assert.equal(calls[0].action, "chat");
+    assert.equal(calls[0].value, "你再");
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("terminal selects a project task, copies only dragged text, and confirms shutdown", { timeout: 10000 }, async (t) => {
+  enableTestColor(t);
+  let copied = "";
+  const clipboard = t.mock.method(childProcess, "execFile", (_command, _args, _options, done) => {
+    const stdin = new PassThrough();
+    stdin.setEncoding("utf8");
+    stdin.on("data", (text) => { copied += text; });
+    stdin.on("end", () => done(null));
+    return { stdin };
+  });
+  syncBuiltinESMExports();
+  const task = { id: "task-1", projectId: "alpha", project: "alpha", mode: "high", modeLabel: "高性能", status: "running",
+    reason: "交付代码改动，需要验证", createdAt: "2026-12-01" } as const;
+  const second = { ...task, id: "task-2", projectId: "beta", project: "beta", mode: "quick", modeLabel: "快速", status: "queued" } as const;
+  const initial: LocalSnapshot = {
+    conversation: [{ role: "assistant", content: "上次的对话" }],
+    pending: null, notices: [], pendingApprovals: 1, activeTasks: 2, stopping: false, tasks: [second, task], projectCount: 3,
+    approvals: [{ id: "1", project: "alpha", taskId: task.id, tool: "execute", preview: "审批参数详情" }]
+  };
+  const calls: LocalCall[] = [];
+  let output = "选中这段 独立输出";
+  const terminal = renderController(initial, async (call) => {
+    if (call.action === "task") {
+      if (call.value === second.id) return { task: second };
+      assert.equal(call.value, task.id);
+      return { task, activity: "工具 · reader", operations: [
+        { at: "", label: "read_file", status: "开始", detail: "任务资料.md" },
+        { at: "", label: "read_file", status: "完成" },
+        { at: "", label: "agent_run", status: "开始" },
+      ], children: [{ id: "child", title: "资料核查", status: "running", progress: "正在整理", output, operations: [
+        { at: "", label: "grep", status: "完成", detail: "查找关键词" },
+        { at: "", label: "list_files", status: "完成" },
+      ] }] };
+    }
+    if (call.action === "task-files") return [{ path: `/projects/${call.value}/report.pdf`, relativePath: `${call.value}-report.pdf`, delivered: true, inProcess: false }];
+    calls.push(call);
+    if (call.action === "deny") {
+      initial.approvals = [];
+      initial.pendingApprovals = 0;
+      return true;
+    }
+    return { confirmation: "token", activeTasks: 2 };
+  });
+  const { app, stdin, point, click } = terminal;
+  const exited = app.waitUntilExit();
+  try {
+    await until(() => terminal.frame.includes("[关闭后台]") && terminal.frame.includes("上次的对话"));
+    assert.match(terminal.frame, /项目 3 · 运行 1 · 排队 1/);
+    click("待审批 1");
+    await until(() => terminal.frame.includes("#1 alpha"));
+    click("#1 alpha");
+    await until(() => terminal.frame.includes("审批参数详情"));
+    const approval = point("审批详情");
+    assert.ok(approval.x > 20 && approval.y > 6);
+    assert.ok(point("[拒绝]").y > point("审批参数详情").y);
+    click("[拒绝]");
+    await until(() => terminal.frame.includes("已拒绝，决定已返回任务"));
+    assert.deepEqual(calls.shift(), { action: "deny", value: "1" });
+    click("总览");
+    await until(() => terminal.frame.includes("alpha · 运行中 · 高性能"));
+    click("alpha · 运行中 · 高性能");
+    await until(() => terminal.frame.includes("工具 · reader"));
+    assert.match(terminal.frame, /\[总览\] 子智能体 项目 文件/);
+    click("[查看分身详情]");
+    await until(() => terminal.frame.includes("操作记录") && terminal.frame.includes("03 · agent_run"));
+    assert.match(terminal.frame, /01 · read_file · 开始[\s\S]*任务资料\.md[\s\S]*02 · read_file · 完成/);
+    assert.doesNotMatch(terminal.frame, /工具 · reader/);
+    click("[返回]");
+    await until(() => terminal.frame.includes("工具 · reader"));
+    assert.match(terminal.frame, /上次的对话/);
+    click("文件");
+    await until(() => terminal.frame.includes("task-1-report.pdf"));
+    click("task-1-report.pdf");
+    await until(() => terminal.frame.includes("/projects/task-1/report.pdf"));
+    const file = point("文件路径");
+    assert.ok(file.x > 20 && file.y > 6);
+    assert.ok(point("[返回]").y > point("/projects/task-1/report.pdf").y);
+    click("[返回]");
+    await until(() => terminal.frame.includes("[关闭后台]"));
+    click("总览");
+    await until(() => terminal.frame.includes("beta · 排队中 · 快速"));
+    click("beta · 排队中 · 快速");
+    await until(() => terminal.frame.includes("beta · 排队中"));
+    click("文件");
+    await until(() => terminal.frame.includes("task-2-report.pdf"));
+    assert.doesNotMatch(terminal.frame, /task-1-report/);
+    click("总览");
+    await until(() => terminal.frame.includes("alpha · 运行中 · 高性能"));
+    click("alpha · 运行中 · 高性能");
+    await until(() => terminal.frame.includes("资料核查 · 运行中"));
+    click("子智能体");
+    await until(() => terminal.frame.includes("[子智能体]") && terminal.frame.includes("资料核查 · 运行中"));
+    stdin.write("保留草稿");
+    await until(() => terminal.frame.includes("保留草稿"));
+    click("资料核查 · 运行中");
+    await until(() => terminal.styled("资料核查 · 运行中", "48;5;238"));
+    assert.match(terminal.frame, /保留草稿/);
+    click("资料核查 · 运行中");
+    await until(() => terminal.frame.includes("选中这段 独立输出"));
+    assert.match(terminal.frame, /01 · grep · 完成[\s\S]*02 · list_files · 完成/);
+    assert.doesNotMatch(terminal.frame, /保留草稿/);
+    stdin.write("\x7f");
+    const { x, y } = point("独立输出");
+    const last = x + displayWidth("独立输出") - 1;
+    stdin.write(`\x1b[<0;${x};${y}M`);
+    stdin.write(`\x1b[<32;${last};${y}M`);
+    stdin.write(`\x1b[<0;${last};${y}m`);
+    await until(() => copied === "独立输出");
+    output += "\n新输出";
+    await until(() => terminal.frame.includes("新输出"));
+    click("[返回]");
+    await until(() => terminal.frame.includes("上次的对话"));
+    assert.match(terminal.frame, /保留草稿/);
+    click("[关闭后台]");
+    await until(() => terminal.frame.includes("[确认关闭]") && calls[0]?.action === "confirm-stop");
+    const shutdown = point("关闭 SuperAgent 后台？");
+    assert.ok(shutdown.x > 20 && shutdown.y > 6);
+    assert.ok(point("[确认关闭]").y > point("中断 2 个在途任务").y);
+    stdin.write("\r");
+    await until(() => !terminal.frame.includes("[确认关闭]"));
+    assert.deepEqual(calls.map((call) => call.action), ["confirm-stop"]);
+
+    click("[关闭后台]");
+    await until(() => terminal.frame.includes("[确认关闭]") && calls.length === 2);
+    click("[取消]");
+    await until(() => terminal.frame.includes("[关闭后台]") && !terminal.frame.includes("[确认关闭]"));
+    assert.deepEqual(calls.map((call) => call.action), ["confirm-stop", "confirm-stop"]);
+
+    click("[关闭后台]");
+    await until(() => terminal.frame.includes("[确认关闭]") && calls.length === 3);
+    click("[确认关闭]");
+    await until(() => calls.length === 4);
+    assert.deepEqual(calls[3], { action: "stop", value: "token" });
+    await exited;
+  } finally {
+    app.unmount();
+    clipboard.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+function renderController(initial: LocalSnapshot = {
+  conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false, tasks: []
+}, call: (call: LocalCall) => Promise<unknown> = async () => undefined, openingProject?: ProjectRegistration) {
+  const connection = { pid: 1, async snapshot() { return structuredClone(initial); }, async call<T>(request: LocalCall) { return await call(request) as T; } };
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  let frame = "";
+  let ansiFrame = "";
+  const stdout = Object.assign(new Writable({
+    write(chunk, _encoding, callback) {
+      const raw = chunk.toString();
+      const text = stripVTControlCharacters(raw);
+      if (text.trim()) {
+        frame = text;
+        ansiFrame = raw;
+      }
+      callback();
+    }
+  }), { isTTY: true, columns: 120, rows: 24 });
+  const app = render(React.createElement(TuiApp, { cwd: process.cwd(), env: {}, session, initialTrusted: true,
+    superagent: { permissions: {}, initial: structuredClone(initial), connection, openingProject } }),
+    { stdin, stdout, stderr: stdout, debug: true, patchConsole: false, exitOnCtrlC: false });
+  function point(label: string) {
+    const rows = frame.split("\n");
+    const y = rows.findIndex((row) => row.includes(label));
+    assert.ok(y >= 0, frame);
+    return { x: displayWidth(rows[y].slice(0, rows[y].indexOf(label))) + 1, y: y + 1 };
+  }
+  function click(label: string) {
+    mouse(label, 0);
+    mouse(label, 0, "m");
+  }
+  function mouse(label: string, code: number, final = "M") {
+    const { x, y } = point(label);
+    stdin.write(`\x1b[<${code};${x};${y}${final}`);
+  }
+  function styled(label: string, code: string) {
+    return Array.from(ansiFrame.matchAll(/((?:\x1b\[[0-9;]*m)+)([^\x1b]+)/g)).some(([, styles, text]) =>
+      text.startsWith(label) && styles.includes(`\x1b[${code}m`));
+  }
+  function resize(columns: number, rows: number) {
+    Object.assign(stdout, { columns, rows });
+    stdout.emit("resize");
+  }
+  return { app, stdin, get frame() { return frame; }, point, click, mouse, styled, resize };
+}
+
+function enableTestColor(t: TestContext) {
+  const previous = chalk.level;
+  chalk.level = 2;
+  t.after(() => { chalk.level = previous; });
+}
+
+async function until(check: () => boolean) {
+  const deadline = Date.now() + 3000;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error("等待终端界面变化超时。");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 35));
+}

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { runSubagent } from "../../src/agents/runner.ts";
+import { readLiveAgentOutput } from "../../src/agents/live-output.ts";
 import { createAgentTaskStore } from "../../src/agents/task-store.ts";
 
 test("readonly researcher returns workspace summary and grep matches without gateway", async () => {
@@ -1253,6 +1254,7 @@ test("interrupted subagent keeps visible draft in the task record for later look
     { type: "text_delta", text: "half-written explorer draft" }
   ];
   let reads = 0;
+  let liveDraft = "";
   // Pull only on demand: the next read happens after the parser has delivered
   // text_delta to draft capture. An 80-ms wall-clock sleep can abort before the
   // request/first delta even starts under the full suite's load.
@@ -1261,6 +1263,7 @@ test("interrupted subagent keeps visible draft in the task record for later look
       if (reads < chunks.length) {
         stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunks[reads++])}\n\n`));
       } else {
+        liveDraft = readLiveAgentOutput(cwd, "task-interrupt-draft");
         controller.abort();
         stream.error(new DOMException("This operation was aborted", "AbortError"));
       }
@@ -1275,6 +1278,8 @@ test("interrupted subagent keeps visible draft in the task record for later look
     taskId: "task-interrupt-draft"
   });
   assert.equal(reads, 2);
+  assert.equal(liveDraft, "half-written explorer draft");
+  assert.equal(readLiveAgentOutput(cwd, "task-interrupt-draft"), "");
   assert.equal(result.interrupted, true);
   assert.match(String(result.output ?? ""), /half-written explorer draft/);
   const saved = await createAgentTaskStore({ cwd }).readTask("task-interrupt-draft");

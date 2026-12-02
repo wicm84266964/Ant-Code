@@ -10,6 +10,7 @@ import { parseSlashCommand } from "../../commands/parser.ts";
 import { cancelBackgroundAgentTasks, listBackgroundAgentTasks } from "../../agents/background-registry.ts";
 import { createAgentTaskGroupStore } from "../../agents/task-group-store.ts";
 import { createAgentTaskStore } from "../../agents/task-store.ts";
+import { readLiveAgentOutput, subscribeLiveAgentOutput } from "../../agents/live-output.ts";
 import { runSubagent } from "../../agents/runner.ts";
 import { runSlashCommand } from "../../commands/runtime.ts";
 import { clearSessionContext, compactSessionContextWithModel, summarizeContextWindow } from "../../core/context-window.ts";
@@ -17,6 +18,7 @@ import { createInitialEventState, reduceAntEvent } from "../../core/event-reduce
 import { createSession, runSessionTurn, type AgentSession, type SessionMessage } from "../../core/session.ts";
 import type { SubagentResult } from "../../agents/runner.ts";
 import type { TuiLine } from "./format.ts";
+import type { SidebarAction } from "./format.ts";
 import { persistTuiPermissionCycle } from "./permission-cycle.ts";
 import { createLabModelGateway } from "../../model-gateway/client.ts";
 import { listConfiguredModels, type LabModel } from "../../model-gateway/models.ts";
@@ -94,7 +96,6 @@ import {
 } from "./inspector.ts";
 import {
   hasMouseSequence,
-  mouseClickEvents,
   rawDraftEditOperations,
   rawScrollEvents,
   rawShiftTabPresses,
@@ -114,7 +115,6 @@ import {
   createHelpPanel,
   createLogsPanel,
   createMessageActionsPanel,
-  createMessageExcerptPanel,
   createPermissionsPanel,
   createQueuePanel,
   createResumeChunkPanel,
@@ -201,7 +201,6 @@ import {
   entryAtTranscriptMouseEvent,
   frameForState,
   transcriptHitAtMouseEvent,
-  isMessageExcerptPanelActive,
   isNativeScrollbackMode,
   maxCommandPanelOffset,
   readTerminalSize,
@@ -210,8 +209,12 @@ import {
   transcriptRegionForState,
   transcriptSubtargetForMouse
 } from "./layout-frame.ts";
-import { entriesFromSelected, formatEntriesForClipboard, formatEntryForClipboard, messageActionsForEntry, writeClipboardText } from "./clipboard.ts";
-import { formatVisibleTranscriptSelection, isMeaningfulTranscriptDrag, normalizeTranscriptSelection } from "./transcript-selection.ts";
+import { entriesFromSelected, formatEntriesForClipboard, formatEntryForClipboard, messageActionsForEntry, writeClipboardText, writeSelectionToClipboard } from "./clipboard.ts";
+import { isSelectableDetail } from "./components.ts";
+import { DETAIL_RETURN_ACTION, line, richPointerAction, sameSidebarAction, transcriptEntryOffset, truncate } from "./format.ts";
+import { formatVisibleTranscriptSelection, textCellAtPointer } from "./transcript-selection.ts";
+import { copyTable } from "./markdown-table.ts";
+import { openDiagramPreview, saveDiagramPreview } from "./diagram-preview.ts";
 import { readGitStatusSummary } from "./git-status.ts";
 import {
   clearTerminalForFullRedraw,
@@ -373,7 +376,6 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     rawScrollInputTailRef,
     claimedInkInputRef,
     rawShiftTabInputTailRef,
-    lastTranscriptClickRef,
     bracketedPasteRef,
     lastActivityAtRef,
     idleSilentRef,
@@ -475,14 +477,13 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       if (!value) {
         return value;
       }
-      if (commandPanelKindRef.current === "message-actions" || commandPanelKindRef.current === "message-excerpt" || commandPanelKindRef.current === "agent-live") {
+      if (commandPanelKindRef.current === "message-actions" || commandPanelKindRef.current === "agent-live") {
         return value;
       }
       return null;
     });
     setSelectedEntryHighlightUntil(0);
     setMessageActionIndex(0);
-    lastTranscriptClickRef.current = { entryId: null, at: 0 };
   }, []);
 
   useEffect(() => {
@@ -526,6 +527,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   }, [inspectorFilter, inspectorIndex, inspectorItems, inspectorOffset, inspectorPatchFileIndex, openCommandPanel]);
 
   const cyclePermissionMode = useCallback(async (current: TuiUiState = stateRef.current, source: string = "key") => {
+    if (props.superagent) return false;
     if (!current.startupConfirmed || !current.trusted) {
       return false;
     }
@@ -645,17 +647,14 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   }, [props.env, readTaskRecords]);
 
   useEffect(() => {
-    if (!startupConfirmed || !trusted) {
+    if (props.superagent || !startupConfirmed || !trusted) {
       return;
     }
     void loadTaskRecords();
-  }, [loadTaskRecords, startupConfirmed, trusted]);
+  }, [loadTaskRecords, startupConfirmed, trusted, props.superagent]);
 
   useEffect(() => {
-    if (!startupConfirmed || !trusted) {
-      return undefined;
-    }
-    if (commandPanelKindRef.current === "message-excerpt") {
+    if (props.superagent || !startupConfirmed || !trusted) {
       return undefined;
     }
     const hasRunningTask = taskRecords.some((task) => task.status === "running" || task.status === "queued");
@@ -669,9 +668,9 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     }
     const timer = setInterval(() => {
       void loadTaskRecords();
-    }, hasRunningTask || hasLocalBackground || showingAgentLive ? 1000 : 2500);
+    }, hasRunningTask || hasLocalBackground || showingAgentLive ? 1000 : busy ? 300 : 2500);
     return () => clearInterval(timer);
-  }, [commandPanel?.kind, idleSilent, loadTaskRecords, sideView, startupConfirmed, taskRecords, trusted]);
+  }, [busy, commandPanel?.kind, idleSilent, loadTaskRecords, sideView, startupConfirmed, taskRecords, trusted, props.superagent]);
 
   const openSessionsPanel = useCallback(async () => {
     try {
@@ -840,7 +839,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     }
   }, [addEntry, openCommandPanel, props.cwd, props.env, replaceInputDraft, replaceQuestionDraft, setSideOffset, setStreamOffset, setTranscriptOffset]);
 
-  const switchModel = useCallback((model: LabModel) => {
+  const switchModel = useCallback((model: Pick<LabModel, "id" | "label" | "thinking">) => {
     sessionRef.current.model = model.id;
     sessionRef.current.config.modelAlias = model.id;
     setActiveModel(model.id);
@@ -869,81 +868,8 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     return true;
   }, [openCommandPanel]);
 
-  const openMessageExcerpt = useCallback(async (entry: TuiEntry | null | undefined) => {
-    if (!entry) {
-      return false;
-    }
-    setSelectedEntryId(entry.id ?? null);
-    setSelectedEntryHighlightUntil(0);
-    setMessageActionIndex(0);
-    let excerptEntry = entry;
-    if (entry.kind === "agent" && entry.taskId) {
-      const taskId = String(entry.taskId ?? "").trim();
-      const cachedTask = stateRef.current.taskRecords?.find((task) => task.id === taskId);
-      let task = cachedTask ?? null;
-      let taskError = null;
-      if (!task) {
-        const store = createAgentTaskStore({ cwd: props.cwd });
-        const result = await store.readTask(taskId);
-        if (result.ok) {
-          task = result.task;
-        } else {
-          taskError = result.error?.message ?? "任务记录不可读。";
-        }
-      }
-      if (task) {
-        task = await hydrateTaskOutput(task, props.cwd);
-        const body = formatAgentTaskExcerptBody(task, entry);
-        updateEntryById(entry.id ?? "", { excerptBody: body });
-        excerptEntry = {
-          ...entry,
-          title: task.title || entry.title,
-          body,
-          task
-        };
-      } else {
-        const body = [
-          String(entry.body ?? ""),
-          "",
-          `任务记录读取失败：${taskError ?? "未找到任务记录。"}`
-        ].join("\n").trim();
-        updateEntryById(entry.id ?? "", { excerptBody: body });
-        excerptEntry = {
-          ...entry,
-          body,
-          task: {
-            id: taskId,
-            profile: entry.profile ?? "unknown",
-            status: entry.taskStatus ?? "unknown",
-            title: entry.title ?? "子任务"
-          }
-        };
-      }
-    }
-    openCommandPanel(createMessageExcerptPanel({ entry: excerptEntry }));
-    enterTerminalSelectionMode(stdout, {
-      env: props.env,
-      reason: "open-message-excerpt",
-      initialWindowsConsoleInputMode: props.initialWindowsConsoleInputMode
-    });
-    setActivity((value) => ({ ...value, status: entry.kind === "agent" ? "子智能体摘录：可拖选复制" : "摘录面板：可拖选部分文字复制" }));
-    return true;
-  }, [openCommandPanel, props.cwd, props.initialWindowsConsoleInputMode, stdout, updateEntryById]);
-
-  const freezeAgentTaskExcerpt = useCallback(async (entry: TuiEntry | null | undefined = selectedEntry) => {
-    const target = entry ?? stateRef.current.entries?.find((item) => item.id === stateRef.current.selectedEntryId);
-    if (!target || target.kind !== "agent") {
-      addEntry("agent", "不能冻结摘录", "当前没有选中的子智能体任务。");
-      return false;
-    }
-    return openMessageExcerpt(target);
-  }, [addEntry, openMessageExcerpt, selectedEntry]);
-
   useEffect(() => {
-    if (commandPanel?.kind === "message-excerpt") {
-      return;
-    }
-    if (commandPanel?.kind !== "message-actions" && commandPanel?.kind !== "message-excerpt" && commandPanel?.kind !== "agent-live") {
+    if (commandPanel?.kind !== "message-actions") {
       return;
     }
     if (!selectedEntry) {
@@ -951,22 +877,50 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       setCommandPanelOffset(0);
       return;
     }
-    if (commandPanel.kind === "agent-live") {
-      const task = commandPanel.taskId
-        ? stateRef.current.taskRecords?.find((item) => item.id === commandPanel.taskId) ?? commandPanel.task
-        : commandPanel.task;
-      setCommandPanel(createAgentTaskLivePanel({ task: task && typeof task === "object" ? task as Record<string, unknown> : null, entry: selectedEntry }));
+    setCommandPanel(createMessageActionsPanel({ entry: selectedEntry, actionIndex: messageActionIndex }));
+  }, [commandPanel?.kind, messageActionIndex, selectedEntry]);
+
+  const liveTaskId = commandPanel?.kind === "agent-live" && !commandPanel.controllerReader ? commandPanel.taskId : undefined;
+  const liveTaskRecord = liveTaskId ? taskRecords.find((item) => item.id === liveTaskId) : undefined;
+  useEffect(() => {
+    if (!liveTaskId) {
       return;
     }
-    setCommandPanel(commandPanel.kind === "message-excerpt"
-      ? createMessageExcerptPanel({ entry: selectedEntry })
-      : createMessageActionsPanel({
-        entry: selectedEntry,
-        actionIndex: messageActionIndex
-      }));
-  }, [commandPanel?.kind, commandPanel?.taskId, messageActionIndex, selectedEntry?.id, selectedEntry?.body, selectedEntry?.excerptBody, selectedEntry?.taskStatus, selectedEntry?.title, taskRecords]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    let draft = readLiveAgentOutput(props.cwd, liveTaskId);
+    const update = (task?: TuiTaskRecord) => {
+      setCommandPanel((panel) => panel?.kind === "agent-live" && !panel.controllerReader && panel.taskId === liveTaskId
+        ? createAgentTaskLivePanel({ task: task ?? panel.task, entry: panel.entry, draft })
+        : panel);
+    };
+    const unsubscribe = subscribeLiveAgentOutput(props.cwd, liveTaskId, () => {
+      draft = readLiveAgentOutput(props.cwd, liveTaskId);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        update();
+      }, 70);
+    });
+    if (liveTaskRecord) {
+      update(liveTaskRecord);
+      if (liveTaskRecord.status !== "running" && liveTaskRecord.status !== "queued") {
+        void hydrateTaskOutput(liveTaskRecord, props.cwd).then((full) => {
+          if (!closed && full !== liveTaskRecord) {
+            update(full);
+          }
+        });
+      }
+    } else {
+      update();
+    }
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [liveTaskId, liveTaskRecord, props.cwd]);
 
-  const openAgentTaskLivePanel = useCallback(async (entry: TuiEntry) => {
+  const openAgentTaskLivePanel = useCallback((entry: TuiEntry) => {
     if (!entry?.taskId) {
       return false;
     }
@@ -974,17 +928,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     setSelectedEntryHighlightUntil(0);
     setMessageActionIndex(0);
     const taskId = String(entry.taskId ?? "").trim();
-    let task = stateRef.current.taskRecords?.find((item) => item.id === taskId) ?? null;
-    if (!task) {
-      const store = createAgentTaskStore({ cwd: props.cwd });
-      const result = await store.readTask(taskId);
-      if (result.ok) {
-        task = result.task;
-      }
-    }
-    if (task) {
-      task = await hydrateTaskOutput(task, props.cwd);
-    }
+    const task = stateRef.current.taskRecords?.find((item) => item.id === taskId);
     const panelTask = task ?? {
       id: taskId,
       profile: entry.profile ?? "unknown",
@@ -992,10 +936,12 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       title: entry.title ?? "子任务",
       latestProgress: "任务记录暂不可读；稍后会随任务列表刷新。"
     };
-    openCommandPanel(createAgentTaskLivePanel({ task: panelTask, entry }));
-    setActivity((value) => ({ ...value, status: "子智能体详情：实时刷新" }));
+    s.transcriptDragRef.current = null;
+    s.setTranscriptSelection(null);
+    openCommandPanel(createAgentTaskLivePanel({ task: panelTask, entry, draft: readLiveAgentOutput(props.cwd, taskId) }));
+    void loadTaskRecords();
     return true;
-  }, [openCommandPanel, props.cwd]);
+  }, [loadTaskRecords, openCommandPanel, props.cwd]);
 
   const copyMessageText = useCallback((text: string, label: string) => {
     const result = writeClipboardText(text, props.env);
@@ -1096,74 +1042,283 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     return false;
   }, [addEntry, copyMessageText, editFromMessage, entries, hydrateEntryFromState, regenerateFromMessage]);
 
-  const selectTranscriptEntryAtMouse = useCallback((event: TuiRuntimeEvent, current: TuiUiState = stateRef.current) => {
-    const entry = entryAtTranscriptMouseEvent(event, current);
-    if (!entry) {
-      debugTuiInput(props.env, `mouse_transcript_entry miss x=${event?.x ?? "?"} y=${event?.y ?? "?"}`);
-      return false;
+  const pendingRemoteQuestionId = pendingQuestion?.remoteQuestionId;
+  const remoteQuestions = s.controller?.snapshot.questions;
+  useEffect(() => {
+    if (pendingRemoteQuestionId && !remoteQuestions?.some((question) => question.id === pendingRemoteQuestionId)) {
+      setPendingQuestion(null);
+      replaceQuestionDraft("");
+      setMode("input");
     }
-    const now = Date.now();
-    const last = lastTranscriptClickRef.current;
-    const doubleClick = last.entryId === entry.id && now - last.at <= 420;
-    debugTuiInput(props.env, `mouse_transcript_entry hit id=${entry.id} kind=${entry.kind} double=${doubleClick ? "1" : "0"}`);
-    lastTranscriptClickRef.current = { entryId: entry.id ?? null, at: now };
-    if (doubleClick) {
-      if (entry.kind === "agent" && entry.taskId) {
-        void openAgentTaskLivePanel(entry);
-      } else {
-        void openMessageExcerpt(entry);
-      }
-      return true;
-    }
-    setSelectedEntryId(entry.id ?? null);
-    setSelectedEntryHighlightUntil(now + 1500);
-    setMessageActionIndex(0);
-    setActivity((value) => ({ ...value, status: "已指向消息块；双击进入摘录面板" }));
-    return true;
-  }, [openMessageExcerpt, props.env]);
+  }, [pendingRemoteQuestionId, remoteQuestions, replaceQuestionDraft, setMode, setPendingQuestion]);
 
   const handleTranscriptPointerEvent = useCallback((event: TuiRuntimeEvent, current: TuiUiState = stateRef.current) => {
     const kind = String(event?.kind ?? "");
-    if (kind !== "press" && kind !== "drag" && kind !== "release") {
+    if (kind !== "press" && kind !== "drag" && kind !== "release" && kind !== "move") {
       return false;
     }
     if (!current.startupConfirmed || !current.trusted) {
       return false;
     }
-    const hit = transcriptHitAtMouseEvent(event, current, { clamp: kind !== "press" });
-    if (kind === "press") {
-      if (!hit) {
-        s.transcriptDragRef.current = null;
-        s.setTranscriptSelection(null);
-        return false;
+    const detail = isSelectableDetail(current.commandPanel);
+    const close = detail ? s.selectionSurfacesRef.current[0]?.closeControl : undefined;
+    const x = Number(event.x);
+    const y = Number(event.y);
+    const control = Boolean(close && y === close.row && x >= close.left && x <= close.right);
+    let sideAction: SidebarAction | null = null;
+    if (detail && close && y === close.row) {
+      let left = close.right + 2;
+      for (const action of current.commandPanel?.actions ?? []) {
+        const width = displayWidth(action.label);
+        if (x >= left && x < left + width) {
+          sideAction = action;
+          break;
+        }
+        left += width + 1;
       }
-      s.transcriptDragRef.current = { x: Number(event.x), y: Number(event.y), lineIndex: hit.lineIndex };
-      s.setTranscriptSelection({ startIndex: hit.lineIndex, endIndex: hit.lineIndex });
-      return true;
+    } else if (!detail && !current.pendingApproval) {
+      const hit = (target: { row: number; left: number; right: number }) => target.row === y && x >= target.left && x <= target.right;
+      sideAction = (current.pendingQuestion ? s.promptTargetsRef : s.headerTargetsRef).current.find(hit)?.action ?? null;
+      if (!current.pendingQuestion && !sideAction && (current.terminalSize.columns >= 108 || current.controllerSidebarOpen)) {
+        sideAction = s.sidebarTargetsRef.current.find(hit)?.action ?? null;
+      }
+      if (!sideAction && (!current.controllerSidebarOpen || current.terminalSize.columns >= 108)) {
+        const surface = s.selectionSurfacesRef.current.find((item) => item.key === "history");
+        const cell = surface && textCellAtPointer(surface, event);
+        const row = cell && surface?.lines[cell.row];
+        const left = row ? row.columnOffset ?? 0 : 0;
+        if (row && cell && row.sidebarAction?.kind === "transcript-toggle" &&
+          cell.column >= left && cell.column < left + displayWidth(row.text)) sideAction = row.sidebarAction;
+      }
     }
-    const start = s.transcriptDragRef.current;
-    if (!start) {
+    if (!control && !sideAction && !current.pendingApproval &&
+      (detail || !current.controllerSidebarOpen || current.terminalSize.columns >= 108)) {
+      for (const surface of s.selectionSurfacesRef.current) {
+        const cell = textCellAtPointer(surface, event);
+        if (!cell) continue;
+        const row = surface.lines[cell.row];
+        const rich = row.richActions?.find((item) => cell.column >= item.left && cell.column < item.right);
+        if (rich) sideAction = richPointerAction(rich, cell.row);
+        else if (row.sidebarAction?.kind === "transcript-jump" && cell.column < displayWidth(row.text)) sideAction = row.sidebarAction;
+        if (sideAction) break;
+      }
+    }
+    const pointerAction = control ? DETAIL_RETURN_ACTION : sideAction;
+    const hovered = kind === "drag" ? null : pointerAction;
+    s.setHoveredAction((previous) => sameSidebarAction(previous, hovered) ? previous : hovered);
+    if (kind === "move") return Boolean(pointerAction);
+    s.setPressedAction(kind === "press" ? pointerAction : null);
+    const copyText = (text: string) => {
+      if (!text) return;
+      s.clipboardWriteRef.current = s.clipboardWriteRef.current.then(async () => {
+        const ok = await writeSelectionToClipboard(text, props.env).catch(() => false);
+        s.setClipboardFeedback(ok ? "已复制" : "复制失败：系统剪贴板不可用");
+      });
+    };
+    if (kind === "press") {
+      s.transcriptDragRef.current = null;
+      s.setTranscriptSelection(null);
+      s.sideTaskPressRef.current = sideAction;
+      s.detailPressRef.current = control;
+      if (sideAction || control) {
+        return true;
+      }
+      for (const surface of current.controllerSidebarOpen && current.terminalSize.columns < 108 && !detail ? [] : s.selectionSurfacesRef.current) {
+        const cell = textCellAtPointer(surface, event);
+        if (cell) {
+          s.transcriptDragRef.current = { surface, start: cell, end: cell };
+          return true;
+        }
+      }
       return false;
     }
-    const lineIndex = hit?.lineIndex ?? start.lineIndex;
-    s.setTranscriptSelection(normalizeTranscriptSelection(start.lineIndex, lineIndex));
+    const detailPress = s.detailPressRef.current;
+    if (detailPress) {
+      s.detailPressRef.current = false;
+      if (kind === "release" && control) {
+        const waitingTurn = current.commandPanel?.projectAuthorizationTurnId;
+        if (waitingTurn) s.controller?.cancelProjectAuthorization(waitingTurn);
+        setCommandPanel(null);
+        setCommandPanelOffset(0);
+        setSelectedEntryId(null);
+        s.setClipboardFeedback("");
+      }
+      return true;
+    }
+    const sidePress = s.sideTaskPressRef.current;
+    if (sidePress) {
+      s.sideTaskPressRef.current = null;
+      if (kind !== "release" || !sideAction || !sameSidebarAction(sidePress, sideAction)) {
+        s.lastSideTaskClickRef.current = null;
+        return true;
+      }
+      const { kind: action, value, text, title } = sideAction;
+      if (action === "rich-action" && sideAction.rich) {
+        const rich = sideAction.rich;
+        if (rich.kind === "copy-table") {
+          copyText(copyTable(rich.block, rich.format));
+        } else if (rich.kind === "copy-diagram") {
+          copyText(rich.source);
+        } else {
+          void saveDiagramPreview(rich.source).then(async (filename) => {
+            if (rich.kind === "copy-diagram-path") copyText(filename);
+            else {
+              await openDiagramPreview(filename);
+              s.setClipboardFeedback("已打开图表预览");
+            }
+          }).catch((error: unknown) => s.setClipboardFeedback("图表预览失败：" + (error instanceof Error ? error.message : String(error))));
+        }
+        return true;
+      }
+      if (action === "timeline") {
+        openCommandPanel({ kind: "side-detail", title: "会话时间轴", lines: timelineLines(current.entries),
+          actions: [{ label: "[最新]", kind: "transcript-jump", value: "" }] });
+        return true;
+      }
+      if (action === "transcript-jump") {
+        const next = { ...current, commandPanel: null };
+        const width = frameForState(next).mainWidth;
+        const offset = value ? transcriptEntryOffset(transcriptEntriesWithThinkingVisibility(current.entries, current.thinkingVisible),
+          width, current.detailMode, value) : 0;
+        setCommandPanel(null);
+        setCommandPanelOffset(0);
+        if (offset !== null) setTranscriptOffset(offset);
+        if (current.controllerSidebarOpen && current.terminalSize.columns < 108) void s.controller?.select("controller-sidebar", "");
+        return true;
+      }
+      if (action === "controller-question") {
+        const controller = s.controller;
+        const question = controller?.snapshot.questions?.find((item) => item.id === value);
+        if (controller && question && !current.pendingQuestion) {
+          const prompt = normalizeQuestionPrompt(question.request);
+          addEntry("question", question.title + " · " + prompt.header, prompt.question);
+          setCommandPanel(null);
+          replaceQuestionDraft("");
+          setMode("question");
+          setPendingQuestion({
+            ...prompt,
+            header: question.title + " · " + prompt.header,
+            remoteQuestionId: question.id,
+            resolve: (answer) => { void controller.answerQuestion(question.id, answer); },
+          });
+        }
+        return true;
+      }
+      if (action === "question-choice") {
+        const prompt = normalizeQuestionPrompt(current.pendingQuestion);
+        const index = Number(value);
+        const selected = new Set(prompt.multiple ? prompt.selectedIndices : []);
+        if (selected.has(index)) selected.delete(index);
+        else selected.add(index);
+        setPendingQuestion((pending) => pending && { ...pending, focusedIndex: index, selectedIndices: [...selected] });
+        return true;
+      }
+      if (action === "question-submit") {
+        handleQuestionInput("", { return: true }, current, {
+          addEntry, setActivity, setMode, setPendingQuestion, replaceQuestionDraft, updateQuestionDraft,
+        });
+        return true;
+      }
+      if (action === "transcript-toggle") {
+        const entry = current.entries.find((item) => item.id === value);
+        if (!entry) return true;
+        const entries = current.entries.map((item) => item.id === value ? { ...item, expanded: !entry.expanded } : item);
+        const before = transcriptRegionForState(current);
+        const after = transcriptRegionForState({ ...current, entries });
+        const surface = s.selectionSurfacesRef.current.find((item) => item.key === "history");
+        const clickedRow = surface ? y - surface.top : 0;
+        const rowsBelow = surface ? surface.lines.length - clickedRow - 1 : 0;
+        const reveal = entry.expanded ? 0 : Math.max(0, 5 - rowsBelow);
+        const offset = before.offset + after.totalRows - before.totalRows - reveal;
+        setTranscriptOffset(Math.min(after.maxOffset, Math.max(0, offset)));
+        setEntries((list) => list.map((item) => item.id === value ? { ...item, expanded: !entry.expanded } : item));
+        return true;
+      }
+      if (s.controller && action.startsWith("controller-")) {
+        if (action === "controller-child") {
+          const last = s.lastSideTaskClickRef.current;
+          const now = Date.now();
+          s.setSelectedSideTaskId(value);
+          s.lastSideTaskClickRef.current = { id: value, at: now };
+          if (last?.id !== value || now - last.at > 420) return true;
+        }
+        s.lastSideTaskClickRef.current = null;
+        if (action === "controller-task") s.setSelectedSideTaskId(null);
+        if (action === "controller-project" || action === "controller-task" || action === "controller-tab") setSideOffset(0);
+        if (!detail) setCommandPanelOffset(0);
+        void s.controller.select(action, value);
+        return true;
+      }
+      if (action !== "task") {
+        s.lastSideTaskClickRef.current = null;
+        if (action === "view") {
+          setSideView(value);
+          setSideOffset(0);
+          if (value === "tasks") void loadTaskRecords();
+        } else if (action === "workflow-filter" || action === "task-filter") {
+          if (action === "workflow-filter") setWorkflowFilter(value);
+          else setTaskFilter(value);
+          setSideOffset(0);
+        } else if (action === "scroll") {
+          scrollSidePanelBy(Number(value) * s.sidebarPageRef.current.rows, current);
+        } else if (action === "group") {
+          const group = current.taskGroupRecords.find((item) => item.id === value);
+          if (group) openCommandPanel({ kind: "side-detail", title: "子智能体任务组", subtitle: value,
+            lines: JSON.stringify(group, null, 2).split("\n").map((row) => line(row)) });
+        } else if (text) {
+          openCommandPanel({ kind: "side-detail", title, lines: text.split("\n").map((row) => line(row)) });
+        }
+        return true;
+      }
+      const last = s.lastSideTaskClickRef.current;
+      const now = Date.now();
+      s.setSelectedSideTaskId(value);
+      if (last?.id === value && now - last.at <= 420) {
+        s.lastSideTaskClickRef.current = null;
+        const task = current.taskRecords.find((item) => item.id === value);
+        const entry = current.entries.find((item) => item.kind === "agent" && item.taskId === value);
+        openAgentTaskLivePanel(entry ?? {
+          kind: "agent", taskId: value, title: task?.title ?? "子智能体任务",
+          profile: task?.profile ?? undefined, taskStatus: task?.status ?? undefined
+        });
+      } else {
+        s.lastSideTaskClickRef.current = { id: value, at: now };
+      }
+      return true;
+    }
+    const selection = s.transcriptDragRef.current;
+    if (!selection) {
+      return false;
+    }
+    const { surface, start } = selection;
+    const stillVisible = s.selectionSurfacesRef.current.some((item) => item.key === surface.key && item.width === surface.width && item.top === surface.top);
+    const end = stillVisible ? textCellAtPointer(surface, event, true) : null;
+    if (!end) {
+      s.transcriptDragRef.current = null;
+      s.setTranscriptSelection(null);
+      return true;
+    }
+    const range = { surface, start, end };
+    const moved = start.row !== end.row || start.column !== end.column;
     if (kind === "drag") {
+      if (moved || selection.start !== selection.end) {
+        s.transcriptDragRef.current = range;
+        s.setTranscriptSelection(range);
+      }
       return true;
     }
     s.transcriptDragRef.current = null;
-    const range = normalizeTranscriptSelection(start.lineIndex, lineIndex);
-    if (isMeaningfulTranscriptDrag(start, event, start.lineIndex, lineIndex)) {
-      const text = formatVisibleTranscriptSelection(hit?.viewport.lines ?? [], range.startIndex, range.endIndex);
-      if (text) {
-        writeClipboardText(text, props.env);
-        s.setActivity((value) => ({ ...value, status: "已复制选中文字" }));
-      }
-      setTimeout(() => s.setTranscriptSelection(null), 120);
+    if (moved || selection.start !== selection.end) {
+      s.lastSideTaskClickRef.current = null;
+      s.setTranscriptSelection(range);
+      const text = formatVisibleTranscriptSelection(range);
+      copyText(text);
+      setTimeout(() => s.setTranscriptSelection((value) => value === range ? null : value), 180);
       return true;
     }
     s.setTranscriptSelection(null);
-    return selectTranscriptEntryAtMouse(event, current);
-  }, [props.env, s, selectTranscriptEntryAtMouse]);
+    return true;
+  }, [openAgentTaskLivePanel, props.env, s]);
 
   const applyRawDraftOperations = useCallback((operations: Array<{ type?: string; text?: string }> = [], current: TuiUiState = stateRef.current) => {
     const actionable = operations.filter((operation) => operation.type !== "ignore");
@@ -1228,8 +1383,6 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     switchModel,
     selectedEntry,
     openMessageActions,
-    openMessageExcerpt,
-    freezeAgentTaskExcerpt,
     openAgentTaskLivePanel,
     copyMessageText,
     truncateConversationToEntry,
@@ -1237,8 +1390,19 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     regenerateFromMessage,
     hydrateEntryFromState,
     runMessageAction,
-    selectTranscriptEntryAtMouse,
     handleTranscriptPointerEvent,
     applyRawDraftOperations
   };
+}
+
+function timelineLines(entries: readonly TuiEntry[]): TuiLine[] {
+  const rows = entries.flatMap((entry) => {
+    if (!entry.id || !["user", "assistant", "agent", "question"].includes(entry.kind ?? "")) return [];
+    const label = entry.kind === "user" ? "你" : entry.timelineLabel ?? (entry.kind === "assistant" ? "Ant Code" : entry.title ?? "任务");
+    const summary = entry.body?.trim().replace(/\s+/gu, " ");
+    return [line("● " + label + (summary && !entry.timelineLabel ? " · " + truncate(summary, 100) : ""), false, "cyan", {
+      sidebarAction: { kind: "transcript-jump", value: entry.id },
+    })];
+  });
+  return rows.length ? rows : [line("暂无会话记录", true)];
 }

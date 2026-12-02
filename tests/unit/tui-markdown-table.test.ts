@@ -3,10 +3,9 @@ import test from "node:test";
 import {
   parseMarkdownBlocks,
   renderTable,
-  isLargeTable,
   displayWidth
 } from "../../src/cli/tui/markdown-table.ts";
-import { transcriptBlockLines, transcriptViewport } from "../../src/cli/tui/format.ts";
+import { streamingViewport, transcriptBlockLines, transcriptViewport } from "../../src/cli/tui/format.ts";
 
 // ---------------------------------------------------------------------------
 // Stage 1: Table parsing tests
@@ -157,6 +156,20 @@ test("parseMarkdownBlocks stops data rows when column count is inconsistent", ()
   assert.equal(blocks[0].rows.length, 1);
 });
 
+test("table parsing preserves literal pipes and rejects inconsistent separators", () => {
+  const table = parseMarkdownBlocks("| 指令 | 备注 |\n| --- | --- |\n| `x|y` | A\\|B |\n| 缺少备注 |")[0];
+  assert.deepEqual(table.rows, [["`x|y`", "A|B"], ["缺少备注"]]);
+  assert.equal(parseMarkdownBlocks("| A | B |\n| --- |")[0].type, "paragraph");
+  assert.equal(parseMarkdownBlocks("A \\| B\n| --- |")[0].type, "paragraph");
+});
+
+test("a fenced block closes only with a matching marker and sufficient length", () => {
+  const source = ["````text", "~~~", "```", "| A | B |", "| --- | --- |", "````"].join("\n");
+  const blocks = parseMarkdownBlocks(source);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].text, source);
+});
+
 // ---------------------------------------------------------------------------
 // Stage 2: Table layout and rendering tests
 // ---------------------------------------------------------------------------
@@ -170,17 +183,17 @@ test("renderTable renders a small English table that fits within availWidth", ()
     raw: ""
   };
   const lines = renderTable(block, 80);
-  // Header + separator + 2 data rows = 4 lines
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 6);
   // All lines should have noWrap
   assert.ok(lines.every((l) => l.noWrap === true));
   // Header line
-  assert.match(lines[0].text, /\|.*Name.*\|.*Age.*\|/);
+  assert.equal(lines[1].text, "│ Name  │ Age │");
+  assert.equal(lines[1].bold, true);
   // Separator line
-  assert.match(lines[1].text, /\|.*-.*\|.*-.*\|/);
+  assert.equal(lines[2].text, "├───────┼─────┤");
   // Data lines
-  assert.match(lines[2].text, /Alice/);
-  assert.match(lines[3].text, /Bob/);
+  assert.equal(lines[3].text, "│ Alice │  30 │");
+  assert.match(lines[4].text, /Bob/);
   // All lines should fit within 80 columns
   for (const l of lines) {
     assert.ok(displayWidth(l.text) <= 80, `Line exceeds 80 columns: "${l.text}" (${displayWidth(l.text)})`);
@@ -196,7 +209,7 @@ test("renderTable renders a Chinese table with correct displayWidth alignment", 
     raw: ""
   };
   const lines = renderTable(block, 80);
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 6);
   // All lines should fit within 80 columns
   for (const l of lines) {
     assert.ok(displayWidth(l.text) <= 80, `Chinese line exceeds width: "${l.text}" (${displayWidth(l.text)})`);
@@ -206,7 +219,7 @@ test("renderTable renders a Chinese table with correct displayWidth alignment", 
   assert.ok(widths.every((w) => w === widths[0]), `Table rows have inconsistent widths: ${widths}`);
 });
 
-test("renderTable returns summary for large tables (>= 20 rows)", () => {
+test("renderTable previews large tables and reveals all rows when expanded", () => {
   const rows = Array.from({ length: 20 }, (_, i) => [`r${i}`, `${i}`]);
   const block = {
     type: "table",
@@ -215,16 +228,15 @@ test("renderTable returns summary for large tables (>= 20 rows)", () => {
     rows,
     raw: ""
   };
-  assert.ok(isLargeTable(block));
   const lines = renderTable(block, 80);
-  assert.equal(lines.length, 1);
-  assert.match(lines[0].text, /表格 20 行 x 2 列/);
-  assert.equal(lines[0].dim, true);
-  assert.equal(lines[0].color, "yellow");
-  assert.equal(lines[0].noWrap, true);
+  assert.ok(lines.some((row) => row.text.includes("r0")));
+  assert.doesNotMatch(lines.map((row) => row.text).join("\n"), /r19/);
+  assert.match(lines.at(-1).text, /表格 20 行 × 2 列/);
+  assert.equal(lines.at(-1).collapsed, true);
+  assert.ok(renderTable(block, 80, displayWidth, { preview: false }).some((row) => row.text.includes("r19")));
 });
 
-test("renderTable returns summary for large tables (>= 8 columns)", () => {
+test("renderTable fits a wide table when there is room for all columns", () => {
   const headers = Array.from({ length: 8 }, (_, i) => `Col${i}`);
   const block = {
     type: "table",
@@ -233,10 +245,9 @@ test("renderTable returns summary for large tables (>= 8 columns)", () => {
     rows: [["a", "b", "c", "d", "e", "f", "g", "h"]],
     raw: ""
   };
-  assert.ok(isLargeTable(block));
   const lines = renderTable(block, 80);
-  assert.equal(lines.length, 1);
-  assert.match(lines[0].text, /表格 1 行 x 8 列/);
+  assert.ok(lines.some((line) => line.text.includes("Col7")));
+  assert.ok(lines.every((line) => !line.collapsed && displayWidth(line.text) <= 80));
 });
 
 test("renderTable compresses columns when table is too wide for availWidth", () => {
@@ -248,8 +259,7 @@ test("renderTable compresses columns when table is too wide for availWidth", () 
     raw: ""
   };
   const lines = renderTable(block, 40);
-  // 1 header + 1 separator + 1 data row = 3 lines
-  assert.equal(lines.length, 3);
+  assert.ok(lines.length > 5);
   // All lines must fit within 40 columns
   for (const l of lines) {
     assert.ok(displayWidth(l.text) <= 40, `Compressed line exceeds 40: "${l.text}" (${displayWidth(l.text)})`);
@@ -269,9 +279,7 @@ test("renderTable can wrap wide cells inside table columns for excerpt views", (
     raw: ""
   };
   const lines = renderTable(block, 42, displayWidth, {
-    summarizeLarge: false,
-    wrapCells: true,
-    minColumnWidth: 8
+    preview: false,
   });
   const text = lines.map((item) => item.text).join("\n");
   const compactText = text.replace(/\s+/g, "");
@@ -280,7 +288,7 @@ test("renderTable can wrap wide cells inside table columns for excerpt views", (
   assert.ok(lines.every((item) => item.noWrap === true));
   for (const item of lines) {
     assert.ok(displayWidth(item.text) <= 42, `wrapped row exceeds width: ${displayWidth(item.text)} ${item.text}`);
-    assert.ok(item.text.startsWith("|") && item.text.endsWith("|"), `wrapped row should remain a table row: ${item.text}`);
+    assert.match(item.text, /^[┌│├└].*[┐│┤┘]$/);
   }
   assert.ok(containsOrderedCharacters(compactText, "alpha-beta-gamma-delta-epsilon"));
   assert.ok(containsOrderedCharacters(compactText, "second-alpha-beta-gamma-delta-epsilon"));
@@ -288,7 +296,7 @@ test("renderTable can wrap wide cells inside table columns for excerpt views", (
   assert.doesNotMatch(text, /…/);
 });
 
-test("renderTable falls back to summary for extremely narrow windows", () => {
+test("renderTable stacks labeled values for extremely narrow windows", () => {
   const block = {
     type: "table",
     headers: ["Col1", "Col2", "Col3", "Col4"],
@@ -297,10 +305,8 @@ test("renderTable falls back to summary for extremely narrow windows", () => {
     raw: ""
   };
   const lines = renderTable(block, 10);
-  assert.equal(lines.length, 1);
-  assert.match(lines[0].text, /表格 1/);
-  assert.equal(lines[0].dim, true);
-  assert.equal(lines[0].noWrap, true);
+  assert.deepEqual(lines.map((line) => line.text), ["Col1  a", "Col2  b", "Col3  c", "Col4  d"]);
+  assert.ok(lines.every((line) => line.noWrap && displayWidth(line.text) <= 10));
 });
 
 test("renderTable handles a table with no data rows", () => {
@@ -312,8 +318,7 @@ test("renderTable handles a table with no data rows", () => {
     raw: ""
   };
   const lines = renderTable(block, 80);
-  // Header + separator only (0 data rows)
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
 });
 
 test("renderTable handles a single-column table", () => {
@@ -325,7 +330,7 @@ test("renderTable handles a single-column table", () => {
     raw: ""
   };
   const lines = renderTable(block, 80);
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 6);
   for (const l of lines) {
     assert.ok(displayWidth(l.text) <= 80);
   }
@@ -446,6 +451,23 @@ test("transcriptViewport renders table rows within narrow chat width", () => {
   }
 });
 
+test("wrapped cells preserve grapheme clusters and never overflow the frame", () => {
+  const clusters = ["👩🏽‍💻", "🇨🇳", "é", "中"];
+  const body = "| 长说明 | 状态 |\n| --- | --- |\n| " + clusters.join("").repeat(8) + " | 完成 |";
+  const rows = transcriptBlockLines({ kind: "assistant", body }, "full", { tableWidth: 25 });
+  assert.ok(rows.every((row) => displayWidth(row.text) <= 27));
+  const cell = rows.filter((row) => row.text.includes("│")).map((row) => row.text.split("│")[1].trim()).join("");
+  assert.equal(cell, "长说明" + clusters.join("").repeat(8));
+});
+
+test("live output renders complete table rows and keeps the pending line visible", () => {
+  const body = "| 项目 | 数量 |\n| --- | ---: |\n| 样本 | 34 |\n";
+  const live = streamingViewport({ active: true, text: body + "| 待补" }, 25, 40).lines;
+  assert.ok(live.some((row) => row.bold && row.text.includes("项目")));
+  assert.ok(live.some((row) => row.noWrap && row.text.includes("样本")));
+  assert.equal(live.at(-1).text, "| 待补");
+});
+
 test("transcriptBlockLines handles empty body gracefully", () => {
   const lines = transcriptBlockLines({ kind: "assistant", title: "assistant", body: "" }, "compact");
   // Should at least have the "Ant Code" header line
@@ -501,9 +523,9 @@ test("renderTable separator row width matches data row width exactly", () => {
     raw: ""
   };
   const lines = renderTable(block, 80);
-  const headerWidth = displayWidth(lines[0].text);
-  const separatorWidth = displayWidth(lines[1].text);
-  const dataWidth = displayWidth(lines[2].text);
+  const headerWidth = displayWidth(lines[1].text);
+  const separatorWidth = displayWidth(lines[2].text);
+  const dataWidth = displayWidth(lines[3].text);
   assert.equal(headerWidth, separatorWidth, "Header and separator should have same width");
   assert.equal(separatorWidth, dataWidth, "Separator and data should have same width");
 });

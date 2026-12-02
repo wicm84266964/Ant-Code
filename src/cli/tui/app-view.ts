@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import process, { stdin as input, stdout as output } from "node:process";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isSelectableDetail } from "./components.ts";
 import { Box, render, useApp, useInput, useStdin, useStdout } from "ink";
 import { parseSlashCommand } from "../../commands/parser.ts";
 import { cancelBackgroundAgentTasks, listBackgroundAgentTasks } from "../../agents/background-registry.ts";
@@ -94,7 +95,6 @@ import {
 } from "./inspector.ts";
 import {
   hasMouseSequence,
-  mouseClickEvents,
   rawDraftEditOperations,
   rawScrollEvents,
   rawShiftTabPresses,
@@ -114,7 +114,6 @@ import {
   createHelpPanel,
   createLogsPanel,
   createMessageActionsPanel,
-  createMessageExcerptPanel,
   createPermissionsPanel,
   createQueuePanel,
   createResumeChunkPanel,
@@ -200,7 +199,6 @@ import {
   commandPanelVisibleRowsForSize,
   entryAtTranscriptMouseEvent,
   frameForState,
-  isMessageExcerptPanelActive,
   isNativeScrollbackMode,
   maxCommandPanelOffset,
   readTerminalSize,
@@ -373,7 +371,6 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     rawScrollInputTailRef,
     claimedInkInputRef,
     rawShiftTabInputTailRef,
-    lastTranscriptClickRef,
     bracketedPasteRef,
     lastActivityAtRef,
     idleSilentRef,
@@ -435,8 +432,6 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     switchModel,
     selectedEntry,
     openMessageActions,
-    openMessageExcerpt,
-    freezeAgentTaskExcerpt,
     openAgentTaskLivePanel,
     copyMessageText,
     truncateConversationToEntry,
@@ -444,7 +439,6 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     regenerateFromMessage,
     hydrateEntryFromState,
     runMessageAction,
-    selectTranscriptEntryAtMouse,
     applyRawDraftOperations,
     askApproval,
     askUser,
@@ -479,6 +473,8 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   const width = terminalSize.columns;
   const height = terminalSize.rows;
   const wide = width >= 108;
+  const { controller, headerTargetsRef, pointerFeedback } = s;
+  const controllerSidebarOpen = Boolean(controller?.sidebarOpen && !wide);
   const exitConfirmActive = exitConfirmUntil >= Date.now();
   const interruptConfirmActive = interruptConfirmUntil >= Date.now();
   const sidePanelWidth = wide ? Math.min(38, Math.max(32, Math.floor(width * 0.32))) : 0;
@@ -519,9 +515,18 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   const frame = resolveTuiFrame({ width, height, wide, rows: layout });
   const panelBounds = frame.regions.panel ?? frame.regions.overlay;
   const bodyRows = layout.bodyRows;
+  const controllerControls = controller ? [
+    ...(controller.snapshot.questions?.length ? [{
+      kind: "controller-question" as const, value: controller.snapshot.questions[0].id,
+      label: "[需求确认 " + controller.snapshot.questions.length + "]",
+    }] : []),
+    ...(!wide ? [{ kind: "controller-sidebar" as const, value: "", label: controllerSidebarOpen ? "[返回主控]" : "[侧栏]" }] : []),
+    { kind: "timeline" as const, value: "", label: "[时间轴]" },
+    { kind: "controller-close" as const, value: "", label: "[关闭后台]" }
+  ] : undefined;
   const panelRows = layout.panelRows;
   const panelWidth = panelBounds?.width ?? width;
-    const visibleSelectedEntryId = selectedEntryHighlightUntil > Date.now() || commandPanel?.kind === "message-actions" || commandPanel?.kind === "message-excerpt" || commandPanel?.kind === "agent-live"
+    const visibleSelectedEntryId = selectedEntryHighlightUntil > Date.now() || commandPanel?.kind === "message-actions" || commandPanel?.kind === "agent-live"
     ? selectedEntryId
     : null;
   const scrollbackMode = shouldUseScrollbackMode(height, {
@@ -535,7 +540,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       : activePanel === "file"
         ? h(FileMentionPalette, { state: fileMention, candidates: fileMentionCandidates, index: fileMentionIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme })
         : activePanel === "model"
-          ? h(ModelPicker, { models: modelOptions, currentModel: activeModel, index: modelPickerIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme })
+          ? h(ModelPicker, { models: modelOptions, currentModel: controller?.snapshot.model ?? activeModel, index: modelPickerIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme, superagent: Boolean(controller) })
           : activePanel === "command"
             ? h(CommandPanel, { panel: commandPanel, offset: commandPanelOffset, visibleRows: layout.commandPanelVisibleRows, width: panelWidth, height: panelRows, theme })
             : activePanel === "approval"
@@ -565,25 +570,38 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     );
   }
 
-  if (commandPanel?.kind === "message-excerpt") {
-    const excerptRows = Math.max(4, height - 2);
-    const excerptVisibleRows = Math.max(1, excerptRows - 1);
+  if (commandPanel && isSelectableDetail(commandPanel)) {
+    const detailFeedback = controller?.pendingActionStatus || s.clipboardFeedback
+      || (commandPanel.dialog === "confirm" ? controller?.failure : "");
     return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
       h(CommandPanel, {
-        panel: commandPanel,
+        panel: detailFeedback ? { ...commandPanel, footer: detailFeedback } : commandPanel,
         offset: commandPanelOffset,
-        visibleRows: excerptVisibleRows,
+        visibleRows: commandPanelVisibleRowsForSize({ columns: width, rows: height }, { commandPanel }),
         width,
-        height: excerptRows,
+        height,
+        transcriptSelection,
+        selectionSurfacesRef: s.selectionSurfacesRef,
+        pointerFeedback,
         theme
       })
     );
   }
 
+  const sidePanel = wide || controllerSidebarOpen ? h(SidePanel, {
+    view: sideView, session: sessionRef.current, activity, sidePanelOffset, taskRecords, taskGroupRecords, workflowFilter, taskFilter,
+    selectedSideTaskId: s.selectedSideTaskId, sidebarTargetsRef: s.sidebarTargetsRef, sidebarPageRef: s.sidebarPageRef,
+    sidebarLeft: wide ? mainWidth + 4 : 3, visibleRows: controller ? Math.max(1, bodyRows - 2) : Math.max(6, bodyRows - 3),
+    width: wide ? sidePanelWidth : width, height: bodyRows, controllerSidebar: controller?.sidebar, pointerFeedback, theme
+  }) : controller ? null : h(CompactSideSummary, { session: sessionRef.current, activity });
+  const controllerStatus = controller?.pendingActionStatus || controller?.failure
+    || (controller?.snapshot.stopping ? "后台正在关闭" : controller?.snapshot.pending ? "主控回复中" : "主控就绪");
   return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
-    h(StatusBar, { session: sessionRef.current, cwd: props.cwd, activity, pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
+    h(StatusBar, { session: sessionRef.current, cwd: props.cwd, controllerControls, controllerModel: controller?.snapshot.model, controllerTargetsRef: headerTargetsRef, pointerFeedback,
+      activity: s.clipboardFeedback || controller ? { ...activity, status: s.clipboardFeedback || controllerStatus } : activity,
+      pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
     h(Box, { flexDirection: wide ? "row" : "column", height: bodyRows, minHeight: bodyRows, flexShrink: 0 },
-      h(LogPane, {
+      controllerSidebarOpen ? null : h(LogPane, {
         entries,
         width: mainWidth,
         height: bodyRows,
@@ -596,22 +614,11 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
         scrollbackMode,
         selectedEntryId: visibleSelectedEntryId,
         transcriptSelection,
+        selectionSurfacesRef: s.selectionSurfacesRef,
+        pointerFeedback,
         theme
       }),
-      wide ? h(SidePanel, {
-        view: sideView,
-        session: sessionRef.current,
-        activity,
-        sidePanelOffset,
-        taskRecords,
-        taskGroupRecords,
-        workflowFilter,
-        taskFilter,
-        visibleRows: Math.max(6, bodyRows - 3),
-        width: sidePanelWidth,
-        height: bodyRows,
-        theme
-      }) : h(CompactSideSummary, { session: sessionRef.current, activity })
+      sidePanel
     ),
     activePanelElement,
     h(ExitConfirmNotice, { active: exitConfirmActive, busy, theme }),
@@ -632,9 +639,13 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       pulse,
       width,
       height: layout.promptRows,
+      promptTargetsRef: s.promptTargetsRef,
+      promptTop: frame.regions.prompt.top,
+      pointerFeedback,
       theme
     }),
-    h(PermissionFooter, { session: sessionRef.current, width, theme }),
-    h(FooterBar, { sideView, wide, detailMode, thinkingVisible })
+    controller ? h(FooterBar, { controllerFooter: `任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}` })
+      : h(PermissionFooter, { session: sessionRef.current, width, theme }),
+    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? "拖选复制 | /help 命令" : undefined })
   );
 }

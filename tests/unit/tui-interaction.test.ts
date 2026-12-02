@@ -10,7 +10,7 @@ import { createSession } from "../../src/core/session.ts";
 import {
   getPopoverStack,
   hasMouseSequence,
-  mouseClickEvents,
+  mousePointerEvents,
   mouseWheelDirection,
   mouseWheelDirections,
   mouseWheelEvents,
@@ -105,28 +105,31 @@ test("mouse sequence detector catches non-wheel mouse reports", () => {
 });
 
 test("mouse click parser returns primary button press coordinates", () => {
-  assert.deepEqual(mouseClickEvents("\u001b[<0;40;12M"), [{
+  assert.deepEqual(mousePointerEvents("\u001b[<0;40;12M"), [{
     kind: "press",
     button: 0,
     x: 40,
     y: 12,
     encoding: "sgr"
   }]);
-  assert.deepEqual(mouseClickEvents("\u001b[<0;40;12m"), [{
+  assert.deepEqual(mousePointerEvents("\u001b[<0;40;12m"), [{
     kind: "release",
     button: 0,
     x: 40,
     y: 12,
     encoding: "sgr"
   }]);
-  assert.deepEqual(mouseClickEvents("\u001b[<32;40;14M"), [{
+  assert.deepEqual(mousePointerEvents("\u001b[<32;40;14M"), [{
     kind: "drag",
     button: 0,
     x: 40,
     y: 14,
     encoding: "sgr"
   }]);
-  assert.deepEqual(mouseClickEvents("\u001b[<64;40;12M"), []);
+  assert.deepEqual(mousePointerEvents("\u001b[<35;40;12M"), [{
+    kind: "move", button: 3, x: 40, y: 12, encoding: "sgr"
+  }]);
+  assert.deepEqual(mousePointerEvents("\u001b[<64;40;12M"), []);
 });
 
 test("raw terminal fallback recognizes page scroll and Ctrl+C sequences", () => {

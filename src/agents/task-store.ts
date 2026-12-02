@@ -201,6 +201,9 @@ function normalizeToolCall(value: unknown = {}) {
   return {
     name: String(call.name ?? "unknown"),
     inputSummary: call.inputSummary ? String(call.inputSummary) : null,
+    startedAt: typeof call.startedAt === "string" ? call.startedAt : null,
+    finishedAt: typeof call.finishedAt === "string" ? call.finishedAt : null,
+    running: call.running === true,
     ok: call.ok === true,
     blocked: call.blocked === true,
     interrupted: call.interrupted === true,

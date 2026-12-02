@@ -18,8 +18,8 @@ const REVIEWED_RUNTIME_DEPENDENCIES = new Map([
     provenanceMarker: "open_source: vscode-ripgrep wrapper, MIT licensed, public npm package"
   }],
   ["ink", {
-    versionSpec: "^6.8.0",
-    installedVersion: "6.8.0",
+    versionSpec: "^8.0.0",
+    installedVersion: "8.0.0",
     license: "MIT",
     provenanceMarker: "open_source: Ink terminal UI library, MIT licensed, public npm package"
   }],
@@ -36,8 +36,8 @@ const REVIEWED_RUNTIME_DEPENDENCIES = new Map([
     provenanceMarker: "open_source: Mermaid diagram rendering library, MIT licensed, public npm package"
   }],
   ["react", {
-    versionSpec: "^19.2.5",
-    installedVersion: "19.2.5",
+    versionSpec: "^19.3.1",
+    installedVersion: "19.3.1",
     license: "MIT",
     provenanceMarker: "open_source: React UI library, MIT licensed, public npm package"
   }],
