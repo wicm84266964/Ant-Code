@@ -11,7 +11,8 @@ export type SuperagentPermissions = { readonly?: boolean; approveWorkspace?: boo
 export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens">;
 export type ControllerModelCatalog = { current: string; models: ControllerModelOption[] };
 export type LocalEndpoint = { version: number; port: number; token: string; pid: number };
-export type ChatMessage = { role: "user" | "assistant"; content: string; timelineLabel?: string };
+export type ChatMessage = { role: "user" | "assistant"; content: string; timelineLabel?: string; id?: number; at?: string; projectId?: string };
+export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[]; before: number | null };
 export type TaskSummary = ProjectTask & { project?: string; modeLabel: string };
 export type ApprovalSummary = { id: string; taskId: string; project: string; tool: string; preview: string };
 export type TaskQuestion = { id: string; taskId: string; project: string; title: string; request: Record<string, unknown> };
@@ -33,6 +34,8 @@ export type TaskDetail = {
 };
 export type LocalSnapshot = {
   chatRevision?: number;
+  conversationId?: string;
+  historyBefore?: number | null;
   conversation: ChatMessage[];
   pending: { id: string; prompt: string; text?: string } | null;
   projectOpening?: { turnId: string; project: ProjectRegistration };

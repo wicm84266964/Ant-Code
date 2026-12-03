@@ -19,6 +19,12 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         notices.push(message);
         if (notices.length > 30) notices.shift();
       },
+      onProjectUnregistered(project) {
+        if (projectOpening?.project.id !== project.id) return;
+        if (resumeProjectOpening) active?.abort.abort();
+        projectOpening = undefined;
+        resumeProjectOpening = undefined;
+      },
       onUpdate: publishChatUpdate
     });
     let active: { id: string; prompt: string; text: string; abort: AbortController; result: Promise<string> } | null = null;
@@ -46,6 +52,8 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
     const snapshot = (): LocalSnapshot => ({
       chatRevision,
       conversation: controller.conversation,
+      conversationId: controller.conversationId,
+      historyBefore: controller.historyBefore,
       pending: active ? { id: active.id, prompt: active.prompt, text: active.text } : null,
       projectOpening,
       model: controller.model,
@@ -121,6 +129,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "register":
           if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
           return controller.register(value);
+        case "unregister": return controller.unregister(value);
         case "trust":
           if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
           return controller.trustProject(await fs.realpath(value));
@@ -135,10 +144,19 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
           return project;
         }
         case "projects": return controller.projects;
+        case "history-page": {
+          const before = value ? Number(value) : undefined;
+          if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new Error("聊天历史位置无效。");
+          return controller.historyPage(before);
+        }
+        case "history-search": return controller.searchHistory(value);
+        case "history-clear": return controller.clearHistory();
         case "models": return controller.modelCatalog();
         case "select-model": return controller.selectModel(value);
         case "select-project": return controller.selectProject(value);
         case "tasks": return controller.listTasks();
+        case "child-task-parents": return controller.listChildTaskParents();
+        case "file-task-parents": return controller.listFileTaskParents();
         case "memory": return controller.manageMemory(call.id ?? "list", value, call.permissions?.readonly === true);
         case "task": {
           const task = controller.getTask(value);

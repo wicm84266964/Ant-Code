@@ -246,7 +246,8 @@ export function useTuiAppCore(props: TuiAppProps) {
   }), [props.env]);
   const [terminalSize, setTerminalSize] = useState(() => readTerminalSize(stdout));
   const [entries, setEntries] = useState(() => props.superagent
-    ? [...initialEntries(props.session), ...superagentEntries(props.superagent.initial)] : initialEntries(props.session));
+    ? [...initialEntries(props.session).filter(({ kind }) => kind !== "startup"), ...superagentEntries(props.superagent.initial)]
+    : initialEntries(props.session));
   const [activeModel, setActiveModel] = useState(props.session.model);
   const [highPerformanceMode, setHighPerformanceMode] = useState(false);
   const highPerformanceSessions = useRef(new Set<string>());
@@ -299,7 +300,7 @@ export function useTuiAppCore(props: TuiAppProps) {
     return project && !project.fullAccessGranted && !props.superagent?.permissions.readonly ? projectAuthorizationPanel(project) : null;
   });
   const controller = useSuperagentState(props.superagent, props.cwd, commandPanel?.controllerReader, setCommandPanel, exit);
-  const controllerSnapshot = controller?.snapshot;
+  const controllerSnapshot = controller?.transcriptSnapshot;
   useEffect(() => {
     if (!controllerSnapshot) return;
     const pending = controllerSnapshot.pending;
@@ -526,6 +527,10 @@ export function useTuiAppCore(props: TuiAppProps) {
   }, []);
 
   const scrollTranscriptBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
+    if (rows > 0) {
+      const region = transcriptRegionForState(current);
+      if (region.offset + rows >= region.maxOffset) void controller?.loadOlder();
+    }
     setTranscriptOffset((value) => {
       const region = transcriptRegionForState({
         ...current,
@@ -533,7 +538,7 @@ export function useTuiAppCore(props: TuiAppProps) {
       });
       return region.scrollBy(rows);
     });
-  }, [setTranscriptOffset]);
+  }, [controller?.loadOlder, setTranscriptOffset]);
 
   const scrollStreamBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
     setStreamOffset((value) => {

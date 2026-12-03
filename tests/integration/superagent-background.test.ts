@@ -15,6 +15,7 @@ import { createSession } from "../../src/core/session.ts";
 import { createSessionStore } from "../../src/storage/session-store.ts";
 import { connectSuperagent, type SuperagentConnection } from "../../src/superagent/local-client.ts";
 import type { LocalCall } from "../../src/superagent/local-protocol.ts";
+import { openSuperagentState } from "../../src/superagent/state.ts";
 import { sendSuperagentInput } from "../../src/cli/superagent-commands.ts";
 
 const cli = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
@@ -25,6 +26,9 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
   const project = path.join(root, "alpha");
   const naturalProject = path.join(root, "示例数据项目");
   const openAndDescribe = "打开项目 " + naturalProject + " 并查看用途";
+  const unregisterAlpha = "帮我把 alpha 项目取消注册";
+  const unregisterUnavailable = "现在你能取消失效的项目了吗";
+  const manageProjects = `打开 ${naturalProject}，并取消 old-one 和 old-two 这两个旧项目的注册。`;
   const anotherDirectory = path.join(root, "second-terminal");
   const endpointFile = path.join(root, "superagent", "endpoint.json");
   const gate = Promise.withResolvers<void>();
@@ -43,7 +47,27 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     let message = { role: "assistant", content: "主控收到", tool_calls: undefined };
     if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
       latestControllerModel = body.model;
-      if (prompt === openAndDescribe && body.messages.at(-1)?.role !== "tool") {
+      if (prompt === manageProjects) {
+        assert.ok(body.tools.some((tool) => tool.function?.name === "unregister_project"));
+        const completed = body.messages.filter((entry) => entry.role === "tool").slice(-3).map((entry) => entry.tool_call_id);
+        const next = [
+          { id: "remove-old-one", name: "unregister_project", input: { scope: "target", target: "old-one" } },
+          { id: "open-combined", name: "open_project", input: { cwd: naturalProject } },
+          { id: "remove-old-two", name: "unregister_project", input: { scope: "target", target: "old-two" } }
+        ].find(({ id }) => !completed.includes(id));
+        if (next) {
+          message.content = null;
+          message.tool_calls = [{ id: next.id, type: "function", function: { name: next.name, arguments: JSON.stringify(next.input) } }];
+        } else {
+          message.content = "已办理。";
+        }
+      } else if ((prompt === unregisterAlpha || prompt === unregisterUnavailable) && body.messages.at(-1)?.role !== "tool") {
+        assert.ok(body.tools.some((tool) => tool.function?.name === "unregister_project"));
+        message.content = null;
+        message.tool_calls = [{ id: "unregister", type: "function", function: { name: "unregister_project",
+          arguments: JSON.stringify(prompt === unregisterAlpha ? { scope: "target", target: "alpha" } : { scope: "unavailable" })
+        } }];
+      } else if (prompt === openAndDescribe && body.messages.at(-1)?.role !== "tool") {
         message.content = null;
         message.tool_calls = [{
           id: "open-natural-project", type: "function",
@@ -60,6 +84,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
           }
         }];
       } else if (prompt === "接着聊") {
+        assert.ok(body.tools.some((tool) => tool.function?.name === "unregister_project"));
         usedPreviousChat = body.messages.some((item) => item.role === "user" && item.content === "派发文件整理");
         assert.equal(body.stream, true);
         response.writeHead(200, { "content-type": "text/event-stream" });
@@ -197,7 +222,10 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     assert.doesNotMatch(second.output(), /输入 \/authorize/);
     assert.ok(usedPreviousChat);
     assert.equal((await readEndpoint()).pid, endpoint.pid);
+    assert.equal((await snapshot()).projects.length, 1);
     const command = (input: string) => sendSuperagentInput(connection, input, { cwd: project, id: "slash", permissions: {} });
+    await assert.rejects(command(`/unregister ${projectId}`), /该项目有在途任务/);
+    assert.match(await (await call("chat", unregisterAlpha, "unregister-busy")).json(), /该项目有在途任务/);
     await verifyTuiCommands(connection, project, env);
     assert.match(await command("/model list"), /mock-model-2/);
     assert.equal(await command("/model use mock-model-2"), "主控模型已切换为 mock-model-2");
@@ -280,9 +308,61 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     assert.ok(stored.ok);
     assert.equal(stored.metadata.permissionMode, "fullAccess");
 
+    for (const name of ["old-one", "old-two"]) {
+      const cwd = path.join(root, name);
+      await fs.mkdir(cwd);
+      assert.equal((await call("register", cwd)).status, 200);
+      await fs.rename(cwd, path.join(root, name + "-moved"));
+    }
+    assert.equal(await (await call("chat", manageProjects, "manage-projects")).json(), [
+      "已取消注册「old-one」。", "已打开项目「示例数据项目」，授权已生效。", "已取消注册「old-two」。"
+    ].join("\n"));
+    const afterManage = await connection.snapshot();
+    assert.deepEqual(afterManage.projects?.map(({ id }) => id), [projectId, opening.project.id]);
+    assert.equal(afterManage.currentProjectId, opening.project.id);
+
+    await call("select-project", projectId);
+    const moved = path.join(root, "alpha-moved");
+    const other = path.join(root, "other-stale");
+    await fs.mkdir(other);
+    const otherProject = await (await call("register", other)).json();
+    await fs.rename(project, moved);
+    await fs.rename(other, path.join(root, "other-moved"));
+    assert.ok((await command("/projects")).includes(projectId));
+    const clarification = await (await call("chat", unregisterUnavailable, "unregister-ambiguous")).json();
+    assert.match(clarification, /有多个匹配的项目/);
+    assert.ok(clarification.includes(project) && clarification.includes(other));
+    assert.equal((await snapshot()).projects.length, 3);
+    assert.equal(await (await call("chat", other, "unregister-clarified")).json(), "已取消注册「other-stale」。");
+    assert.equal(await (await call("chat", unregisterUnavailable, "unregister-stale")).json(), "已取消注册「alpha」。");
+    assert.ok(!(await command("/projects")).includes(projectId));
+    const afterRemoval = await connection.snapshot();
+    assert.equal(afterRemoval.currentProjectId, opening.project.id);
+    assert.ok(!afterRemoval.projects?.some((item) => item.id === otherProject.id));
+    assert.equal(afterRemoval.tasks?.find((task) => task.id === running.id)?.project, "alpha");
+    assert.equal((await taskDetail()).output, "项目后台工作完成");
+    assert.equal((await call("select-project", projectId)).status, 400);
+    assert.equal((await call("authorize-project", projectId)).status, 400);
+
     assert.equal((await call("stop", confirmation.confirmation)).status, 200);
     await until(async () => !await fs.stat(endpointFile).catch(() => null));
-    assert.equal(await fs.stat(path.join(project, ".lab-agent", "sessions")).then((stat) => stat.isDirectory()), true);
+    const savedState = await openSuperagentState(path.dirname(endpointFile));
+    assert.deepEqual(savedState.projects.map((item) => item.id), [opening.project.id]);
+    const savedTask = savedState.tasks.find((task) => task.id === running.id);
+    assert.ok(savedTask);
+    assert.equal(savedState.projectForTask(savedTask)?.id, projectId);
+    assert.equal(await fs.stat(path.join(moved, ".lab-agent", "sessions")).then((stat) => stat.isDirectory()), true);
+    const restarted = launch(anotherDirectory, env, [], "superagent");
+    restarted.child.stdin.end();
+    assert.equal((await once(restarted.child, "close"))[0], 0, restarted.output());
+    assert.match(restarted.output(), /接续成功/);
+    const newConnection = await connectSuperagent(env);
+    assert.equal((await newConnection.snapshot()).conversationId, afterRemoval.conversationId);
+    const search = await newConnection.call<{ content: string }[]>({ action: "history-search", value: "接续成功" });
+    assert.equal(search[0]?.content, "接续成功");
+    const stopRestarted = await newConnection.call<{ confirmation: string }>({ action: "confirm-stop" });
+    assert.equal(await newConnection.call({ action: "stop", value: stopRestarted.confirmation }), true);
+    await until(async () => !await fs.stat(endpointFile).catch(() => null));
   } finally {
     gate.resolve();
     mainGate.resolve();
@@ -345,7 +425,9 @@ async function verifyTuiCommands(connection: SuperagentConnection, cwd: string, 
     stdin.write(command);
     await see(command);
     stdin.write("\r");
-    if (action) await until(() => actions.slice(actionIndex).includes(action), command);
+    if (action) await until(() => actions.slice(actionIndex).includes(action), command).catch(() => {
+      assert.fail(`未调用 ${action}。\n${frame}`);
+    });
     await see(expected);
   };
   try {
@@ -361,7 +443,7 @@ async function verifyTuiCommands(connection: SuperagentConnection, cwd: string, 
     assert.equal((await connection.snapshot()).model, "mock-model");
     await submit("/model list", "主控模型 mock-model");
     await submit("/model use missing", "找不到模型「missing」");
-    await submit("/status", "在途任务 1");
+    await submit("/status", "主控就绪 · 项目 1 · 在途任务 1");
     await submit(`/project "${cwd}"`, "alpha · " + cwd.slice(0, 30), "register");
     await submit("/projects", "alpha · " + cwd.slice(0, 30), "projects");
     await submit("/memory", "alpha · 共同记忆", "memory");

@@ -518,7 +518,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   const controllerControls = controller ? [
     ...(controller.snapshot.questions?.length ? [{
       kind: "controller-question" as const, value: controller.snapshot.questions[0].id,
-      label: "[需求确认 " + controller.snapshot.questions.length + "]",
+      label: (width < 64 ? "[待确认 " : "[需求确认 ") + controller.snapshot.questions.length + "]",
     }] : []),
     ...(!wide ? [{ kind: "controller-sidebar" as const, value: "", label: controllerSidebarOpen ? "[返回主控]" : "[侧栏]" }] : []),
     { kind: "timeline" as const, value: "", label: "[时间轴]" },
@@ -542,7 +542,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
         : activePanel === "model"
           ? h(ModelPicker, { models: modelOptions, currentModel: controller?.snapshot.model ?? activeModel, index: modelPickerIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme, superagent: Boolean(controller) })
           : activePanel === "command"
-            ? h(CommandPanel, { panel: commandPanel, offset: commandPanelOffset, visibleRows: layout.commandPanelVisibleRows, width: panelWidth, height: panelRows, theme })
+            ? h(CommandPanel, { panel: commandPanel, offset: commandPanelOffset, visibleRows: layout.commandPanelVisibleRows, width: panelWidth, height: panelRows, theme, superagent: Boolean(controller) })
             : activePanel === "approval"
               ? h(PermissionModal, { pendingApproval, focusedIndex: approvalChoiceIndex, width: panelWidth, height: panelRows, theme })
               : null
@@ -583,6 +583,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
         transcriptSelection,
         selectionSurfacesRef: s.selectionSurfacesRef,
         pointerFeedback,
+        superagent: Boolean(controller),
         theme
       })
     );
@@ -616,6 +617,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
         transcriptSelection,
         selectionSurfacesRef: s.selectionSurfacesRef,
         pointerFeedback,
+        superagent: Boolean(controller),
         theme
       }),
       sidePanel
@@ -642,10 +644,11 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       promptTargetsRef: s.promptTargetsRef,
       promptTop: frame.regions.prompt.top,
       pointerFeedback,
+      superagent: Boolean(controller),
       theme
     }),
-    controller ? h(FooterBar, { controllerFooter: `任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}` })
+    controller ? h(FooterBar, { controllerFooter: `任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`, theme })
       : h(PermissionFooter, { session: sessionRef.current, width, theme }),
-    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? "拖选复制 | /help 命令" : undefined })
+    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? "拖选复制 | /help 命令" : undefined, theme })
   );
 }

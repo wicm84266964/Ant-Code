@@ -24,6 +24,8 @@ export type TuiLine = RichLine & {
   taskId?: string;
   sidebarAction?: SidebarAction;
   sidebarSelected?: boolean;
+  sidebarStatus?: { label: string; color?: string };
+  sidebarDivider?: boolean;
   segments?: TuiComposerSegment[];
 };
 
@@ -31,6 +33,7 @@ export type SidebarAction = {
   kind: "view" | "workflow-filter" | "task-filter" | "task" | "group" | "detail" | "scroll"
     | "controller-sidebar" | "controller-tab" | "controller-project" | "controller-task" | "controller-child" | "controller-reader"
     | "controller-file" | "controller-approval" | "controller-decision" | "controller-close" | "controller-stop" | "controller-authorize"
+    | "controller-remove-project" | "controller-unregister-project"
     | "detail-return" | "transcript-toggle" | "controller-question" | "question-choice" | "question-submit"
     | "timeline" | "transcript-jump" | "rich-action";
   value: string;

@@ -3,7 +3,7 @@ import { listSuperagentCommands } from "../commands/registry.ts";
 import { parseSlashCommand } from "../commands/parser.ts";
 import { taskStatusLabel } from "../superagent/controller.ts";
 import type { SuperagentConnection } from "../superagent/local-client.ts";
-import type { ControllerModelCatalog, SuperagentPermissions } from "../superagent/local-protocol.ts";
+import type { ChatHistoryPage, ChatMessage, ControllerModelCatalog, SuperagentPermissions } from "../superagent/local-protocol.ts";
 import { executionModeLabel } from "../superagent/routing.ts";
 import type { ProjectRegistration, ProjectTask } from "../superagent/state.ts";
 import { normalizeQuestionPrompt } from "./tui/format.ts";
@@ -47,6 +47,21 @@ export async function sendSuperagentInput(
       }
       return connection.call<string>({ action: "memory", id: action, value: rest.join(" "), permissions: options.permissions });
     }
+    case "/history": {
+      if (argument === "clear confirm") {
+        await connection.call({ action: "history-clear" }, AbortSignal.timeout(5000));
+        return "已清除主控聊天和摘要。";
+      }
+      if (argument === "clear") return "输入 /history clear confirm 确认清除主控聊天和摘要。";
+      const before = /^before\s+(\d+)$/u.exec(argument)?.[1];
+      const page = !argument || before
+        ? await connection.call<ChatHistoryPage>({ action: "history-page", value: before }, AbortSignal.timeout(5000)) : null;
+      const rows = page?.messages ?? await connection.call<ChatMessage[]>({ action: "history-search", value: argument }, AbortSignal.timeout(10000));
+      return [
+        ...rows.map(({ id, role, content }) => `#${id} ${role === "user" ? "你" : "主控"}\n${content}`),
+        ...(page?.before ? [`更早记录 /history before ${page.before}`] : [])
+      ].join("\n\n") || "暂无匹配的主控历史。";
+    }
     case "/project": {
       if (!argument) throw new Error("请提供项目目录。");
       const directory = unquoteArgument(argument);
@@ -73,7 +88,12 @@ export async function sendSuperagentInput(
     }
     case "/projects": {
       const projects = await connection.call<ProjectRegistration[]>({ action: "projects" });
-      return projects.map((project) => `${project.name} · ${project.cwd}`).join("\n") || "暂无注册项目。";
+      return projects.map((project) => `${project.name} · ${project.cwd}\n  ID ${project.id}`).join("\n") || "暂无注册项目。";
+    }
+    case "/unregister": {
+      if (!argument) throw new Error("用法 /unregister <项目 ID>。输入 /projects 查看项目 ID。");
+      const project = await connection.call<ProjectRegistration>({ action: "unregister", value: argument }, AbortSignal.timeout(5000));
+      return `已取消注册 ${project.name}。`;
     }
     case "/tasks": {
       const tasks = await connection.call<Array<ProjectTask & { project: string; modeLabel: string }>>({ action: "tasks" });
