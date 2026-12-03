@@ -45,6 +45,7 @@ export function formatContextUsage(context: Record<string, unknown> | null | und
 
 export function firstFiniteNumber(...values: unknown[]) {
   for (const value of values) {
+    if (value == null || (typeof value === "string" && !value.trim())) continue;
     const number = Number(value);
     if (Number.isFinite(number)) {
       return number;
@@ -54,8 +55,8 @@ export function firstFiniteNumber(...values: unknown[]) {
 }
 
 export function formatTokenCount(value: unknown) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) {
+  const number = firstFiniteNumber(value);
+  if (number === null) {
     return "--";
   }
   if (number >= 1000000) {

@@ -1044,6 +1044,22 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
 
   const pendingRemoteQuestionId = pendingQuestion?.remoteQuestionId;
   const remoteQuestions = s.controller?.snapshot.questions;
+  const answerRemoteQuestion = s.controller?.answerQuestion;
+  const shownConcurrencyQuestions = useRef(new Set<string>());
+  const openRemoteQuestion = useCallback((question: NonNullable<typeof remoteQuestions>[number]) => {
+    if (!answerRemoteQuestion) return;
+    const prompt = normalizeQuestionPrompt(question.request);
+    const header = question.title + " · " + prompt.header;
+    addEntry("question", header, prompt.question);
+    setCommandPanel(null);
+    replaceQuestionDraft("");
+    setMode("question");
+    setPendingQuestion({
+      ...prompt, header, remoteQuestionId: question.id,
+      resolve: (answer) => { void answerRemoteQuestion(question.id, answer); },
+    });
+  }, [addEntry, answerRemoteQuestion, replaceQuestionDraft, setCommandPanel, setMode, setPendingQuestion]);
+
   useEffect(() => {
     if (pendingRemoteQuestionId && !remoteQuestions?.some((question) => question.id === pendingRemoteQuestionId)) {
       setPendingQuestion(null);
@@ -1051,6 +1067,19 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       setMode("input");
     }
   }, [pendingRemoteQuestionId, remoteQuestions, replaceQuestionDraft, setMode, setPendingQuestion]);
+
+  useEffect(() => {
+    const shown = shownConcurrencyQuestions.current;
+    for (const id of shown) {
+      if (!remoteQuestions?.some((question) => question.id === id)) shown.delete(id);
+    }
+    if (!startupConfirmed || !trusted || mode !== "input" || pendingQuestion || pendingApproval || commandPanel) return;
+    const question = remoteQuestions?.find((item) => item.kind === "concurrency" && !shown.has(item.id));
+    if (question) {
+      shown.add(question.id);
+      openRemoteQuestion(question);
+    }
+  }, [startupConfirmed, trusted, mode, pendingQuestion, pendingApproval, commandPanel, remoteQuestions, openRemoteQuestion]);
 
   function openCloneInput(id: string, action: string) {
     const controller = s.controller;
@@ -1076,7 +1105,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       });
       nameStep();
     } else if (action === "controller-clone-run") {
-      ask("运行克隆体", "本次目标（留空使用固定职责）", "运行", (value) => { void controller.runClone(id, value); });
+      ask("立即运行克隆体", "本次目标（留空使用固定职责）", "运行", (value) => { void controller.runClone(id, value); });
     } else {
       const scheduleStep = (error = "", text = "") => ask("定时运行", error || "每天 09:00 或每周一 09:00（本机时间）",
         "保存", (value) => {
@@ -1101,20 +1130,28 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     const close = detail ? s.selectionSurfacesRef.current[0]?.closeControl : undefined;
     const x = Number(event.x);
     const y = Number(event.y);
-    const canDragScrollBar = !detail && !current.pendingApproval && !current.controllerSidebarOpen;
+    const scrollSurfaces = detail ? s.selectionSurfacesRef.current.filter(({ key }) => key.startsWith("detail:"))
+      : !current.pendingApproval && !current.controllerSidebarOpen
+        ? s.selectionSurfacesRef.current.filter(({ key }) => key === "history" || key === "stream") : [];
     if (kind === "press") s.scrollBarDragRef.current = null;
     const dragging = s.scrollBarDragRef.current;
-    const updateScrollBar = (drag: NonNullable<typeof dragging>) => {
-      const { bar, grabRow } = drag;
+    const updateScrollBar = (drag: NonNullable<typeof dragging>, bar = drag.bar) => {
+      const { grabRow } = drag;
       const position = Math.max(0, Math.min(bar.travel, y - bar.top - grabRow));
+      if (detail) {
+        const offset = Math.round(position / bar.travel * bar.maxOffset);
+        setCommandPanelOffset(current.commandPanel?.kind === "agent-live" && offset === bar.maxOffset ? Infinity : offset);
+        return offset;
+      }
       const offset = bar.travel ? Math.round((1 - position / bar.travel) * bar.maxOffset) : y < bar.top ? bar.maxOffset : 0;
       if (drag.key === "stream") setStreamOffset(offset);
       else setTranscriptOffset(offset);
       return offset;
     };
     if (dragging && (kind === "drag" || kind === "release")) {
-      if (canDragScrollBar && (y !== dragging.lastY || dragging.moved)) {
-        const offset = updateScrollBar(dragging);
+      const bar = scrollSurfaces.find(({ key }) => key === dragging.key)?.scrollBar;
+      if (bar && (y !== dragging.lastY || dragging.moved)) {
+        const offset = updateScrollBar(dragging, detail ? bar : dragging.bar);
         dragging.moved = true;
         dragging.lastY = y;
         if (kind === "release" && dragging.key === "history" && offset === dragging.bar.maxOffset) void s.controller?.loadOlder();
@@ -1122,8 +1159,8 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       if (kind === "release") s.scrollBarDragRef.current = null;
       return true;
     }
-    if (kind === "press" && canDragScrollBar) {
-      for (const { key, scrollBar: bar } of s.selectionSurfacesRef.current) {
+    if (kind === "press") {
+      for (const { key, scrollBar: bar } of scrollSurfaces) {
         if (!bar || x !== bar.x || y < bar.top || y >= bar.top + bar.height) continue;
         const thumbRow = y - bar.top - bar.thumbStart;
         const onThumb = thumbRow >= 0 && thumbRow < bar.thumbRows;
@@ -1263,20 +1300,10 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         return true;
       }
       if (action === "controller-question") {
-        const controller = s.controller;
-        const question = controller?.snapshot.questions?.find((item) => item.id === value);
-        if (controller && question && !current.pendingQuestion) {
-          const prompt = normalizeQuestionPrompt(question.request);
-          addEntry("question", question.title + " · " + prompt.header, prompt.question);
-          setCommandPanel(null);
-          replaceQuestionDraft("");
-          setMode("question");
-          setPendingQuestion({
-            ...prompt,
-            header: question.title + " · " + prompt.header,
-            remoteQuestionId: question.id,
-            resolve: (answer) => { void controller.answerQuestion(question.id, answer); },
-          });
+        const question = remoteQuestions?.find((item) => item.id === value);
+        if (question && !current.pendingQuestion && !current.pendingApproval) {
+          if (question.kind === "concurrency") shownConcurrencyQuestions.current.add(question.id);
+          openRemoteQuestion(question);
         }
         return true;
       }

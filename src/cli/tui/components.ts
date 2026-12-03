@@ -396,9 +396,8 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
   const statusWidth = targets ? Math.max(0, width - displayWidth(controlText) - displayWidth(identity) - 3)
     : Math.max(12, width - cwdWidth - 15 - executionMode.length * 2);
   const model = controllerModel ?? "模型未确认";
-  const modelWidth = statusWidth - displayWidth(activityStatus) - 7;
   const statusText = controllerControls
-    ? modelWidth > 4 ? `  ${fitTerminalText(model, modelWidth)}  ·  ${activityStatus}` : fitTerminalText(`  ${activityStatus}`, statusWidth)
+    ? statusWidth > 4 ? `  ·  ${fitTerminalText(model, statusWidth - 5)}` : ""
     : truncateMiddle(` v${getAntCodeVersionSync()} - ${activityStatus} - ${session.model} - ${contextBrief} - ${gateway} - ${permissionModeLabel(session)} - ${session.networkMode} - ${detailModeLabel(detailMode)} - 事件=${activity?.eventCount ?? 0}`, statusWidth);
   return h(Box, { paddingX: 1, justifyContent: "space-between" },
     controllerTargetsRef && targets ? h(TrackSidebarTargets, { target: controllerTargetsRef, targets }) : null,
@@ -959,7 +958,7 @@ export function ModelPicker({ models, currentModel, index = 0, width, height, vi
 }
 
 export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, height, theme = DEFAULT_TUI_THEME, selectionSurfacesRef, transcriptSelection, pointerFeedback, superagent = false }: TuiViewProps) {
-  const { lines, visible, boundedOffset, firstRow, lastRow, totalRows } = commandPanelViewport(panel, offset, visibleRows, width);
+  const { lines, visible, boundedOffset, firstRow, lastRow, totalRows, bodyWidth } = commandPanelViewport(panel, offset, visibleRows, width);
   if (!panel) {
     return null;
   }
@@ -977,9 +976,11 @@ export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, heigh
     const close = panel.dialog === "confirm" && panel.actions?.length ? "[取消]" : "[返回]";
     const color = panel.dialog === "confirm" ? themeColor(theme, "warning", "yellow")
       : superagent ? themeColor(theme, "conversation", "white") : themedPanelKindColor(theme, panel.kind ?? "");
+    const scrollBar = scrollBarGeometry({ firstRow, totalRows }, visible.length);
     const surface: TextSelectionSurface = {
       key: `detail:${panel.kind}:${panel.taskId ?? ""}`, left, top: bodyTop,
-      width: (panelWidth ?? 100) - 4, lines: visible,
+      width: bodyWidth, lines: visible,
+      scrollBar: scrollBar ? { ...scrollBar, x: left + bodyWidth + 1, top: bodyTop } : undefined,
       closeControl: { row: toolbarRow, left, right: left + displayWidth(close) - 1 }
     };
     const selection = selectionForSurface(transcriptSelection, surface);
@@ -992,13 +993,16 @@ export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, heigh
     h(Text, { color, bold: true, wrap: "truncate" },
       panel.subtitle ? `${panel.title} · ${panel.subtitle}` : panel.title),
     centered ? null : toolbar,
-    ...(selection?.surface.lines ?? visible).map((item, index) => {
-      const color = themedLineColor(theme, item.color);
-      return h(Text, { key: index, ...(item.dim ? secondaryTextStyle(theme, superagent, color) : { color }), bold: item.bold, wrap: "truncate" },
-        item.sidebarAction
-          ? h(Text, pointerStyle(item.sidebarAction, theme, pointerFeedback), item.text)
-          : renderTranscriptLine(item, selection, index, theme, pointerFeedback));
-    }),
+    h(Box, { flexShrink: 0 },
+      h(Box, { flexDirection: "column", width: bodyWidth, flexShrink: 0 },
+        (selection?.surface.lines ?? visible).map((item, index) => {
+          const color = themedLineColor(theme, item.color);
+          return h(Text, { key: index, ...(item.dim ? secondaryTextStyle(theme, superagent, color) : { color }), bold: item.bold, wrap: "truncate" },
+            item.sidebarAction
+              ? h(Text, pointerStyle(item.sidebarAction, theme, pointerFeedback), item.text)
+              : renderTranscriptLine(item, selection, index, theme, pointerFeedback));
+        })),
+      scrollBar ? h(ScrollBar, { viewport: { firstRow, totalRows }, rows: visible.length, theme }) : null),
     centered ? toolbar : null,
     h(Text, { ...secondaryTextStyle(theme, superagent), wrap: "truncate" }, centered && lines.length === visible.length
       ? panel.footer || " "
@@ -1044,7 +1048,7 @@ export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, heigh
 export function commandPanelViewport(panel: TuiCommandPanel | null | undefined, offset: number = 0, visibleRows: number = 12, width?: number) {
   const sourceLines = panel?.lines ?? [];
   const panelWidth = panel?.dialog ? compactDialogWidth(width) : width ?? 100;
-  const bodyWidth = Math.max(2, panelWidth - 4);
+  const bodyWidth = Math.max(2, panelWidth - (isSelectableDetail(panel) ? 6 : 4));
   const lines = sourceLines.flatMap((item) => {
     if (item.markdown) {
       return renderMarkdownBody(item.text, { ...item.markdown, width: bodyWidth, interactive: isSelectableDetail(panel) })
@@ -1062,6 +1066,7 @@ export function commandPanelViewport(panel: TuiCommandPanel | null | undefined, 
   return {
     lines,
     visible,
+    bodyWidth,
     boundedOffset,
     maxOffset,
     totalRows: lines.length,

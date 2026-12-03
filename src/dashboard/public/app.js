@@ -10502,6 +10502,7 @@ function formatContextUsage5(context) {
 }
 function firstFiniteNumber9(...values) {
   for (const value of values) {
+    if (value == null || typeof value === "string" && !value.trim()) continue;
     const number = Number(value);
     if (Number.isFinite(number)) {
       return number;
@@ -10510,8 +10511,8 @@ function firstFiniteNumber9(...values) {
   return null;
 }
 function formatTokenCount9(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) {
+  const number = firstFiniteNumber9(value);
+  if (number === null) {
     return "--";
   }
   if (number >= 1e6) {

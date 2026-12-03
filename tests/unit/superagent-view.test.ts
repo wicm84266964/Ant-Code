@@ -454,6 +454,44 @@ test("the timeline jumps to a task result and returns to the latest reply", asyn
   }
 });
 
+test("the controller shows its usage below the input and opens each concurrency confirmation once", async () => {
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0,
+    model: "main-v1", controllerUsage: { contextTokens: 131072 }, activeTasks: 3, stopping: false };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    state.questions = [];
+    return true;
+  });
+  try {
+    terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("上下文 —/131.072k · 缓存命中 —"));
+    assert.ok(terminal.point("上下文").y > terminal.point(">").y);
+    assert.equal(terminal.point("main-v1").y, 1);
+    assert.ok(terminal.point("主控就绪").y > terminal.point("上下文").y);
+    state.controllerUsage = { promptTokens: 12500, contextTokens: 131072, cachePercent: 0,
+      cachedPromptTokens: 0, providerInputTokens: 12768 };
+    await until(() => terminal.frame.includes("上下文 ≈12.5k/131.072k · 缓存命中 0.0%"));
+    terminal.resize(118, 24);
+    await until(() => terminal.frame.includes("缓存命中 0.0% (0k/12.768k)"));
+    terminal.resize(64, 20);
+    state.questions = [{ id: "urgent", taskId: "urgent", title: "紧急任务", project: "alpha", kind: "concurrency",
+      request: { header: "并发确认", question: "默认上限为 3 项。临时并行启动此任务？",
+        choices: ["取消任务", "立即启动"], allowCustom: false } }];
+    await until(() => terminal.frame.includes("[确认]") && terminal.frame.includes("并发确认"));
+    terminal.click("立即启动");
+    await until(() => terminal.frame.includes("> (x) 立即启动"));
+    terminal.click("[确认]");
+    await until(() => terminal.frame.includes("已提交并发决定") && !terminal.frame.includes("[确认]"));
+    assert.ok(terminal.point("已提交并发决定").y > terminal.point("上下文").y);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].value, "urgent");
+    assert.equal(calls[0].answer?.selectedChoice, "立即启动");
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("a task question sends a clicked answer and an explicit cancellation back to the right question", async () => {
   const state: LocalSnapshot = {
     conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false,
@@ -641,6 +679,60 @@ test("files tab offers only tasks with files and omits empty file groups", async
     terminal.click("[切换任务]");
     await until(() => terminal.frame.includes("报告交付") && !terminal.frame.includes("report.pdf"));
     assert.doesNotMatch(terminal.frame, /仅口头汇报/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("task and child details support dragging the scrollbar and jumping on its track", async () => {
+  const task = { id: "long-task", projectId: "alpha", project: "alpha", title: "长任务",
+    mode: "high", modeLabel: "高性能", status: "running", reason: "任务开头", createdAt: "2026-12-01" } as const;
+  const sample = Array.from({ length: 60 }, (_, index) => "记录 " + (index + 1)).join("\n\n");
+  let childOutput = sample + "\n\n子智能体结尾";
+  const terminal = renderController({
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false, tasks: [task]
+  }, async (call) => {
+    assert.equal(call.action, "task");
+    return { task, output: sample + "\n\n任务结尾",
+      children: [{ id: "child", title: "长输出子智能体", status: "running", output: childOutput }] };
+  });
+  try {
+    await until(() => terminal.frame.includes(task.title));
+    terminal.click(task.title);
+    await until(() => terminal.frame.includes("[查看分身详情]"));
+    terminal.click("[查看分身详情]");
+    await until(() => terminal.frame.includes("任务开头") && terminal.frame.includes("█"));
+    const top = terminal.point("█");
+    const bottom = { x: top.x, y: terminal.point("1-19/").y - 1 };
+    terminal.pointer(0, bottom);
+    terminal.pointer(0, bottom, "m");
+    await until(() => terminal.frame.includes("任务结尾"));
+    assert.doesNotMatch(terminal.frame, /任务开头/);
+
+    const dragThumb = (target: { x: number; y: number }) => {
+      const thumb = terminal.point("█");
+      terminal.pointer(0, thumb);
+      terminal.pointer(32, target);
+      terminal.pointer(0, target, "m");
+    };
+    dragThumb(top);
+    await until(() => terminal.frame.includes("任务开头"));
+    terminal.click("[返回]");
+    await until(() => terminal.frame.includes("长输出子智能体"));
+    terminal.click("长输出子智能体");
+    terminal.click("长输出子智能体");
+    await until(() => terminal.frame.includes("[返回]") && terminal.frame.includes("█"));
+    dragThumb({ ...bottom, x: bottom.x - 8 });
+    await until(() => terminal.frame.includes("子智能体结尾"));
+    childOutput += "\n\n新增输出";
+    await until(() => terminal.frame.includes("新增输出"));
+    dragThumb(top);
+    await until(() => terminal.frame.includes("1-19/"));
+    const counter = terminal.frame.match(/1-19\/\d+/)?.[0];
+    assert.ok(counter);
+    childOutput += "\n\n随后输出";
+    await until(() => /1-19\/\d+/.test(terminal.frame) && !terminal.frame.includes(counter));
+    assert.doesNotMatch(terminal.frame, /新增输出|随后输出/);
   } finally {
     terminal.app.unmount();
   }

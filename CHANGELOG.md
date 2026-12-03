@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.1.3 - 2026-12-03
+
+- 快速分身做完后，主控结合任务原文和近期聊天直接汇报结论。可以追问已有结果，任务名称也会完整保存。
+- 主控可取消排队任务。立即执行可使用空余并发名额，达到默认三并发上限时，可确认让指定任务临时开始。
+- 任务和子智能体详情支持拖动滚动条。主控的动作提示、上下文用量和缓存命中移到输入栏下方。
+- TUI 和 Dashboard 识别兼容网关的缓存命中字段。Dashboard 区分未报告缓存数据和明确的零命中。
+- 升级后请重启 SuperAgent 后台以加载新版本。
+- [2.1.3 中文说明](docs/releases/2.1.3-superagent-task-reports_zh.md)
+
 ## 2.1.2 - 2026-12-03
 
 已于北京时间 2026-12-03 17:06:17 发布稳定版 [v2.1.2](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.2)。发布标签指向 `96946be3ac4cd33b44a892a4b2d9855e253e9e82`。版本经 [PR #107](https://github.com/wicm84266964/Ant-Code/pull/107) 合并，[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47071464877)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47072124567) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47072685552) 均通过。

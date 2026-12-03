@@ -15,7 +15,21 @@ export type ChatMessage = { role: "user" | "assistant"; content: string; timelin
 export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[]; before: number | null };
 export type TaskSummary = ProjectTask & { project?: string; modeLabel: string };
 export type ApprovalSummary = { id: string; taskId: string; project: string; tool: string; preview: string };
-export type TaskQuestion = { id: string; taskId: string; project: string; title: string; request: Record<string, unknown> };
+export type TaskQuestion = { id: string; taskId: string; project: string; title: string; kind?: "concurrency"; request: Record<string, unknown> };
+export const START_CONCURRENT_TASK = "立即启动";
+export type DispatchReceipt = {
+  taskId: string; title: string; project: string; mode: string; reason: string;
+  cloneName?: string;
+  status: "starting" | "queued" | "confirmation_required";
+  queueReason?: string;
+};
+export type ControllerUsage = {
+  contextTokens: number;
+  promptTokens?: number;
+  cachePercent?: number;
+  cachedPromptTokens?: number;
+  providerInputTokens?: number;
+};
 export type TaskQuestionAnswer = {
   answer: string;
   selectedChoice?: string | null;
@@ -43,6 +57,7 @@ export type LocalSnapshot = {
   pending: { id: string; prompt: string; text?: string } | null;
   projectOpening?: { turnId: string; project: ProjectRegistration };
   model?: string;
+  controllerUsage?: ControllerUsage;
   notices: string[];
   pendingApprovals: number;
   approvals?: ApprovalSummary[];

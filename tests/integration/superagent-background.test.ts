@@ -45,7 +45,11 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     const system = body.messages[0].content;
     const prompt = [...body.messages].reverse().find((item) => item.role === "user")?.content;
     let message = { role: "assistant", content: "主控收到", tool_calls: undefined };
-    if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
+    if (system.includes("现在是任务完成回执")) {
+      const event = JSON.parse(prompt);
+      assert.equal(event.event, "project_task_completed");
+      message.content = event.title === "了解项目用途" ? event.output : "";
+    } else if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
       latestControllerModel = body.model;
       if (prompt === manageProjects) {
         assert.ok(body.tools.some((tool) => tool.function?.name === "unregister_project"));
@@ -182,7 +186,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
       return Boolean(projectId);
     });
     first.stdin.write(`/authorize ${projectId}\n派发文件整理\n`);
-    await until(() => receivedWorker && terminal.output().includes("已派发「整理文件」，有结果我会告诉你。"));
+    await until(() => receivedWorker && terminal.output().includes("我的影分身已经去做「整理文件」了。"));
     assert.match(terminal.output(), /已授权 alpha 完全访问/);
     const endpoint = await readEndpoint();
     const base = `http://127.0.0.1:${endpoint.port}`;
@@ -253,7 +257,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     const authorized = await snapshot();
     assert.equal(authorized.currentProjectId, opening.project.id);
     assert.equal(authorized.projects.find((item) => item.id === opening.project.id).fullAccessGranted, true);
-    assert.equal(await (await description).json(), "已派发「了解项目用途」，有结果我会告诉你。");
+    assert.match(await (await description).json(), /^我的影分身已经去做「了解项目用途」了。\n\n「了解项目用途」的任务 ID 为 [a-f0-9-]{36}$/u);
     await until(async () => (await snapshot()).questions.length === 1);
     const waitingQuestion = await snapshot();
     const question = waitingQuestion.questions[0];

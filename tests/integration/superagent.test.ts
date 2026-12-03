@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { trustWorkspace } from "../../src/permissions/workspace-trust.ts";
 import { createSuperagent } from "../../src/superagent/controller.ts";
+import { openControllerConversation } from "../../src/superagent/conversation.ts";
 import { resolveDeliveryRoute } from "../../src/superagent/routing.ts";
 
 test("SuperAgent automatically routes concurrent project tasks and keeps the main chat available", { timeout: 15000 }, async () => {
@@ -22,6 +23,18 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
   const modelContexts = new Map<string, string>();
   const projectIds = new Map<string, string>();
   const gate = Promise.withResolvers<void>();
+  const routineConclusion = "ROUTINE_JOB done，发现 2 项待处理记录。";
+  const routineReport = [
+    "证据原文，".repeat(300),
+    "复核后确认剩余两条记录未处理。",
+    "## 交付文件",
+    "- [项目报告](project-report.md)",
+    "- [其他项目报告](../beta/other-report.md)"
+  ].join("\n\n");
+  const longReport = "核验细节。".repeat(2500) + "最后确认三项需要复查。";
+  const longTitle = "检查目前所有公开仓库的相关性以及仍然需要逐一复查的记录和后续处理方式";
+  let chatAffinity: string | undefined;
+  let completionReports = 0;
   const probeReport = [
     "## 验证结论",
     "已收到子智能体探针结果。",
@@ -39,9 +52,55 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     const prompt = [...body.messages].reverse().find((item) => item.role === "user")?.content;
     let message: Record<string, unknown> = { role: "assistant", content: "主控仍可对话" };
     let finish = "stop";
-    if (toolNames.includes("dispatch_project_task")) {
+    if (body.messages[0].content.includes("现在是任务完成回执")) {
+      const event = JSON.parse(prompt);
+      assert.equal(event.event, "project_task_completed");
+      assert.equal(request.headers["x-session-affinity"], chatAffinity);
+      assert.deepEqual(toolNames, []);
+      assert.ok(body.messages.some((entry) => entry.role === "user" && entry.content === "你好"));
+      assert.equal(event.partial, false);
+      completionReports += 1;
+      if (event.title === longTitle) {
+        assert.equal(event.output, longReport);
+        message.content = "有三项要再核对一下。";
+      } else {
+        assert.equal(event.output, routineReport);
+        message.content = routineConclusion;
+      }
+    } else if (toolNames.includes("dispatch_project_task")) {
+      chatAffinity = String(request.headers["x-session-affinity"]);
       const toolResult = body.messages.at(-1);
-      if (prompt === openAndDescribe && toolResult?.role === "tool") {
+      if (prompt === "快速检查的结论是什么" || prompt === "另一份长报告最后说了什么") {
+        assert.ok(toolNames.includes("read_project_task_result"));
+        const call = (name: string, input: Record<string, unknown>) => {
+          finish = "tool_calls";
+          message = { role: "assistant", content: null, tool_calls: [
+            { id: name + "-" + body.messages.length, type: "function", function: { name, arguments: JSON.stringify(input) } }
+          ] };
+        };
+        if (toolResult.role === "user") {
+          assert.doesNotMatch(JSON.stringify(body.messages), /证据原文|核验细节/);
+          call("list_project_tasks", {});
+        } else if (toolResult.tool_call_id?.startsWith("list_project_tasks-")) {
+          const tasks = JSON.parse(toolResult.content);
+          const title = prompt === "快速检查的结论是什么" ? "日常检索" : longTitle;
+          call("read_project_task_result", { taskId: tasks.find((task) => task.title === title).id });
+        } else {
+          const page = JSON.parse(toolResult.content);
+          assert.equal(page.status, "completed");
+          if (page.nextOffset !== null) {
+            assert.equal(page.output, longReport.slice(0, page.nextOffset));
+            call("read_project_task_result", { taskId: page.taskId, offset: page.nextOffset });
+          } else if (prompt === "快速检查的结论是什么") {
+            assert.equal(page.output, routineReport);
+            message.content = routineConclusion;
+          } else {
+            assert.ok(longReport.endsWith(page.output));
+            assert.match(page.output, /最后确认三项需要复查/);
+            message.content = "三项需要复查。";
+          }
+        }
+      } else if (prompt === openAndDescribe && toolResult?.role === "tool") {
         const { error } = JSON.parse(toolResult.content);
         assert.equal(error, `找不到项目目录「${missingProject}」。`);
         message.content = "这个目录不存在，请提供正确的项目目录。";
@@ -58,12 +117,17 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
         assert.ok(declarationIndex > 0);
         assert.equal(reply.role, "assistant");
         assert.match(reply.content, /找不到项目目录/);
+      } else if (prompt === "启动另一次快速检查") {
+        finish = "tool_calls";
+        message = { role: "assistant", content: null, tool_calls: [
+          dispatchTool("long-report", projectIds.get("alpha"), "LONG_REPORT", "routine", longTitle)
+        ] };
       } else if (prompt === "执行日常检索和代码修改") {
         finish = "tool_calls";
         message = {
           role: "assistant", content: null,
           tool_calls: [
-            dispatchTool("read", projectIds.get("alpha"), "ROUTINE_JOB", "routine"),
+            dispatchTool("read", projectIds.get("alpha"), "ROUTINE_JOB", "routine", "日常检索"),
             dispatchTool("code", projectIds.get("beta"), "CODE_JOB", "code")
           ]
         };
@@ -103,14 +167,14 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
       }
     } else if (JSON.stringify(prompt).includes("TEST_WITHOUT_CHILD")) {
       message.content = "未经验证的通过结论";
+    } else if (prompt === "LONG_REPORT") {
+      message.content = longReport;
     } else {
       const job = JSON.stringify(prompt).includes("ROUTINE_JOB") ? "ROUTINE_JOB" : "CODE_JOB";
       requests.set(job, toolNames);
       modelContexts.set(job, JSON.stringify(body.messages[0].content));
       await gate.promise;
-      message.content = job === "ROUTINE_JOB"
-        ? "ROUTINE_JOB done\n\n" + "报告正文，".repeat(300) + "\n\n交付文件：\n- [项目报告](project-report.md)\n- [其他项目报告](../beta/other-report.md)"
-        : job + " done";
+      message.content = job === "ROUTINE_JOB" ? routineReport : job + " done";
     }
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ id: "chatcmpl-test", model: body.model, choices: [{ finish_reason: finish, message }] }));
@@ -176,23 +240,41 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     gate.resolve();
     await until(() => controller!.listTasks().every((task) => ["failed", "completed"].includes(task.status)));
     assert.ok(controller.listTasks().every((task) => task.status === "completed"));
+    await until(() => controller!.conversation.some((message) => message.content.includes(routineConclusion)));
+    assert.equal(completionReports, 1);
     await controller.close();
     controller = await createSuperagent({ directory, env, readonly: true, notify() {} });
     assert.equal(controller.projects.length, 3);
     const task = controller.listTasks().find((item) => item.mode === "quick")!;
+    const routineLabel = `「${task.title}」已完成。`;
+    assert.equal(controller.conversation.find((message) => message.timelineLabel === routineLabel)?.content,
+      [routineLabel, routineConclusion].join("\n\n"));
+    await controller.selectProject(task.projectId);
+    assert.equal(await controller.chat("快速检查的结论是什么"), routineConclusion);
     assert.match(await controller.manageMemory("list", ""), /使用已确认的新核验规则/);
-    assert.match(await controller.manageMemory("list", ""), /ROUTINE_JOB done/);
-    assert.match(await controller.getResult(task) ?? "", /ROUTINE_JOB done[\s\S]*项目报告/);
+    assert.match(await controller.manageMemory("list", ""), /证据原文/);
+    assert.equal(await controller.getResult(task), routineReport);
     assert.deepEqual((await controller.getFiles(task)).map(({ relativePath, delivered }) => ({ relativePath, delivered })),
       [{ relativePath: "project-report.md", delivered: true }]);
     assert.deepEqual(await controller.listFileTaskParents(), [task.id]);
     assert.equal(resolveDeliveryRoute("public_content").mode, "high");
 
-    assert.equal(await controller.chat("测试子智能体"), "已派发「验证子智能体」，有结果我会告诉你。");
+    assert.match(await controller.chat("启动另一次快速检查"), new RegExp(longTitle));
+    const secondTask = controller.listTasks().find((item) => item.title === longTitle)!;
+    await until(() => controller!.conversation.some((message) =>
+      message.content === `「${longTitle}」已完成。\n\n有三项要再核对一下。`));
+    assert.equal(completionReports, 2);
+    assert.equal(await controller.getResult(secondTask), longReport);
+    assert.equal(await controller.chat("另一份长报告最后说了什么"), "三项需要复查。");
+    assert.ok(controller.conversation.every(({ content }) => !content.includes("核验细节")));
+
+    const probeReply = await controller.chat("测试子智能体");
+    assert.match(probeReply, /^我的影分身已经去做「验证子智能体」了。\n\n/u);
     await until(() => controller!.conversation.some((message) => message.content.startsWith("「验证子智能体」已完成。")));
     const completion = controller.conversation.find((message) => message.content.startsWith("「验证子智能体」已完成。"));
     assert.equal(completion?.content, "「验证子智能体」已完成。\n\n子智能体验证通过，1 个子智能体已完成。\n\n" + probeReport);
     const probe = controller.listTasks().find((item) => item.title === "验证子智能体")!;
+    assert.ok(probeReply.includes(probe.id));
     assert.equal(probe.delivery, "subagent_test");
     assert.equal(probe.mode, "high");
     assert.deepEqual((await controller.getActivity(probe)).children?.map((child) => child.status), ["completed"]);
@@ -213,10 +295,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     const failedProbe = controller.listTasks().find((item) => item.title === "检查漏跑")!;
     assert.match(await controller.getResult(failedProbe) ?? "", /^分身未启动子智能体，测试未通过。/);
 
-    // Model an older task whose retained operation log predates stored task results.
-    const legacyRecord = path.join(directory, "project-records", task.projectId, "execution", task.id + ".json");
-    const { operations: legacyOperations } = JSON.parse(await fs.readFile(legacyRecord, "utf8"));
-    await fs.writeFile(legacyRecord, JSON.stringify({ operations: legacyOperations }));
+    const routineOperations = (await controller.getActivity(task, true)).operations;
     await fs.rename(projectA, path.join(root, "moved-alpha"));
 
     const archived = await controller.getActivity(probe, true);
@@ -227,10 +306,102 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.equal(archived.children?.[0].output, execution.children?.[0].output);
     assert.deepEqual(await controller.listChildTaskParents(), [probe.id]);
     assert.match(await controller.getResult(probe) ?? "", /子智能体验证通过/);
-    assert.deepEqual((await controller.getActivity(task, true)).operations, legacyOperations);
-    assert.match(await controller.getResult(task) ?? "", /ROUTINE_JOB done[\s\S]*项目报告/);
+    assert.deepEqual((await controller.getActivity(task, true)).operations, routineOperations);
+    assert.equal(await controller.getResult(task), routineReport);
+
+    // Simulate a legacy installation that only retained the full report in main chat.
+    await controller.close();
+    const legacyRecord = path.join(directory, "project-records", task.projectId, "execution", task.id + ".json");
+    await fs.writeFile(legacyRecord, JSON.stringify({ operations: routineOperations }));
+    const history = await openControllerConversation(directory, { enabled: true }, env);
+    await history.append({ role: "assistant", projectId: task.projectId, timelineLabel: routineLabel,
+      content: routineLabel + "\n\n" + routineReport });
+    controller = await createSuperagent({ directory, env, readonly: true, notify() {} });
+    assert.equal(await controller.getResult(task), routineReport);
   } finally {
     gate.resolve();
+    await controller?.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("SuperAgent retries a false dispatch claim and shows a receipt only for a created task", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-receipt-"));
+  const attempts = new Map<string, number>();
+  const missed = "看看项目线上有什么新的 issue";
+  const recovered = "查看最新 issue 的处理进度";
+  const quote = "「已派发」这句话有什么含义？";
+  const fakeReceipt = "已派发「查看线上最新 issue」，有结果我会告诉你。";
+  let projectId = "";
+  const server = http.createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    const prompt = body.messages.at(-1)?.content;
+    if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
+      const count = (attempts.get(prompt) ?? 0) + 1;
+      attempts.set(prompt, count);
+      if (prompt === recovered && body.messages[0].content.includes("本轮没有创建任务")) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", content: null, tool_calls: [dispatchTool("retry", projectId, recovered, "routine", "核对 issue")]
+        } }] }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const parts = prompt === quote ? ["「已派发」是任务创建成功的回执。"]
+        : count === 1 ? ["已", "派发", "「查看线上最新 issue」，有结果我会告诉你。"]
+          : ["我的影分身已经", "去做「查看线上最新 issue」了。"];
+      for (const content of parts) {
+        response.write("data: " + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + "\n\n");
+      }
+      response.write("data: " + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }) + "\n\n");
+      response.end("data: [DONE]\n\n");
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "核对完成。" } }] }));
+  });
+  let controller: Awaited<ReturnType<typeof createSuperagent>> | undefined;
+  try {
+    const cwd = path.join(root, "project");
+    await fs.mkdir(cwd);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const env = {
+      LAB_AGENT_HOME: root,
+      LAB_MODEL_GATEWAY_URL: "http://127.0.0.1:" + address.port + "/v1/chat/completions",
+      LAB_MODEL_GATEWAY_PROTOCOL: "openai-chat",
+      LAB_AGENT_MODEL: "mock-model",
+      LAB_AGENT_NETWORK_MODE: "offline",
+      LAB_AGENT_TRANSCRIPT_ENABLED: "true"
+    };
+    await trustWorkspace({ cwd, env });
+    controller = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {} });
+    projectId = (await controller.register(cwd)).id;
+
+    const drafts: string[] = [];
+    assert.equal(await controller.chat(missed, undefined, {}, { onText: (text) => drafts.push(text) }), "本轮未创建任务。");
+    assert.equal(attempts.get(missed), 2);
+    assert.ok(drafts.length > 0);
+    assert.ok(drafts.every((text) => !/已派发|已经去做/.test(text)));
+    assert.equal(controller.listTasks().length, 0);
+    assert.ok(controller.conversation.every(({ content }) => content !== fakeReceipt));
+
+    const reply = await controller.chat(recovered);
+    assert.equal(attempts.get(recovered), 2);
+    const [task] = controller.listTasks();
+    assert.equal(controller.listTasks().length, 1);
+    assert.ok(reply.startsWith("我的影分身已经去做「核对 issue」了。"));
+    assert.ok(reply.includes(task.id));
+    assert.equal(controller.conversation.find(({ content }) => content === reply)?.timelineLabel, "派发 「核对 issue」");
+    assert.equal(await controller.chat(quote), "「已派发」是任务创建成功的回执。");
+    assert.equal(attempts.get(quote), 1);
+    assert.equal(controller.listTasks().length, 1);
+  } finally {
     await controller?.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
