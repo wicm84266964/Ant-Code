@@ -4,6 +4,10 @@
 
 ## 2.1.3 - 2026-12-03
 
+已于北京时间 21:55:31 发布稳定版 [v2.1.3](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.3)。标签指向 `fe66ea571e28a06c7d04d339484614739d22ee20`，版本经 [PR #109](https://github.com/wicm84266964/Ant-Code/pull/109) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47119274282)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47120015843) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47120856655) 均通过。
+
+正式仓 Windows 完整发布验收通过，包含 1,672 项单元与集成测试和 47 项 Dashboard 浏览器测试，失败与跳过均为 0。跨仓校验覆盖 22 个字节一致文件和 3 项审阅差异。
+
 - 快速分身做完后，主控结合任务原文和近期聊天直接汇报结论。可以追问已有结果，任务名称也会完整保存。
 - 主控可取消排队任务。立即执行可使用空余并发名额，达到默认三并发上限时，可确认让指定任务临时开始。
 - 任务和子智能体详情支持拖动滚动条。主控的动作提示、上下文用量和缓存命中移到输入栏下方。
