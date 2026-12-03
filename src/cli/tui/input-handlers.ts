@@ -201,6 +201,10 @@ export function handleQuestionInput(inputValue: unknown, key: InkKey, current: T
     setPendingQuestion(null);
     replaceQuestionDraft("");
     setMode("input");
+    if (pending.localForm) {
+      pending.resolve?.({ answer, selectedChoice: null });
+      return;
+    }
     addEntry("answer", "你已回答", answer || "[空]");
     setActivity((value) => ({ ...value, status: "回答已提交" }));
     pending.resolve?.({

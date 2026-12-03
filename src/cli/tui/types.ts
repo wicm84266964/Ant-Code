@@ -154,6 +154,7 @@ export type TuiPendingApproval = {
 };
 
 export type TuiPendingQuestion = {
+  localForm?: boolean;
   remoteQuestionId?: string;
   focusedIndex?: number;
   choices?: TuiQuestionChoice[];
@@ -355,7 +356,7 @@ export type TuiEntry = {
 export type TuiCommandPanel = {
   dialog?: "confirm" | "info";
   projectAuthorizationTurnId?: string;
-  controllerReader?: { kind: "task" | "child" | "file" | "approval"; id: string };
+  controllerReader?: { kind: "task" | "child" | "file" | "approval" | "clone"; id: string };
   actions?: Array<import("./format.ts").SidebarAction & { label: string }>;
   kind?: string;
   title?: string;
@@ -425,7 +426,8 @@ export type TuiUiState = {
   backgroundExitPending: boolean;
   idleSilent: boolean;
   transcriptScrollOffset: number;
-  streamScrollOffset: number;
+  transcriptAnchorId?: string | null;
+  streamScrollOffset: number | null;
   selectedEntryId: string | null;
   selectedEntryHighlightUntil: number;
   transcriptSelection: TextSelection | null;

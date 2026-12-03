@@ -109,7 +109,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
       modelContexts.set(job, JSON.stringify(body.messages[0].content));
       await gate.promise;
       message.content = job === "ROUTINE_JOB"
-        ? "ROUTINE_JOB done\n\n交付文件：\n- [项目报告](project-report.md)\n- [其他项目报告](../beta/other-report.md)"
+        ? "ROUTINE_JOB done\n\n" + "报告正文，".repeat(300) + "\n\n交付文件：\n- [项目报告](project-report.md)\n- [其他项目报告](../beta/other-report.md)"
         : job + " done";
     }
     response.writeHead(200, { "content-type": "application/json" });
@@ -182,7 +182,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     const task = controller.listTasks().find((item) => item.mode === "quick")!;
     assert.match(await controller.manageMemory("list", ""), /使用已确认的新核验规则/);
     assert.match(await controller.manageMemory("list", ""), /ROUTINE_JOB done/);
-    assert.match(await controller.getResult(task) ?? "", /ROUTINE_JOB done/);
+    assert.match(await controller.getResult(task) ?? "", /ROUTINE_JOB done[\s\S]*项目报告/);
     assert.deepEqual((await controller.getFiles(task)).map(({ relativePath, delivered }) => ({ relativePath, delivered })),
       [{ relativePath: "project-report.md", delivered: true }]);
     assert.deepEqual(await controller.listFileTaskParents(), [task.id]);
@@ -212,6 +212,23 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.deepEqual(await controller.listChildTaskParents(), [probe.id]);
     const failedProbe = controller.listTasks().find((item) => item.title === "检查漏跑")!;
     assert.match(await controller.getResult(failedProbe) ?? "", /^分身未启动子智能体，测试未通过。/);
+
+    // Model an older task whose retained operation log predates stored task results.
+    const legacyRecord = path.join(directory, "project-records", task.projectId, "execution", task.id + ".json");
+    const { operations: legacyOperations } = JSON.parse(await fs.readFile(legacyRecord, "utf8"));
+    await fs.writeFile(legacyRecord, JSON.stringify({ operations: legacyOperations }));
+    await fs.rename(projectA, path.join(root, "moved-alpha"));
+
+    const archived = await controller.getActivity(probe, true);
+    assert.equal(archived.archiveOnly, true);
+    assert.deepEqual(archived.operations, execution.operations);
+    assert.deepEqual(archived.children?.map(({ id, status, operations }) => ({ id, status, tools: operations?.map(({ label }) => label) })),
+      [{ id: execution.children?.[0].id, status: "completed", tools: ["read_file", "list_files"] }]);
+    assert.equal(archived.children?.[0].output, execution.children?.[0].output);
+    assert.deepEqual(await controller.listChildTaskParents(), [probe.id]);
+    assert.match(await controller.getResult(probe) ?? "", /子智能体验证通过/);
+    assert.deepEqual((await controller.getActivity(task, true)).operations, legacyOperations);
+    assert.match(await controller.getResult(task) ?? "", /ROUTINE_JOB done[\s\S]*项目报告/);
   } finally {
     gate.resolve();
     await controller?.close();

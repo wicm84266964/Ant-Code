@@ -1,7 +1,7 @@
 import path from "node:path";
 import { userConfigDir } from "../permissions/workspace-trust.ts";
-import type { ProjectRegistration, ProjectTask } from "./state.ts";
-import type { ExecutionOperation } from "./project-records.ts";
+import type { ProjectClone, ProjectRegistration, ProjectTask } from "./state.ts";
+import type { ExecutionChild, ExecutionOperation } from "./project-records.ts";
 import type { LabModel } from "../model-gateway/models.ts";
 
 export const SERVICE_FLAG = "--superagent-service";
@@ -30,8 +30,11 @@ export type TaskDetail = {
   output?: string;
   activity?: string;
   operations?: ExecutionOperation[];
-  children?: Array<{ id: string; title: string; profile: string; status: string; progress: string; output: string; operations?: ExecutionOperation[] }>;
+  children?: ExecutionChild[];
+  archiveOnly?: boolean;
 };
+export type CloneSummary = ProjectClone & { running: number; queued: number };
+export type CloneDetail = { clone: CloneSummary; progress: string; tasks: TaskSummary[] };
 export type LocalSnapshot = {
   chatRevision?: number;
   conversationId?: string;
@@ -50,6 +53,7 @@ export type LocalSnapshot = {
   currentProjectId?: string;
   stopping: boolean;
   tasks?: TaskSummary[];
+  clones?: CloneSummary[];
 };
 export type ShutdownConfirmation = { confirmation: string; activeTasks: number };
 export type LocalCall = {
@@ -59,6 +63,7 @@ export type LocalCall = {
   permissions?: SuperagentPermissions;
   awaitProjectAuthorization?: boolean;
   answer?: TaskQuestionAnswer;
+  clone?: Record<string, unknown>;
 };
 
 export function superagentDirectory(env: NodeJS.ProcessEnv) {

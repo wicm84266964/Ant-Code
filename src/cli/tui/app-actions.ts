@@ -964,7 +964,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     }
     if (event.type === "turn_start") {
       setTranscriptOffset(0);
-      setStreamOffset(0);
+      setStreamOffset(null);
       setStream(initialStream({ active: true, thinkingVisible: stateRef.current.thinkingVisible }));
       addEntry("turn", `turn ${event.turnIndex}`, `promptBytes=${event.promptBytes}`);
     } else if (event.type === "gateway_request_start") {
@@ -1114,10 +1114,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
           thinkingVisible: false
         }
         : undefined);
-      if (transcriptScrollOffsetRef.current === 0) {
-        setTranscriptOffset(0);
-      }
-      setStreamOffset(0);
+      setStreamOffset(null);
       setStream(initialStream());
     } else if (event.type === "turn_interrupted") {
       const steered = String(event.reason ?? "").trim() === "guided";
@@ -1164,14 +1161,14 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
       pushInspector(makeInspector("复核提醒", "review.gate", event.text ?? body, "tool"), { focus: false });
     } else if (event.type === "tool_limit") {
       flushStreamDeltasNow();
-      setStreamOffset(0);
+      setStreamOffset(null);
       setStream(initialStream());
       const body = `在最终助手响应前已达到工具轮次上限（${event.maxToolRounds ?? "未知"} 轮）。待执行工具数：${event.toolCallCount ?? 0}。`;
       addEntry("error", "工具轮次上限", body);
       pushInspector(makeInspector("工具轮次上限", "session", body, "tool"), { focus: true });
     } else if (event.type === "context_overflow") {
       flushStreamDeltasNow();
-      setStreamOffset(0);
+      setStreamOffset(null);
       setStream(initialStream());
       const body = `压缩历史和工具结果后仍超过上下文窗口（约 ${event.promptTokensEstimate ?? "未知"} tokens，上限 ${event.maxTokens ?? "未知"}）。已取消本轮请求，避免网关返回 400。`;
       addEntry("error", "上下文超出窗口", body);
@@ -1180,7 +1177,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
       lastTurnStatusRef.current = String(event.status ?? "completed");
       flushStreamDeltasNow();
       if (event.status !== "completed") {
-        setStreamOffset(0);
+        setStreamOffset(null);
         setStream(initialStream());
         addEntry("turn", event.status ?? "turn", `outputBytes=${event.outputBytes}`);
       }

@@ -11,7 +11,7 @@ import chalk from "chalk";
 import { TuiApp } from "../../src/cli/tui/app.ts";
 import { createSession } from "../../src/core/session.ts";
 import { displayWidth } from "../../src/cli/tui/input-editor.ts";
-import type { LocalCall, LocalSnapshot } from "../../src/superagent/local-protocol.ts";
+import type { CloneSummary, LocalCall, LocalSnapshot } from "../../src/superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../src/superagent/state.ts";
 
 const session = await createSession({
@@ -58,6 +58,12 @@ test("controller uses the original slash palette and displays pending reply text
     assert.match(terminal.frame, /[\u2801-\u28ff] 生成回答/);
     assert.doesNotMatch(terminal.frame.split("\n")[0], /[\u2801-\u28ff]/);
     state.pending = { ...state.pending!, text: Array.from({ length: 12 }, (_, i) => "正在生成第 " + (i + 1) + " 行").join("\n") };
+    await until(() => terminal.frame.includes("正在生成第 1 行"));
+    assert.doesNotMatch(terminal.frame, /正在生成第 12 行/);
+    const liveThumb = terminal.point("█", "正在生成第 1 行");
+    terminal.pointer(0, liveThumb);
+    terminal.pointer(32, { x: liveThumb.x - 5, y: liveThumb.y + 6 });
+    terminal.pointer(0, { x: liveThumb.x - 5, y: liveThumb.y + 6 }, "m");
     await until(() => terminal.frame.includes("正在生成第 12 行"));
     assert.equal(terminal.frame.match(spinner)?.length, 1);
     state.pending = null;
@@ -79,6 +85,66 @@ test("controller uses the original slash palette and displays pending reply text
     terminal.stdin.write("\r");
     await until(() => terminal.frame.includes("[总览]"));
     assert.deepEqual(calls, []);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("a new long reply opens at its first line and the transcript scrollbar can drag both ways", async () => {
+  const oldText = "之前的消息";
+  const state: LocalSnapshot = {
+    conversation: [{ id: 1, role: "assistant", content: oldText }],
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+  };
+  const terminal = renderController(state);
+  try {
+    await until(() => terminal.frame.includes(oldText));
+    const start = "新回复开头";
+    const end = "新回复结尾";
+    const body = [start, ...Array.from({ length: 40 }, (_, i) => `正文 ${i + 1}`), end].join("\n");
+    state.conversation.push({ id: 2, role: "user", content: "新问题" }, { id: 3, role: "assistant", content: body });
+    await until(() => terminal.frame.includes(start));
+    assert.doesNotMatch(terminal.frame, /新回复结尾|之前的消息/);
+    terminal.resize(98, 24);
+    await until(() => terminal.frame.includes(start) && !terminal.frame.includes("[总览]"));
+
+    const thumb = terminal.point("█");
+    terminal.pointer(0, thumb);
+    terminal.pointer(32, { x: thumb.x - 8, y: thumb.y + 16 });
+    terminal.pointer(0, { x: thumb.x - 8, y: thumb.y + 16 }, "m");
+    await until(() => terminal.frame.includes(end));
+    assert.doesNotMatch(terminal.frame, /新回复开头/);
+
+    const bottomThumb = terminal.point("█");
+    terminal.pointer(0, bottomThumb);
+    terminal.pointer(32, { x: bottomThumb.x, y: 4 });
+    terminal.pointer(0, { x: bottomThumb.x, y: 4 }, "m");
+    await until(() => terminal.frame.includes(oldText));
+    const historyRow = terminal.point(oldText).y;
+    const previousCounter = terminal.frame.match(/查看历史 1-\d+\/\d+/)?.[0];
+    assert.ok(previousCounter);
+    state.conversation.push({ id: 4, role: "assistant", content: "另一条新回复" });
+    await until(() => /查看历史 1-\d+\/\d+/.test(terminal.frame) && !terminal.frame.includes(previousCounter));
+    assert.equal(terminal.point(oldText).y, historyRow);
+    assert.doesNotMatch(terminal.frame, /新回复结尾|另一条新回复/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("reconnecting shows the start of a saved long reply and can scroll back to earlier chat", async () => {
+  const start = "已保存的回复开头";
+  const end = "已保存的回复结尾";
+  const content = [start, ...Array.from({ length: 40 }, (_, i) => `已保存的正文 ${i + 1}`), end].join("\n");
+  const terminal = renderController({
+    conversation: [{ id: 1, role: "user", content: "之前的问题" }, { id: 2, role: "assistant", content }],
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+  });
+  try {
+    await until(() => terminal.frame.includes(start));
+    assert.doesNotMatch(terminal.frame, /已保存的回复结尾/);
+    terminal.stdin.write("\x1b[5~");
+    await until(() => terminal.frame.includes("之前的问题"));
   } finally {
     terminal.app.unmount();
   }
@@ -154,6 +220,61 @@ test("SuperAgent slash menu runs its commands and keeps replies below existing c
     const exit = terminal.app.waitUntilExit();
     type("/exit");
     await exit;
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("the project sidebar creates and retires a persistent clone through explicit clicks", async () => {
+  const project = { id: "project-a", name: "资料项目", cwd: process.cwd(), fullAccessGranted: true };
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0,
+    stopping: false, projects: [project], currentProjectId: project.id, tasks: [], clones: [] };
+  const clone: CloneSummary = { id: "clone-a", projectId: project.id, name: "知识库维护", duty: "归档新笔记",
+    status: "active", running: 0, queued: 0 };
+  const mutations: unknown[] = [];
+  const terminal = renderController(state, async (call) => {
+    if (call.action === "clone-detail") return { clone, progress: "索引已核验", tasks: [] };
+    if (call.action === "clone-action") {
+      mutations.push(call.clone);
+      if (call.clone?.action === "create") state.clones = [clone];
+      if (call.clone?.action === "retire") clone.status = "retired";
+      return { message: "操作完成" };
+    }
+    assert.fail("unexpected action " + call.action);
+  });
+  try {
+    await until(() => terminal.frame.includes("[总览]"));
+    terminal.resize(76, 24);
+    await until(() => terminal.frame.includes("[侧栏]") && !terminal.frame.includes("[总览]"));
+    terminal.click("[侧栏]");
+    await until(() => terminal.frame.includes("[总览]"));
+    terminal.click("项目");
+    await until(() => terminal.frame.includes("[克隆体]"));
+    terminal.click("[克隆体]");
+    await until(() => terminal.frame.includes("[＋ 新建克隆体]"));
+    terminal.click("[＋ 新建克隆体]");
+    await until(() => terminal.frame.includes("[下一步]"));
+    terminal.stdin.write("知识库维护");
+    await until(() => terminal.frame.includes("回答> 知识库维护"));
+    terminal.click("[下一步]");
+    await until(() => terminal.frame.includes("[创建]"));
+    terminal.stdin.write("归档新笔记");
+    await until(() => terminal.frame.includes("回答> 归档新笔记"));
+    terminal.click("[创建]");
+    await until(() => /知识库维护 +待命/.test(terminal.frame));
+    terminal.click("知识库维护");
+    await until(() => terminal.frame.includes("索引已核验"));
+    terminal.click("[管理]");
+    await until(() => terminal.frame.includes("[回收]"));
+    terminal.click("[回收]");
+    await until(() => terminal.frame.includes("[确认回收]"));
+    assert.equal(mutations.length, 1);
+    terminal.click("[确认回收]");
+    await until(() => /知识库维护 +已回收/.test(terminal.frame));
+    assert.deepEqual(mutations, [
+      { action: "create", projectId: project.id, name: clone.name, duty: clone.duty },
+      { action: "retire", cloneId: clone.id }
+    ]);
   } finally {
     terminal.app.unmount();
   }
@@ -258,6 +379,8 @@ test("a reply table opens and closes inline with the mouse", async () => {
   });
   try {
     terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("记录 1") && !terminal.frame.includes("[总览]"));
+    terminal.stdin.write("\x1b[6~");
     await until(() => terminal.frame.includes("[展开]"));
     terminal.click("[展开]");
     await until(() => terminal.frame.includes("[收起]"));
@@ -701,7 +824,9 @@ function renderController(initial: LocalSnapshot = {
     mouse(label, 0, "m");
   }
   function mouse(label: string, code: number, final = "M") {
-    const { x, y } = point(label);
+    pointer(code, point(label), final);
+  }
+  function pointer(code: number, { x, y }: { x: number; y: number }, final = "M") {
     stdin.write(`\x1b[<${code};${x};${y}${final}`);
   }
   function styled(label: string, code: string) {
@@ -712,7 +837,7 @@ function renderController(initial: LocalSnapshot = {
     Object.assign(stdout, { columns, rows });
     stdout.emit("resize");
   }
-  return { app, stdin, get frame() { return frame; }, point, click, mouse, styled, resize };
+  return { app, stdin, get frame() { return frame; }, point, click, mouse, pointer, styled, resize };
 }
 
 function enableTestColor(t: TestContext, level: 2 | 3 = 2) {

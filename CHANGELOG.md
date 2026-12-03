@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.1.2 - 2026-12-03
+
+- SuperAgent 支持长期克隆体，可从项目页管理，也可交给主控办理。克隆体固定使用快速模式，可按上次进度继续维护项目，也支持每天或每周定时运行。
+- TUI 支持拖动滚动条。新长回复与重连后的最近长回复从开头显示。
+- 原项目目录不可用时，任务详情可回看主控已保存的操作、结果和子智能体记录。
+- [2.1.2 中文说明](docs/releases/2.1.2-superagent-clones_zh.md)
+
 ## 2.1.1 - 2026-12-03
 
 已于北京时间 2026-12-03 13:09:12 发布稳定版 [v2.1.1](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.1)。标签指向 `d141a512ca3c78518927865c7e7e8ef0f59b369c`，功能经 [PR #105](https://github.com/wicm84266964/Ant-Code/pull/105) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47039473482)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47039951365) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47040445639) 均通过。
