@@ -4,6 +4,10 @@
 
 ## 2.1.1 - 2026-12-03
 
+已于北京时间 2026-12-03 13:09:12 发布稳定版 [v2.1.1](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.1)。标签指向 `d141a512ca3c78518927865c7e7e8ef0f59b369c`，功能经 [PR #105](https://github.com/wicm84266964/Ant-Code/pull/105) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47039473482)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47039951365) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47040445639) 均通过。
+
+正式仓通过 Windows 完整发布验证。按 Node 测试运行器口径，单元与集成 1,664 项、Dashboard 浏览器 47 项，均通过。跨仓校验覆盖 27 个字节一致文件和 7 项审阅差异。
+
 - SuperAgent 支持后台重启后接续主控聊天，可翻页和搜索历史。长对话按模型窗口控制上下文。
 - 右栏按待处理、在途和近期任务分组。子智能体和文件页签只列出有相关记录的分身。
 - 主控支持三个不同项目的分身并发，可从对话、项目页签或 `/unregister` 取消失效项目的注册。
