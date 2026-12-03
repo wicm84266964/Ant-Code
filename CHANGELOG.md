@@ -4,6 +4,10 @@
 
 ## 2.1.2 - 2026-12-03
 
+已于北京时间 2026-12-03 17:06:17 发布稳定版 [v2.1.2](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.2)。发布标签指向 `96946be3ac4cd33b44a892a4b2d9855e253e9e82`。版本经 [PR #107](https://github.com/wicm84266964/Ant-Code/pull/107) 合并，[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47071464877)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47072124567) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47072685552) 均通过。
+
+开发仓和正式仓分别通过 Windows 完整发布验证。按各仓 Node 测试运行器口径，每仓单元与集成测试 1,668 项、Dashboard 浏览器测试 47 项均通过，失败与跳过均为 0。跨仓校验覆盖 30 个字节一致文件和 8 项审阅差异。
+
 - SuperAgent 支持长期克隆体，可从项目页管理，也可交给主控办理。克隆体固定使用快速模式，可按上次进度继续维护项目，也支持每天或每周定时运行。
 - TUI 支持拖动滚动条。新长回复与重连后的最近长回复从开头显示。
 - 原项目目录不可用时，任务详情可回看主控已保存的操作、结果和子智能体记录。
