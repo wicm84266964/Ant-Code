@@ -12,6 +12,7 @@ export type ProjectMemoryEntry = {
   at: string;
   kind: MemoryKind;
   text: string;
+  resultSummary?: string;
   taskId?: string;
   sessionId?: string;
   supersedes?: string;

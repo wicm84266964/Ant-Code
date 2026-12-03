@@ -597,9 +597,15 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   }) : controller ? null : h(CompactSideSummary, { session: sessionRef.current, activity });
   const controllerStatus = controller?.pendingActionStatus || controller?.failure
     || (controller?.snapshot.stopping ? "后台正在关闭" : controller?.snapshot.pending ? "主控回复中" : "主控就绪");
+  const usage = controller?.snapshot.controllerUsage;
+  const usedContext = usage?.promptTokens === undefined ? "—" : `≈${usage.promptTokens / 1000}k`;
+  const contextLimit = usage?.contextTokens === undefined ? "—" : `${usage.contextTokens / 1000}k`;
+  const cacheCounts = wide && usage?.cachedPromptTokens !== undefined && usage.providerInputTokens !== undefined
+    ? ` (${usage.cachedPromptTokens / 1000}k/${usage.providerInputTokens / 1000}k)` : "";
+  const cacheText = usage?.cachePercent === undefined ? "—" : `${usage.cachePercent.toFixed(1)}%${cacheCounts}`;
   return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
     h(StatusBar, { session: sessionRef.current, cwd: props.cwd, controllerControls, controllerModel: controller?.snapshot.model, controllerTargetsRef: headerTargetsRef, pointerFeedback,
-      activity: s.clipboardFeedback || controller ? { ...activity, status: s.clipboardFeedback || controllerStatus } : activity,
+      activity: s.clipboardFeedback ? { ...activity, status: s.clipboardFeedback } : activity,
       pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
     h(Box, { flexDirection: wide ? "row" : "column", height: bodyRows, minHeight: bodyRows, flexShrink: 0 },
       controllerSidebarOpen ? null : h(LogPane, {
@@ -648,8 +654,9 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       superagent: Boolean(controller),
       theme
     }),
-    controller ? h(FooterBar, { controllerFooter: `任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`, theme })
+    controller ? h(FooterBar, { controllerFooter: `上下文 ${usedContext}/${contextLimit} · 缓存命中 ${cacheText}    任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`
+      + (wide ? "    /help 命令" : ""), theme })
       : h(PermissionFooter, { session: sessionRef.current, width, theme }),
-    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? "拖选复制 | /help 命令" : undefined, theme })
+    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? s.clipboardFeedback || controllerStatus : undefined, theme })
   );
 }

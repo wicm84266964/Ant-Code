@@ -215,6 +215,11 @@ test("dashboard context status prefers live gateway prompt over persisted messag
   });
 
   assert.equal(text, "40k / 200k · 20% · 缓存命中 50%");
+  const context = { livePromptTokens: 40000, maxTokens: 200000, providerPromptTokens: 39000 };
+  assert.equal(module.formatContextUsage({ ...context, providerCachedPromptTokens: null }),
+    "40k / 200k · 20% · 缓存命中 --");
+  assert.equal(module.formatContextUsage({ ...context, providerCachedPromptTokens: 0 }),
+    "40k / 200k · 20% · 缓存命中 0%");
 });
 
 test("dashboard running send button exposes interrupt action", async () => {

@@ -140,7 +140,12 @@ export function summarizeProviderUsage(value: unknown): ProviderUsageSummary {
     "totalTokens",
     "total_token_count"
   ]);
-  const cachedPromptTokens = firstFinite(value, [
+  const cacheFields = [
+    "prompt_tokens_details.cached_tokens",
+    "promptTokensDetails.cachedTokens",
+    "input_tokens_details.cached_tokens",
+    "inputTokensDetails.cachedTokens",
+    "prompt_cache_hit_tokens",
     "cached_tokens",
     "cachedTokens",
     "cache_read_input_tokens",
@@ -148,12 +153,12 @@ export function summarizeProviderUsage(value: unknown): ProviderUsageSummary {
     "cache_read_tokens",
     "cached_input_tokens",
     "cachedInputTokens",
-    "cached_content_token_count",
-    "prompt_tokens_details.cached_tokens",
-    "promptTokensDetails.cachedTokens",
-    "input_tokens_details.cached_tokens",
-    "inputTokensDetails.cachedTokens"
-  ]);
+    "cached_content_token_count"
+  ];
+  const cacheCounts = cacheFields.map((field) => finiteNumber(getPath(value, field)))
+    .filter((count): count is number => count !== undefined && count >= 0);
+  // Compatible gateways can report hits under one alias and leave other aliases at zero.
+  const cachedPromptTokens = cacheCounts.find((count) => count > 0) ?? cacheCounts[0];
   const totalTokens = explicitTotal !== undefined
     ? explicitTotal
     : promptTokens !== undefined && completionTokens !== undefined

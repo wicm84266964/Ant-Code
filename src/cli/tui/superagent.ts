@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { redactText } from "../../core/events.ts";
-import { taskStatusLabel } from "../../superagent/controller.ts";
+import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import type { ChatHistoryPage, CloneDetail, CloneSummary, ControllerModelCatalog, LocalSnapshot, ShutdownConfirmation, SuperagentPermissions, TaskDetail, TaskFile, TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import type { ChatHistoryPage, CloneDetail, CloneSummary, ControllerModelCatalog, DispatchReceipt, LocalSnapshot, ShutdownConfirmation, SuperagentPermissions, TaskDetail, TaskFile, TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -276,7 +276,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!clone) return;
     const writable = !options?.permissions.readonly;
     const actions: TuiCommandPanel["actions"] = [];
-    if (clone.status === "active") actions.push({ label: "[运行]", kind: "controller-clone-run", value: clone.id });
+    if (clone.status === "active") actions.push({ label: "[立即运行]", kind: "controller-clone-run", value: clone.id });
     if (writable && clone.status !== "retired") actions.push({ label: "[管理]", kind: "controller-clone-manage", value: clone.id });
     const schedule = cloneScheduleText(clone);
     updatePanel((previous) => previous?.controllerReader?.kind === "clone" && previous.controllerReader.id === cloneReaderId ? {
@@ -416,7 +416,9 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       });
       const next = await connection.snapshot(AbortSignal.timeout(2000)).catch(() => null);
       if (next) acceptSnapshot(next);
-      setFailure("");
+      const newest = next?.conversation.slice().reverse() ?? [];
+      const sent = newest.findIndex((message) => message.role === "user" && message.content === prompt);
+      setFailure(!slash && sent > 0 ? newest[sent - 1]?.timelineLabel ?? "" : "");
       return slash ? result : undefined;
     } finally {
       if (pendingId.current === id) pendingId.current = "";
@@ -441,9 +443,9 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   async function runClone(id: string, objective: string) {
     if (!connection || !options) return;
     try {
-      const result = await connection.call<{ title: string }>({ action: "clone-run", value: id, id: objective, permissions: options.permissions },
+      const result = await connection.call<DispatchReceipt>({ action: "clone-run", value: id, id: objective, permissions: options.permissions },
         AbortSignal.timeout(5000));
-      setFailure("已派发「" + result.title + "」。");
+      setFailure(dispatchStatusText(result));
     } catch (error) { report(error); }
   }
 
@@ -575,7 +577,10 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     async answerQuestion(id: string, answer: TaskQuestionAnswer) {
       try {
         const accepted = await connection.call<boolean>({ action: "answer-question", value: id, answer }, AbortSignal.timeout(5000));
-        setFailure(accepted ? (answer.cancelled ? "已取消回答，任务已收到" : "已提交回答，任务继续") : "该问题已回答或取消");
+        const concurrency = snapshot.questions?.some((question) => question.id === id && question.kind === "concurrency");
+        setFailure(!accepted ? "该问题已回答或取消" : concurrency
+          ? answer.cancelled ? "已取消立即启动" : "已提交并发决定"
+          : answer.cancelled ? "已取消回答，任务已收到" : "已提交回答，任务继续");
       } catch (error) {
         report(error);
       }

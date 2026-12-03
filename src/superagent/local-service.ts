@@ -57,6 +57,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       pending: active ? { id: active.id, prompt: active.prompt, text: active.text } : null,
       projectOpening,
       model: controller.model,
+      controllerUsage: controller.usage,
       notices: notices.slice(),
       pendingApprovals: controller.listApprovals().length,
       approvals: controller.approvalSummaries(),
@@ -158,7 +159,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "tasks": return controller.listTasks();
         case "clone-action": return controller.cloneAction(call.clone ?? {}, call.permissions ?? {});
         case "clone-detail": return controller.cloneDetail(value);
-        case "clone-run": return controller.runClone(value, call.id ?? "", call.permissions ?? {});
+        case "clone-run": return controller.runClone(value, call.id ?? "", call.permissions ?? {}, true);
         case "child-task-parents": return controller.listChildTaskParents();
         case "file-task-parents": return controller.listFileTaskParents();
         case "memory": return controller.manageMemory(call.id ?? "list", value, call.permissions?.readonly === true);

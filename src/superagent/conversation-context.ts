@@ -16,6 +16,8 @@ export function controllerPromptBudget(config: LabAgentConfig, tools: Message[])
   });
   return {
     tokenLimit,
+    contextTokens: window.maxTokens,
+    measure,
     fits(messages: Message[], schemas = tools) {
       const size = measure(messages, schemas);
       return size.tokens <= tokenLimit && size.bytes <= byteLimit;
@@ -31,7 +33,7 @@ const SUMMARY_PROMPT = [
 
 export async function prepareControllerHistory(options: {
   history: History; gateway: ReturnType<typeof createLabModelGateway>; budget: ReturnType<typeof controllerPromptBudget>;
-  system: Message; turn: Message[]; signal?: AbortSignal; onError: () => void;
+  system: Message; turn: Message[]; signal?: AbortSignal; onError?: () => void;
 }) {
   const { history, gateway, budget, system, turn, signal } = options;
   const recent = history.recent.slice(-24);
@@ -45,7 +47,7 @@ export async function prepareControllerHistory(options: {
   const cutoff = messages.length ? (recent[recent.length - messages.length].id ?? 1) - 1 : recent.at(-1)?.id ?? 0;
   const covered = history.summary?.through ?? 0;
   const summaryLimit = Math.min(12_000, Math.max(300, Math.floor(budget.tokenLimit / 2)));
-  if (cutoff > covered && (cutoff - covered >= 8 || messages.length < 4)) {
+  if (options.onError && cutoff > covered && (cutoff - covered >= 8 || messages.length < 4)) {
     try {
       const page = await history.page(Math.min(cutoff, covered + 24), 24);
       const source = page.messages.filter((message) => (message.id ?? 0) > covered);
