@@ -139,7 +139,7 @@ import {
 import { resolveTheme } from "./theme.ts";
 import { mergeSuperagentEntries, projectAuthorizationPanel, superagentEntries, useSuperagentState } from "./superagent.ts";
 import { listSuperagentCommands } from "../../commands/registry.ts";
-import { createScrollableRegion } from "./scroll-region.ts";
+import { createScrollableRegion, type ScrollBarTarget } from "./scroll-region.ts";
 import {
   boundedIndex,
   buildGuidePrompt,
@@ -315,7 +315,12 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [interruptConfirmUntil, setInterruptConfirmUntil] = useState(0);
   const [backgroundExitPending, setBackgroundExitPending] = useState(false);
   const [transcriptScrollOffset, setTranscriptScrollOffset] = useState(0);
-  const [streamScrollOffset, setStreamScrollOffset] = useState(0);
+  const [transcriptAnchorId, setTranscriptAnchorId] = useState<string | null>(() => {
+    if (!props.superagent || props.superagent.initial.pending) return null;
+    const lastMessage = entries.slice().reverse().find(({ kind }) => kind === "assistant" || kind === "user");
+    return lastMessage?.kind === "assistant" ? lastMessage.id ?? null : null;
+  });
+  const [streamScrollOffset, setStreamScrollOffset] = useState<number | null>(null);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [selectedEntryHighlightUntil, setSelectedEntryHighlightUntil] = useState(0);
   const [transcriptSelection, setTranscriptSelection] = useState<TextSelection | null>(null);
@@ -348,6 +353,7 @@ export function useTuiAppCore(props: TuiAppProps) {
   const claimedInkInputRef = useRef(false);
   const rawShiftTabInputTailRef = useRef("");
   const transcriptDragRef = useRef<TextSelection | null>(null);
+  const scrollBarDragRef = useRef<{ key: string; bar: ScrollBarTarget; grabRow: number; lastY: number; moved: boolean } | null>(null);
   const selectionSurfacesRef = useRef<TextSelectionSurface[]>([]);
   const sidebarTargetsRef = useRef<SidebarTarget[]>([]);
   const headerTargetsRef = useRef<SidebarTarget[]>([]);
@@ -365,7 +371,8 @@ export function useTuiAppCore(props: TuiAppProps) {
   const interruptConfirmUntilRef = useRef(0);
   const lastCtrlCHandledAtRef = useRef(0);
   const transcriptScrollOffsetRef = useRef(0);
-  const streamScrollOffsetRef = useRef(0);
+  const transcriptAnchorRef = useRef(transcriptAnchorId);
+  const streamScrollOffsetRef = useRef<number | null>(null);
   const sidePanelOffsetRef = useRef(0);
   const backgroundControllersRef = useRef(new Map<string, AbortController>());
   const backgroundExitPendingRef = useRef(false);
@@ -507,14 +514,13 @@ export function useTuiAppCore(props: TuiAppProps) {
       ? valueOrUpdater(transcriptScrollOffsetRef.current)
       : valueOrUpdater;
     transcriptScrollOffsetRef.current = Math.max(0, Number(next) || 0);
+    transcriptAnchorRef.current = null;
+    setTranscriptAnchorId(null);
     setTranscriptScrollOffset(transcriptScrollOffsetRef.current);
   }, []);
 
-  const setStreamOffset = useCallback((valueOrUpdater: number | ((current: number) => number)) => {
-    const next = typeof valueOrUpdater === "function"
-      ? valueOrUpdater(streamScrollOffsetRef.current)
-      : valueOrUpdater;
-    streamScrollOffsetRef.current = Math.max(0, Number(next) || 0);
+  const setStreamOffset = useCallback((value: number | null) => {
+    streamScrollOffsetRef.current = value;
     setStreamScrollOffset(streamScrollOffsetRef.current);
   }, []);
 
@@ -527,27 +533,18 @@ export function useTuiAppCore(props: TuiAppProps) {
   }, []);
 
   const scrollTranscriptBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
-    if (rows > 0) {
-      const region = transcriptRegionForState(current);
-      if (region.offset + rows >= region.maxOffset) void controller?.loadOlder();
-    }
-    setTranscriptOffset((value) => {
-      const region = transcriptRegionForState({
-        ...current,
-        transcriptScrollOffset: value
-      });
-      return region.scrollBy(rows);
+    const region = transcriptRegionForState({
+      ...current,
+      transcriptScrollOffset: transcriptScrollOffsetRef.current,
+      transcriptAnchorId: transcriptAnchorRef.current
     });
+    if (rows > 0 && region.offset + rows >= region.maxOffset) void controller?.loadOlder();
+    setTranscriptOffset(region.scrollBy(rows));
   }, [controller?.loadOlder, setTranscriptOffset]);
 
   const scrollStreamBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
-    setStreamOffset((value) => {
-      const region = streamRegionForState({
-        ...current,
-        streamScrollOffset: value
-      });
-      return region.scrollBy(rows);
-    });
+    const region = streamRegionForState({ ...current, streamScrollOffset: streamScrollOffsetRef.current });
+    setStreamOffset(region.scrollBy(rows));
   }, [setStreamOffset]);
 
   const scrollSidePanelBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {
@@ -840,6 +837,7 @@ export function useTuiAppCore(props: TuiAppProps) {
       backgroundExitPending,
       idleSilent,
       transcriptScrollOffset,
+      transcriptAnchorId,
       streamScrollOffset,
       selectedEntryId,
       selectedEntryHighlightUntil,
@@ -848,7 +846,36 @@ export function useTuiAppCore(props: TuiAppProps) {
       terminalSize,
       modelOptions
     };
-  }, [entries, controller?.sidebarOpen, inputBuffer, inputCursor, questionBuffer, questionCursor, busy, mode, stream, startupConfirmed, trusted, trustStatus, pendingApproval, pendingQuestion, history, historyIndex, sideView, workflowFilter, taskFilter, inspectorIndex, inspectorOffset, inspectorFilter, inspectorItems, inspectorPatchFileIndex, sidePanelOffset, detailMode, thinkingVisible, permissionMode, slashPalette, slashPaletteIndex, fileMention, fileMentionCandidates, fileMentionIndex, recentFiles, queuedPrompts, queuePanelIndex, sessionRecords, sessionPickerIndex, taskRecords, taskGroupRecords, modelPickerOpen, modelPickerIndex, commandPanel, commandPanelOffset, approvalChoiceIndex, exitConfirmUntil, interruptConfirmUntil, backgroundExitPending, idleSilent, transcriptScrollOffset, streamScrollOffset, selectedEntryId, selectedEntryHighlightUntil, transcriptSelection, messageActionIndex, terminalSize, modelOptions]);
+  }, [entries, controller?.sidebarOpen, inputBuffer, inputCursor, questionBuffer, questionCursor, busy, mode, stream, startupConfirmed, trusted, trustStatus, pendingApproval, pendingQuestion, history, historyIndex, sideView, workflowFilter, taskFilter, inspectorIndex, inspectorOffset, inspectorFilter, inspectorItems, inspectorPatchFileIndex, sidePanelOffset, detailMode, thinkingVisible, permissionMode, slashPalette, slashPaletteIndex, fileMention, fileMentionCandidates, fileMentionIndex, recentFiles, queuedPrompts, queuePanelIndex, sessionRecords, sessionPickerIndex, taskRecords, taskGroupRecords, modelPickerOpen, modelPickerIndex, commandPanel, commandPanelOffset, approvalChoiceIndex, exitConfirmUntil, interruptConfirmUntil, backgroundExitPending, idleSilent, transcriptScrollOffset, transcriptAnchorId, streamScrollOffset, selectedEntryId, selectedEntryHighlightUntil, transcriptSelection, messageActionIndex, terminalSize, modelOptions]);
+
+  const previousEntriesRef = useRef(entries);
+  useLayoutEffect(() => {
+    const previous = previousEntriesRef.current;
+    previousEntriesRef.current = entries;
+    if (entries === previous) return;
+
+    const isChatEntry = (entry: TuiEntry) => entry.id && entry.id !== "controller-chat-pending" &&
+      (entry.kind === "user" || entry.kind === "assistant");
+    const lastChat = previous.slice().reverse().find(isChatEntry);
+    const newReply = entries.slice().reverse().find((entry) => entry.kind === "assistant" && entry.id && entry.body);
+    if (!newReply?.id || previous.some((entry) => entry.id === newReply.id)) return;
+    const lastChatIndex = lastChat ? entries.findIndex((entry) => entry.id === lastChat.id) : -1;
+    if (lastChat && (lastChatIndex < 0 || lastChatIndex >= entries.indexOf(newReply))) return;
+
+    const current = stateRef.current;
+    if (transcriptScrollOffsetRef.current > 0) {
+      const before = transcriptRegionForState({ ...current, entries: previous });
+      const after = transcriptRegionForState(current);
+      setTranscriptOffset(before.offset + after.totalRows - before.totalRows);
+      return;
+    }
+    transcriptAnchorRef.current = newReply.id;
+    setTranscriptAnchorId(newReply.id);
+  }, [entries, setTranscriptOffset]);
+
+  useLayoutEffect(() => {
+    setStreamOffset(null);
+  }, [stream.messageId, setStreamOffset]);
 
   useEffect(() => {
     if (commandPanel?.kind !== "queue") {
@@ -1029,6 +1056,7 @@ export function useTuiAppCore(props: TuiAppProps) {
     backgroundExitPending,
     setBackgroundExitPending,
     transcriptScrollOffset,
+    transcriptAnchorId,
     setTranscriptScrollOffset,
     streamScrollOffset,
     setStreamScrollOffset,
@@ -1061,6 +1089,7 @@ export function useTuiAppCore(props: TuiAppProps) {
     rawShiftTabInputTailRef,
     transcriptDragRef,
     selectionSurfacesRef,
+    scrollBarDragRef,
     sideTaskPressRef,
     sidebarTargetsRef,
     sidebarPageRef,

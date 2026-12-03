@@ -15,10 +15,12 @@ export type ProjectMemoryEntry = {
   taskId?: string;
   sessionId?: string;
   supersedes?: string;
+  savedUntil?: number;
 };
 export const memoryKindLabels: Record<MemoryKind, string> = {
   decision: "决定", constraint: "约束", verified: "已核验", blocker: "阻塞", next: "下一步", result: "任务汇报"
 };
+export const WORK_MEMORY_ENTRY_LIMIT = 1200;
 
 export function projectRecords(directory: string, projectId: string, transcript: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv) {
   const policy = normalizeTranscriptPolicy(transcript);
@@ -27,6 +29,7 @@ export function projectRecords(directory: string, projectId: string, transcript:
   const enabled = policy.enabled && policy.retentionDays !== 0;
   const fresh = (at: string) => policy.retentionDays === null ||
     Date.now() - Date.parse(at) < policy.retentionDays * 86_400_000;
+  const deadline = () => policy.retentionDays === null ? undefined : Date.now() + policy.retentionDays * 86_400_000;
 
   async function read(file: string) {
     if (!enabled) return undefined;
@@ -50,7 +53,8 @@ export function projectRecords(directory: string, projectId: string, transcript:
 
   async function readMemory(includeHistory = false) {
     const saved = await read(memoryFile);
-    const entries = Array.isArray(saved?.entries) ? (saved.entries as ProjectMemoryEntry[]) : [];
+    const entries = Array.isArray(saved?.entries) ? (saved.entries as ProjectMemoryEntry[])
+      .filter((entry) => entry.savedUntil === undefined || Date.now() < entry.savedUntil) : [];
     if (includeHistory) return entries.filter((entry) => fresh(entry.at));
     const superseded = new Set(entries.map((entry) => entry.supersedes));
     return entries.filter((entry) => fresh(entry.at) && !superseded.has(entry.id));
@@ -59,9 +63,9 @@ export function projectRecords(directory: string, projectId: string, transcript:
   return {
     enabled,
     readMemory,
-    async appendMemory(input: Omit<ProjectMemoryEntry, "id" | "at"> & { id?: string }) {
+    async appendMemory(input: Omit<ProjectMemoryEntry, "id" | "at" | "savedUntil"> & { id?: string }) {
       if (!enabled) throw new Error("项目的会话保留策略已关闭工作记忆存储。");
-      const text = recordText(input.text, 1200);
+      const text = recordText(input.text, WORK_MEMORY_ENTRY_LIMIT);
       if (!text.trim()) throw new Error("记忆内容不能为空。");
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
       await ensureContainedDirectory(directory, root);
@@ -72,7 +76,8 @@ export function projectRecords(directory: string, projectId: string, transcript:
         const existing = input.id ? entries.find((entry) => entry.id === input.id)
           : active.find((entry) => !input.supersedes && entry.kind === input.kind && entry.text === text);
         if (existing) return existing;
-        const entry: ProjectMemoryEntry = { ...input, id: input.id ?? randomUUID(), text, at: new Date().toISOString() };
+        const entry: ProjectMemoryEntry = { ...input, id: input.id ?? randomUUID(), text, at: new Date().toISOString(),
+          ...(input.kind === "result" ? { savedUntil: deadline() } : {}) };
         await write(memoryFile, { entries: [...entries, entry] });
         return entry;
       });
@@ -96,12 +101,28 @@ export function projectRecords(directory: string, projectId: string, transcript:
         return true;
       });
     },
-    async writeExecution(taskId: string, operations: ExecutionOperation[]) {
-      if (enabled && operations.length) await write(path.join(root, "execution", safeId(taskId) + ".json"), { operations });
+    async writeExecution(taskId: string, execution: TaskExecutionRecord) {
+      if (!enabled || !execution.operations.length) return;
+      await write(path.join(root, "execution", safeId(taskId) + ".json"), { ...execution, savedUntil: deadline() });
     },
-    async readExecution(taskId: string) {
+    async readExecution(taskId: string): Promise<TaskExecutionRecord | undefined> {
       const saved = await read(path.join(root, "execution", safeId(taskId) + ".json"));
-      return Array.isArray(saved?.operations) ? (saved.operations as ExecutionOperation[]).filter((item) => fresh(item.at)) : [];
+      if (!Array.isArray(saved?.operations) || (typeof saved.savedUntil === "number" && Date.now() >= saved.savedUntil)) return;
+      const operations = (saved.operations as ExecutionOperation[]).filter((item) => fresh(item.at));
+      if (!operations.length) return;
+      return {
+        operations,
+        output: typeof saved.output === "string" ? saved.output : undefined,
+        children: Array.isArray(saved.children) ? saved.children as ExecutionChild[] : undefined
+      };
+    },
+    async readCloneProgress(cloneId: string) {
+      const saved = await read(path.join(root, "clones", safeId(cloneId) + ".json"));
+      return typeof saved?.text === "string" && typeof saved.at === "string" && fresh(saved.at) ? saved.text : "";
+    },
+    async writeCloneProgress(cloneId: string, text: string) {
+      if (enabled && text) await write(path.join(root, "clones", safeId(cloneId) + ".json"),
+        { at: new Date().toISOString(), text: recordText(text, 2800) });
     }
   };
 }
@@ -112,6 +133,18 @@ export type ExecutionOperation = {
   detail?: string;
   status?: string;
 };
+
+export type ExecutionChild = {
+  id: string;
+  title: string;
+  profile: string;
+  status: string;
+  progress: string;
+  output: string;
+  operations?: ExecutionOperation[];
+};
+
+type TaskExecutionRecord = { operations: ExecutionOperation[]; output?: string; children?: ExecutionChild[] };
 
 export function recordText(value: unknown, limit = 2400): string {
   const text = redactPersistedText(stripVTControlCharacters(String(value ?? ""))).trim();

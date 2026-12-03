@@ -611,6 +611,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
         detailMode,
         thinkingVisible,
         scrollOffset: transcriptScrollOffset,
+        transcriptAnchorId: s.transcriptAnchorId,
         streamScrollOffset,
         scrollbackMode,
         selectedEntryId: visibleSelectedEntryId,

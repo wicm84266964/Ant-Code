@@ -34,6 +34,18 @@ export function clampOffset(value: unknown, maxOffset: unknown) {
   return Math.min(max, Math.max(0, Number(value) || 0));
 }
 
+export function scrollBarGeometry(viewport: { totalRows?: number; lastRow?: number; firstRow?: number }, height: number) {
+  const totalRows = viewport.totalRows ?? 0;
+  if (height < 1 || totalRows <= height) return null;
+  const maxOffset = totalRows - height;
+  const thumbRows = Math.max(1, Math.min(height - 1, Math.round(height * height / totalRows)));
+  const travel = height - thumbRows;
+  const thumbStart = Math.round(((viewport.firstRow ?? 1) - 1) / maxOffset * travel);
+  return { height, thumbRows, thumbStart, travel, maxOffset };
+}
+
+export type ScrollBarTarget = NonNullable<ReturnType<typeof scrollBarGeometry>> & { x: number; top: number };
+
 export function visibleRange(options: Record<string, unknown> = {}) {
   const totalRows = Math.max(0, Number(options.totalRows) || 0);
   const visibleRows = Math.max(1, Number(options.visibleRows) || 1);

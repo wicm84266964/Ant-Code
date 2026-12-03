@@ -1,6 +1,7 @@
 import { graphemeWidth, toChars } from "./input-editor.ts";
 import type { TuiLine } from "./format.ts";
 import { copyTable } from "./markdown-table.ts";
+import type { ScrollBarTarget } from "./scroll-region.ts";
 
 export type TranscriptPointer = {
   x?: number;
@@ -13,6 +14,7 @@ export type TextSelectionSurface = {
   top: number;
   width: number;
   lines: TuiLine[];
+  scrollBar?: ScrollBarTarget;
   closeControl?: { row: number; left: number; right: number };
 };
 

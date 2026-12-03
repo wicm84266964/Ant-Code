@@ -42,6 +42,7 @@ import {
   trustDialogLines
 } from "./format.ts";
 import { selectionParts, type TextSelection, type TextSelectionSurface } from "./transcript-selection.ts";
+import { scrollBarGeometry } from "./scroll-region.ts";
 import { richPointerAction } from "./format.ts";
 import { displayWidth } from "./input-editor.ts";
 import { renderMarkdownBody } from "./markdown-body.ts";
@@ -288,7 +289,8 @@ type TuiViewProps = {
   stream?: TuiStream;
   thinkingVisible?: boolean;
   scrollOffset?: number;
-  streamScrollOffset?: number;
+  transcriptAnchorId?: string | null;
+  streamScrollOffset?: number | null;
   scrollbackMode?: boolean;
   selectedEntryId?: string | null;
   transcriptSelection?: TextSelection | null;
@@ -411,7 +413,7 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
   );
 }
 
-export function LogPane({ entries, width = 100, height, stream, pulse = 0, detailMode = "compact", thinkingVisible = false, scrollOffset = 0, streamScrollOffset = 0, scrollbackMode = false, selectedEntryId = null, transcriptSelection = null, selectionSurfacesRef, pointerFeedback, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
+export function LogPane({ entries, width = 100, height, stream, pulse = 0, detailMode = "compact", thinkingVisible = false, scrollOffset = 0, transcriptAnchorId, streamScrollOffset = null, scrollbackMode = false, selectedEntryId = null, transcriptSelection = null, selectionSurfacesRef, pointerFeedback, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
   const initialLayout = resolveLogPaneLayout({
     height,
     streamActive: Boolean(stream?.active),
@@ -419,23 +421,22 @@ export function LogPane({ entries, width = 100, height, stream, pulse = 0, detai
   });
   const liveRows = initialLayout.liveRows;
   const displayEntries = React.useMemo(() => transcriptEntriesWithThinkingVisibility(entries, thinkingVisible), [entries, thinkingVisible]);
-  const viewportProbe = React.useMemo(() => transcriptViewport(displayEntries, initialLayout.viewportRows, width, scrollOffset, detailMode),
-    [displayEntries, initialLayout.viewportRows, width, scrollOffset, detailMode]);
+  const viewportProbe = React.useMemo(() => transcriptViewport(displayEntries, initialLayout.viewportRows, width, scrollOffset, detailMode, transcriptAnchorId),
+    [displayEntries, initialLayout.viewportRows, width, scrollOffset, detailMode, transcriptAnchorId]);
   const { displayRows, viewportRows } = resolveLogPaneLayout({
     height,
     streamActive: Boolean(stream?.active),
     scrollbackMode,
-    historyWarning: viewportProbe.offset > 0,
     transcriptTotalRows: viewportProbe.totalRows
   });
   const viewport = React.useMemo(() => displayRows === initialLayout.viewportRows ? viewportProbe
-    : transcriptViewport(displayEntries, displayRows, width, scrollOffset, detailMode),
-  [displayEntries, displayRows, initialLayout.viewportRows, viewportProbe, width, scrollOffset, detailMode]);
+    : transcriptViewport(displayEntries, displayRows, width, scrollOffset, detailMode, transcriptAnchorId),
+  [displayEntries, displayRows, initialLayout.viewportRows, viewportProbe, width, scrollOffset, detailMode, transcriptAnchorId]);
+  const readingHistory = !transcriptAnchorId && viewport.offset > 0;
   const counter = viewport.totalRows === 0
     ? "0 行"
-    : `${viewport.firstRow}-${viewport.lastRow}/${viewport.totalRows}${viewport.offset > 0 ? ` +${viewport.offset}` : scrollbackMode ? " 回看" : " 底部"}`;
-  const readingHistory = viewport.offset > 0;
-  const history: TextSelectionSurface = { key: "history", left: 3, top: readingHistory ? 5 : 4, width: width - 6, lines: viewport.lines };
+    : `${readingHistory ? "查看历史 " : ""}${viewport.firstRow}-${viewport.lastRow}/${viewport.totalRows}`;
+  const history: TextSelectionSurface = { key: "history", left: 3, top: 4, width: width - 6, lines: viewport.lines };
   const liveStream = { ...stream ?? EMPTY_STREAM, thinkingVisible };
   const liveViewport = React.useMemo(() => streamingViewport({ ...stream ?? EMPTY_STREAM, thinkingVisible },
     Math.max(1, liveRows - 3), width, streamScrollOffset, detailMode), [stream, thinkingVisible, liveRows, width, streamScrollOffset, detailMode]);
@@ -445,14 +446,18 @@ export function LogPane({ entries, width = 100, height, stream, pulse = 0, detai
     ...historyLines,
     ...Array.from({ length: scrollbackMode ? 0 : Math.max(0, viewportRows - historyLines.length) }, () => line(""))
   ];
+  const historyBar = scrollBarGeometry(viewport, paddedLines.length);
+  if (historyBar && !scrollbackMode) history.scrollBar = { ...historyBar, x: width - 2, top: history.top };
   const live: TextSelectionSurface = {
     key: "stream", left: 5, top: history.top + (viewport.totalRows === 0 ? 1 : paddedLines.length) + 2,
-    width: width - 6, lines: liveViewport.lines
+    width: width - 8, lines: liveViewport.lines
   };
+  const liveBar = scrollBarGeometry(liveViewport, liveViewport.lines.length);
+  if (liveBar && !scrollbackMode) live.scrollBar = { ...liveBar, x: width - 2, top: live.top };
   const liveSelection = selectionForSurface(transcriptSelection, live);
   React.useLayoutEffect(() => {
     if (selectionSurfacesRef) {
-      selectionSurfacesRef.current = [history, live];
+      selectionSurfacesRef.current = stream?.active ? [history, live] : [history];
     }
   });
   return h(Box, {
@@ -465,10 +470,8 @@ export function LogPane({ entries, width = 100, height, stream, pulse = 0, detai
   },
     h(Box, { justifyContent: "space-between" },
       h(Text, { color: themeColor(theme, "conversation", "white"), bold: superagent }, "会话"),
-      !superagent || readingHistory ? h(Text, secondaryTextStyle(theme, superagent), counter) : null
+      !superagent || viewport.offset > 0 ? h(Text, secondaryTextStyle(theme, superagent), counter) : null
     ),
-    readingHistory ? h(Box, { height: 1, flexShrink: 0 },
-      h(Text, { color: themeColor(theme, "history", "yellow"), wrap: "truncate" }, superagent ? "正在查看历史" : "正在查看历史；新输出不会强制拉回底部。PgDn/滚轮向下可回到最新。")) : null,
     viewport.totalRows === 0
       ? h(Text, secondaryTextStyle(theme, superagent), superagent ? "暂无会话" : "暂无会话内容。输入 /help 或直接输入提示开始。")
       : h(Box, { flexDirection: "row", flexShrink: 0 },
@@ -494,16 +497,11 @@ export function LogPane({ entries, width = 100, height, stream, pulse = 0, detai
               : [" ".repeat(offset), body]);
           })
         ),
-        h(Box, { flexDirection: "column", width: 1, marginLeft: 1, flexShrink: 0 },
-          transcriptScrollBar(viewport, paddedLines.length).map((item, index) => h(Text, {
-            key: `scroll-${index}`,
-            color: item.active ? themeColor(theme, "accent", "cyan") : themeColor(theme, "border", "gray"),
-            dimColor: !item.active
-          }, item.char))
-        )
+        h(ScrollBar, { viewport, rows: paddedLines.length, theme })
       ),
     stream?.active ? h(LiveStreamEntry, {
       viewport: liveViewport,
+      width,
       activityLine: streamActivityLine(liveStream, pulse),
       transcriptSelection: liveSelection,
       scrollbackMode,
@@ -544,14 +542,14 @@ function TrackSelectionSurface({ target, surface }: { target: React.RefObject<Te
   return null;
 }
 
-export function resolveLogPaneLayout({ height, streamActive = false, scrollbackMode = false, transcriptTotalRows = 0, historyWarning = false }: { height?: number; streamActive?: boolean; scrollbackMode?: boolean; transcriptTotalRows?: number; historyWarning?: boolean } = {}) {
+export function resolveLogPaneLayout({ height, streamActive = false, scrollbackMode = false, transcriptTotalRows = 0 }: { height?: number; streamActive?: boolean; scrollbackMode?: boolean; transcriptTotalRows?: number } = {}) {
   const safeHeight = Math.max(1, Number(height) || 1);
   const liveRows = streamActive
     ? scrollbackMode
       ? Math.max(10, Math.min(120, safeHeight * 4))
       : Math.min(Math.max(5, Math.floor(safeHeight * 0.45)), Math.max(5, safeHeight - 5))
     : 0;
-  const viewportRows = Math.max(1, safeHeight - 3 - (scrollbackMode ? 0 : liveRows) - (historyWarning ? 1 : 0));
+  const viewportRows = Math.max(1, safeHeight - 3 - (scrollbackMode ? 0 : liveRows));
   const totalRows = Math.max(0, Number(transcriptTotalRows) || 0);
   const displayRows = scrollbackMode
     ? Math.max(viewportRows, totalRows || viewportRows)
@@ -566,21 +564,20 @@ export function resolveLogPaneLayout({ height, streamActive = false, scrollbackM
 }
 
 export function transcriptScrollBar(viewport: { totalRows?: number; lastRow?: number; firstRow?: number } = {}, rows: number = 1) {
-  const height = Math.max(1, Number(rows) || 1);
-  const totalRows = Math.max(0, Number(viewport.totalRows) || 0);
-  const visibleRows = Math.max(1, Math.min(height, Number(viewport.lastRow) - Number(viewport.firstRow) + 1 || height));
-  if (totalRows <= height) {
-    return Array.from({ length: height }, () => ({ char: " ", active: false }));
-  }
-  const thumbRows = Math.max(1, Math.min(height, Math.round((visibleRows / totalRows) * height)));
-  const maxStart = Math.max(0, height - thumbRows);
-  const scrollableRows = Math.max(1, totalRows - visibleRows);
-  const topRows = Math.max(0, Number(viewport.firstRow || 1) - 1);
-  const thumbStart = Math.max(0, Math.min(maxStart, Math.round((topRows / scrollableRows) * maxStart)));
-  return Array.from({ length: height }, (_value, index: number) => {
-    const active = index >= thumbStart && index < thumbStart + thumbRows;
-    return { char: active ? "█" : "│", active };
+  const geometry = scrollBarGeometry(viewport, rows);
+  return Array.from({ length: rows }, (_value, index) => {
+    const active = Boolean(geometry && index >= geometry.thumbStart && index < geometry.thumbStart + geometry.thumbRows);
+    return { char: active ? "█" : geometry ? "│" : " ", active };
   });
+}
+
+function ScrollBar({ viewport, rows, theme }: { viewport: Parameters<typeof transcriptScrollBar>[0]; rows: number; theme: TuiTheme }) {
+  return h(Box, { flexDirection: "column", width: 1, marginLeft: 1, flexShrink: 0 },
+    transcriptScrollBar(viewport, rows).map((item, index) => h(Text, {
+      key: index,
+      color: item.active ? themeColor(theme, "accent", "cyan") : themeColor(theme, "border", "gray"),
+      dimColor: !item.active
+    }, item.char)));
 }
 
 export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRecords, taskGroupRecords, workflowFilter = "incomplete", taskFilter = "active", visibleRows, width, height, selectedSideTaskId, sidebarTargetsRef, sidebarPageRef, sidebarLeft = 1, controllerSidebar, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { session: AgentSession }) {
@@ -796,7 +793,7 @@ function ConversationEntry({ entry, theme = DEFAULT_TUI_THEME }: TuiViewProps & 
   );
 }
 
-function LiveStreamEntry({ viewport, activityLine, scrollbackMode = false, transcriptSelection, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { viewport: ReturnType<typeof streamingViewport>; activityLine: TuiLine }) {
+function LiveStreamEntry({ viewport, activityLine, width = 100, scrollbackMode = false, transcriptSelection, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { viewport: ReturnType<typeof streamingViewport>; activityLine: TuiLine }) {
   const lines = transcriptSelection?.surface.lines ?? viewport.lines;
   const counter = viewport.totalRows === 0
     ? ""
@@ -807,13 +804,15 @@ function LiveStreamEntry({ viewport, activityLine, scrollbackMode = false, trans
       h(Text, { dimColor: true }, counter)
     ),
     h(Text, { color: themedLineColor(theme, activityLine.color), wrap: "truncate" }, "  ", activityLine.text),
-    ...lines.map((item, index) => h(Text, {
+    h(Box, { flexDirection: "row", flexShrink: 0 },
+      h(Box, { flexDirection: "column", width: width - 6 }, lines.map((item, index) => h(Text, {
         key: index,
         wrap: "truncate",
         color: themedLineColor(theme, item.color),
         dimColor: item.dim,
         bold: item.bold
-      }, "  ", renderTranscriptLine(item, transcriptSelection, index, theme, pointerFeedback)))
+      }, "  ", renderTranscriptLine(item, transcriptSelection, index, theme, pointerFeedback)))),
+      h(ScrollBar, { viewport, rows: lines.length, theme }))
   );
 }
 

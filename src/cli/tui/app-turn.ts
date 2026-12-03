@@ -480,6 +480,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       throw new Error("用法 /" + controllerCommand.name.toLowerCase() + "。");
     }
     if (s.controller && !SUPERAGENT_TUI_COMMANDS.some((name) => name === controllerCommand?.name.toLowerCase())) {
+      setTranscriptOffset(0);
       const result = await s.controller.submit(prompt);
       if (result) addEntry("command", prompt, result);
       return;
@@ -1066,8 +1067,10 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       setPendingQuestion(null);
       replaceQuestionDraft("");
       setMode("input");
-      addEntry("question", "已取消", reason);
-      setActivity((value) => ({ ...value, status: "问题已取消" }));
+      if (!pending?.localForm) {
+        addEntry("question", "已取消", reason);
+        setActivity((value) => ({ ...value, status: "问题已取消" }));
+      }
       pending?.resolve?.({ answer: "", selectedChoice: null, selectedChoices: [], cancelled: true });
       return true;
     }
@@ -1210,7 +1213,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     }
     clearTerminalForFullRedraw(stdout);
     setTranscriptOffset(0);
-    setStreamOffset(0);
+    setStreamOffset(null);
     setDetailMode((value) => {
       const next = nextDetailMode(value);
       addEntry("view", "详情模式", `会话详情现在是${detailModeLabel(next)}。`);

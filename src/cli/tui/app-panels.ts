@@ -815,7 +815,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       setCommandPanel(null);
       setCommandPanelOffset(0);
       setTranscriptOffset(0);
-      setStreamOffset(0);
+      setStreamOffset(null);
       setSideOffset(0);
       setSideView("status");
       setHistoryIndex(null);
@@ -971,7 +971,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       setEntries((current) => current.slice(0, entryIndex));
     }
     setTranscriptOffset(0);
-    setStreamOffset(0);
+    setStreamOffset(null);
     setStream(initialStream());
     setThinkingVisible(false);
     setPendingApproval(null);
@@ -1052,6 +1052,43 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     }
   }, [pendingRemoteQuestionId, remoteQuestions, replaceQuestionDraft, setMode, setPendingQuestion]);
 
+  function openCloneInput(id: string, action: string) {
+    const controller = s.controller;
+    if (!controller || stateRef.current.pendingQuestion || stateRef.current.pendingApproval) return;
+    const ask = (header: string, question: string, confirmLabel: string, accept: (value: string) => void, text = "") => {
+      setCommandPanel(null);
+      replaceQuestionDraft(text);
+      setMode("question");
+      setPendingQuestion({ localForm: true, header, question, confirmLabel, resolve(result) {
+        if (!result.cancelled) accept(result.answer);
+      } });
+    };
+    if (action === "controller-clone-new") {
+      const project = controller.snapshot.projects?.find((project) => project.id === id);
+      if (!project) return;
+      const nameStep = (error = "") => ask("新建克隆体 · " + project.name, error || "名称", "下一步", (name) => {
+        if (!name || [...name].length > 40 || /[\r\n\t]/u.test(name)) return nameStep("名称须为 1 至 40 个字");
+        const dutyStep = (error = "", text = "") => ask("新建克隆体 · " + name, error || "职责", "创建", (duty) => {
+          if (!duty || duty.length > 2000) return dutyStep("职责须为 1 至 2000 个字符", duty);
+          void controller.mutateClone({ action: "create", projectId: id, name, duty });
+        }, text);
+        dutyStep();
+      });
+      nameStep();
+    } else if (action === "controller-clone-run") {
+      ask("运行克隆体", "本次目标（留空使用固定职责）", "运行", (value) => { void controller.runClone(id, value); });
+    } else {
+      const scheduleStep = (error = "", text = "") => ask("定时运行", error || "每天 09:00 或每周一 09:00（本机时间）",
+        "保存", (value) => {
+          const match = /^(?:每天\s*|每周([日天一二三四五六])\s*)?((?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(value.trim());
+          if (!match) return scheduleStep("请输入每天 09:00 或每周一 09:00", value);
+          const weekday = match[1] === "天" ? 0 : match[1] ? "日一二三四五六".indexOf(match[1]) : undefined;
+          void controller.mutateClone({ action: "schedule", cloneId: id, time: match[2], weekday });
+        }, text);
+      scheduleStep();
+    }
+  }
+
   const handleTranscriptPointerEvent = useCallback((event: TuiRuntimeEvent, current: TuiUiState = stateRef.current) => {
     const kind = String(event?.kind ?? "");
     if (kind !== "press" && kind !== "drag" && kind !== "release" && kind !== "move") {
@@ -1064,6 +1101,44 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     const close = detail ? s.selectionSurfacesRef.current[0]?.closeControl : undefined;
     const x = Number(event.x);
     const y = Number(event.y);
+    const canDragScrollBar = !detail && !current.pendingApproval && !current.controllerSidebarOpen;
+    if (kind === "press") s.scrollBarDragRef.current = null;
+    const dragging = s.scrollBarDragRef.current;
+    const updateScrollBar = (drag: NonNullable<typeof dragging>) => {
+      const { bar, grabRow } = drag;
+      const position = Math.max(0, Math.min(bar.travel, y - bar.top - grabRow));
+      const offset = bar.travel ? Math.round((1 - position / bar.travel) * bar.maxOffset) : y < bar.top ? bar.maxOffset : 0;
+      if (drag.key === "stream") setStreamOffset(offset);
+      else setTranscriptOffset(offset);
+      return offset;
+    };
+    if (dragging && (kind === "drag" || kind === "release")) {
+      if (canDragScrollBar && (y !== dragging.lastY || dragging.moved)) {
+        const offset = updateScrollBar(dragging);
+        dragging.moved = true;
+        dragging.lastY = y;
+        if (kind === "release" && dragging.key === "history" && offset === dragging.bar.maxOffset) void s.controller?.loadOlder();
+      }
+      if (kind === "release") s.scrollBarDragRef.current = null;
+      return true;
+    }
+    if (kind === "press" && canDragScrollBar) {
+      for (const { key, scrollBar: bar } of s.selectionSurfacesRef.current) {
+        if (!bar || x !== bar.x || y < bar.top || y >= bar.top + bar.height) continue;
+        const thumbRow = y - bar.top - bar.thumbStart;
+        const onThumb = thumbRow >= 0 && thumbRow < bar.thumbRows;
+        const drag = { key, bar, grabRow: onThumb ? thumbRow : Math.floor(bar.thumbRows / 2), lastY: y, moved: !onThumb };
+        s.scrollBarDragRef.current = drag;
+        s.transcriptDragRef.current = null;
+        s.sideTaskPressRef.current = null;
+        s.detailPressRef.current = false;
+        s.setTranscriptSelection(null);
+        s.setHoveredAction(null);
+        s.setPressedAction(null);
+        if (!onThumb) updateScrollBar(drag);
+        return true;
+      }
+    }
     const control = Boolean(close && y === close.row && x >= close.left && x <= close.right);
     let sideAction: SidebarAction | null = null;
     if (detail && close && y === close.row) {
@@ -1099,7 +1174,8 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         const row = surface.lines[cell.row];
         const rich = row.richActions?.find((item) => cell.column >= item.left && cell.column < item.right);
         if (rich) sideAction = richPointerAction(rich, cell.row);
-        else if (row.sidebarAction?.kind === "transcript-jump" && cell.column < displayWidth(row.text)) sideAction = row.sidebarAction;
+        else if ((row.sidebarAction?.kind === "transcript-jump" || row.sidebarAction?.kind === "controller-clone-task") &&
+          cell.column < displayWidth(row.text)) sideAction = row.sidebarAction;
         if (sideAction) break;
       }
     }
@@ -1235,6 +1311,10 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         return true;
       }
       if (s.controller && action.startsWith("controller-")) {
+        if (action === "controller-clone-new" || action === "controller-clone-run" || action === "controller-clone-schedule") {
+          openCloneInput(value, action);
+          return true;
+        }
         if (action === "controller-child") {
           const last = s.lastSideTaskClickRef.current;
           const now = Date.now();
@@ -1244,7 +1324,8 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         }
         s.lastSideTaskClickRef.current = null;
         if (action === "controller-task") s.setSelectedSideTaskId(null);
-        if (action === "controller-project" || action === "controller-task" || action === "controller-tab") setSideOffset(0);
+        if (action === "controller-project" || action === "controller-task" || action === "controller-tab" ||
+            action === "controller-clones") setSideOffset(0);
         if (!detail) setCommandPanelOffset(0);
         void s.controller.select(action, value);
         return true;

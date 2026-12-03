@@ -5,6 +5,10 @@ const DELIVERY_ROUTES = {
   routine: { mode: "quick", label: "日常任务", reason: "日常检索、文档或本机信息处理" }
 } as const;
 
+export function resolveCloneRoute() {
+  return { delivery: "routine" as const, mode: "quick" as const, label: "克隆体维护", reason: "克隆体维护任务" };
+}
+
 export const DELIVERY_TYPES = Object.keys(DELIVERY_ROUTES);
 export type DeliveryType = keyof typeof DELIVERY_ROUTES;
 

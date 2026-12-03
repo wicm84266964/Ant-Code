@@ -34,6 +34,10 @@ export type SidebarAction = {
     | "controller-sidebar" | "controller-tab" | "controller-project" | "controller-task" | "controller-child" | "controller-reader"
     | "controller-file" | "controller-approval" | "controller-decision" | "controller-close" | "controller-stop" | "controller-authorize"
     | "controller-remove-project" | "controller-unregister-project"
+    | "controller-clones" | "controller-clone-new" | "controller-clone-detail" | "controller-clone-manage"
+    | "controller-clone-run" | "controller-clone-schedule" | "controller-clone-clear-schedule"
+    | "controller-clone-pause" | "controller-clone-resume" | "controller-clone-retire" | "controller-clone-confirm"
+    | "controller-clone-stop" | "controller-clone-task"
     | "detail-return" | "transcript-toggle" | "controller-question" | "question-choice" | "question-submit"
     | "timeline" | "transcript-jump" | "rich-action";
   value: string;
@@ -434,12 +438,13 @@ export function streamingPanelLines(stream: TuiStream, pulse: number = 0, detail
   return lines;
 }
 
-export function streamingViewport(stream: TuiStream, rowBudget: number, width: number, scrollOffset: number = 0, detailMode: string = "compact") {
+export function streamingViewport(stream: TuiStream, rowBudget: number, width: number, scrollOffset: number | null = 0, detailMode: string = "compact") {
   const budget = Math.max(1, rowBudget || 1);
   const rows = streamingRows(stream, width, detailMode);
   const totalRows = rows.length;
   const maxOffset = Math.max(0, totalRows - budget);
-  const offset = Math.min(Math.max(0, scrollOffset || 0), maxOffset);
+  const answerStart = scrollOffset === null && stream.text ? rows.findIndex((row) => row.entryKind === "assistant") : -1;
+  const offset = answerStart >= 0 ? Math.max(0, maxOffset - answerStart) : Math.min(Math.max(0, scrollOffset ?? 0), maxOffset);
   const end = Math.max(0, totalRows - offset);
   const start = Math.max(0, end - budget);
   return {
@@ -456,7 +461,7 @@ function streamingRows(stream: TuiStream, width: number, detailMode: string): Tu
   if (!stream?.active) {
     return [];
   }
-  const bodyWidth = Math.max(2, width - 6);
+  const bodyWidth = Math.max(2, width - 8);
   const rows: TuiLine[] = [];
   for (const item of streamingBodyLines(stream, detailMode, bodyWidth)) {
     rows.push(...wrapDisplayLine(item, bodyWidth));
@@ -470,7 +475,8 @@ function streamingBodyLines(stream: TuiStream, detailMode: string, width: number
     lines.push(...thinkingDisplayLines(stream, detailMode));
   }
   if (stream.text) {
-    lines.push(...renderMarkdownBody(stream.text, { width, color: "green", streaming: true, interactive: true }));
+    lines.push(...renderMarkdownBody(stream.text, { width, color: "green", streaming: true, interactive: true })
+      .map((row) => ({ ...row, entryKind: "assistant" })));
   }
   for (const tool of (stream.tools ?? []).slice(-5)) {
     const name = tool.name || tool.nameDraft || `tool#${Number(tool.index ?? 0) + 1}`;
@@ -1418,14 +1424,16 @@ export function transcriptViewport(
   rowBudget: number | undefined,
   width: number | undefined,
   scrollOffset: number | undefined = 0,
-  detailMode: string | undefined = "compact"
+  detailMode: string | undefined = "compact",
+  anchorEntryId?: string | null
 ) {
   const budget = Math.max(1, rowBudget || 1);
   const resolvedWidth = width ?? 0;
   const rows = transcriptRows(entries, resolvedWidth, detailMode ?? "compact");
   const totalRows = rows.length;
   const maxOffset = Math.max(0, totalRows - budget);
-  const offset = Math.min(Math.max(0, scrollOffset || 0), maxOffset);
+  const anchor = anchorEntryId ? rows.findIndex((row) => row.entryId === anchorEntryId) : -1;
+  const offset = anchor >= 0 ? Math.max(0, maxOffset - anchor) : Math.min(Math.max(0, scrollOffset || 0), maxOffset);
   const end = Math.max(0, totalRows - offset);
   const start = Math.max(0, end - budget);
   return {

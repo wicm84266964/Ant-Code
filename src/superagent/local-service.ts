@@ -66,6 +66,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       projects: controller.projects,
       currentProjectId: controller.currentProjectId,
       tasks: controller.listOverviewTasks(),
+      clones: controller.listClones(),
       stopping
     });
     const server = http.createServer((request, response) => {
@@ -155,6 +156,9 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "select-model": return controller.selectModel(value);
         case "select-project": return controller.selectProject(value);
         case "tasks": return controller.listTasks();
+        case "clone-action": return controller.cloneAction(call.clone ?? {}, call.permissions ?? {});
+        case "clone-detail": return controller.cloneDetail(value);
+        case "clone-run": return controller.runClone(value, call.id ?? "", call.permissions ?? {});
         case "child-task-parents": return controller.listChildTaskParents();
         case "file-task-parents": return controller.listFileTaskParents();
         case "memory": return controller.manageMemory(call.id ?? "list", value, call.permissions?.readonly === true);
@@ -163,8 +167,8 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
           if (!task) throw new Error("找不到任务。");
           const output = await controller.getResult(task);
           if (call.id !== "view" && call.id !== "detail") return { task, output };
-          const { draft, activity, children, operations } = await controller.getActivity(task, call.id === "detail");
-          return { task, output: output || draft, activity, children, operations };
+          const { draft, activity, children, operations, archiveOnly } = await controller.getActivity(task, call.id === "detail");
+          return { task, output: output || draft, activity, children, operations, archiveOnly };
         }
         case "task-files": {
           const task = controller.getTask(value);

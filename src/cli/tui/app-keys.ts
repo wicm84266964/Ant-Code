@@ -743,7 +743,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
         at: new Date().toLocaleTimeString()
       })]);
       setTranscriptOffset(0);
-      setStreamOffset(0);
+      setStreamOffset(null);
       setActivity((value) => ({ ...value, status: "已清屏" }));
       return;
     }

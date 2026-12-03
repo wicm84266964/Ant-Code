@@ -286,10 +286,10 @@ export function transcriptHitAtMouseEvent(
     logLayout.displayRows,
     frame.mainWidth,
     current.transcriptScrollOffset ?? 0,
-    current.detailMode ?? "compact"
+    current.detailMode ?? "compact",
+    current.transcriptAnchorId
   );
   const lineIndex = transcriptLineIndexForMouseY(y, transcript.top, viewport.lines.length, {
-    historyWarning: viewport.offset > 0,
     clamp: options.clamp
   });
   if (lineIndex === null) {
@@ -323,12 +323,13 @@ export function transcriptRegionForState(current: Partial<TuiUiState> = {}) {
     logLayout.displayRows,
     frame.mainWidth,
     current.transcriptScrollOffset ?? 0,
-    current.detailMode ?? "compact"
+    current.detailMode ?? "compact",
+    current.transcriptAnchorId
   );
   return createScrollableRegion({
     totalRows: viewport.totalRows,
-    visibleRows: Math.max(1, logLayout.displayRows - (viewport.offset > 0 ? 1 : 0)),
-    offset: current.transcriptScrollOffset ?? 0
+    visibleRows: logLayout.displayRows,
+    offset: viewport.offset
   });
 }
 
@@ -343,12 +344,12 @@ export function streamRegionForState(current: Partial<TuiUiState> = {}) {
     { ...(current.stream ?? initialStream()), thinkingVisible: Boolean(current.thinkingVisible) },
     Math.max(1, logLayout.liveRows - 3),
     frame.mainWidth,
-    current.streamScrollOffset ?? 0,
+    current.streamScrollOffset ?? null,
     current.detailMode ?? "compact"
   );
   return createScrollableRegion({
     totalRows: viewport.totalRows,
     visibleRows: Math.max(1, logLayout.liveRows - 3),
-    offset: current.streamScrollOffset ?? 0
+    offset: viewport.offset
   });
 }
