@@ -370,14 +370,9 @@ function reconcileTerminalTaskLiveness(task: TerminalTask, liveness: ProcessLive
   }
   const field = task.status === "starting" ? "launcherPid" : "pid";
   const identityField = field === "pid" ? "processIdentity" : "launcherIdentity";
-  const runtimeProcess = runtimeProcessForTask(task, field);
-  const livenessStatus = runtimeProcess
-    ? runtimeProcessAlive(runtimeProcess) ? "alive" : "dead"
-    : processLivenessStatus(
-      field === "pid" ? task.pid : task.launcherPid,
-      identityField === "processIdentity" ? task.processIdentity : task.launcherIdentity,
-      liveness
-    );
+  // The owned child's close handler records its exit code and final status.
+  if (runtimeProcessForTask(task, field)) return task;
+  const livenessStatus = processLivenessStatus(task[field], task[identityField], liveness);
   if (livenessStatus === "alive" || livenessStatus === "unknown") {
     return task;
   }

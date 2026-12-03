@@ -19,7 +19,13 @@ export type ProjectTask = {
   verification?: string;
 };
 
-type State = { version: 1; projects: ProjectRegistration[]; tasks: ProjectTask[]; currentProjectId?: string };
+type State = {
+  version: 1;
+  projects: ProjectRegistration[];
+  unregisteredProjects?: ProjectRegistration[];
+  tasks: ProjectTask[];
+  currentProjectId?: string;
+};
 
 export class ProjectDirectoryError extends Error {}
 
@@ -65,6 +71,11 @@ export async function openSuperagentState(directory: string) {
       return state.currentProjectId ?? (state.projects.length === 1 ? state.projects[0].id : undefined);
     },
     get tasks() { return state.tasks; },
+    wasUnregistered(projectId: string) { return state.unregisteredProjects?.some((project) => project.id === projectId) === true; },
+    projectForTask(task: ProjectTask) {
+      return state.projects.find((project) => project.id === task.projectId)
+        ?? state.unregisteredProjects?.find((project) => project.id === task.projectId);
+    },
     async register(requestedPath: string): Promise<ProjectRegistration> {
       const cwd = await resolveProjectDirectory(requestedPath);
       return mutate((snapshot) => {
@@ -90,6 +101,19 @@ export async function openSuperagentState(directory: string) {
         return project;
       });
     },
+    async unregister(projectId: string) {
+      return mutate((snapshot) => {
+        const index = snapshot.projects.findIndex((project) => project.id === projectId);
+        if (index < 0) throw new Error("找不到已注册项目。");
+        if (snapshot.tasks.some((task) => task.projectId === projectId && (task.status === "queued" || task.status === "running"))) {
+          throw new Error("该项目有在途任务，请等任务结束或取消任务后再移除注册。");
+        }
+        const [project] = snapshot.projects.splice(index, 1);
+        (snapshot.unregisteredProjects ??= []).push(project);
+        if (snapshot.currentProjectId === projectId) delete snapshot.currentProjectId;
+        return project;
+      });
+    },
     async grantFullAccess(projectId: string) {
       return mutate((snapshot) => {
         const project = snapshot.projects.find((item) => item.id === projectId);
@@ -98,12 +122,13 @@ export async function openSuperagentState(directory: string) {
         return project;
       });
     },
-    async createTask(projectId: string, title: string, route: ReturnType<typeof resolveDeliveryRoute>) {
+    async createTask(projectId: string, title: string, route: ReturnType<typeof resolveDeliveryRoute>, taskId = randomUUID()) {
       const task: ProjectTask = {
-        id: randomUUID(), projectId, title, delivery: route.delivery, mode: route.mode, reason: route.reason,
+        id: taskId, projectId, title, delivery: route.delivery, mode: route.mode, reason: route.reason,
         status: "queued", createdAt: new Date().toISOString()
       };
       return mutate((snapshot) => {
+        if (!snapshot.projects.some((project) => project.id === projectId)) throw new Error("项目已取消注册。");
         snapshot.tasks.push(task);
         return { ...task };
       });

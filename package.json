@@ -1,6 +1,6 @@
 {
   "name": "@ant-code/cli",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Ant Code local coding agent development package.",
   "type": "module",
   "private": true,

@@ -840,6 +840,17 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       return;
     }
     if (key.tab) {
+      if (s.controller && !current.modelPickerOpen) {
+        if (current.terminalSize.columns < 108 && !current.controllerSidebarOpen) {
+          void s.controller.select("controller-sidebar", "");
+          return;
+        }
+        const { view, tabs } = s.controller.sidebar;
+        const index = tabs.findIndex((tab) => tab.value === view);
+        void s.controller.select("controller-tab", tabs[(index + 1) % tabs.length].value);
+        setSidePanelOffset(0);
+        return;
+      }
       setSideView((value) => {
         const next = nextSideView(value);
         setActivity((currentActivity) => ({ ...currentActivity, status: `panel ${next}` }));

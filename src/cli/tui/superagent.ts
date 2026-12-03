@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { redactText } from "../../core/events.ts";
 import { taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import type { ControllerModelCatalog, LocalSnapshot, ShutdownConfirmation, SuperagentPermissions, TaskDetail, TaskFile, TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import type { ChatHistoryPage, ControllerModelCatalog, LocalSnapshot, ShutdownConfirmation, SuperagentPermissions, TaskDetail, TaskFile, TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -18,7 +18,8 @@ type Tab = "overview" | "children" | "projects" | "files" | "approvals" | "activ
 export function superagentEntries(snapshot: LocalSnapshot): TuiEntry[] {
   return [
     ...snapshot.conversation.map((message, index) => ({
-      id: "controller-chat-" + index, kind: message.role, title: message.role === "user" ? "你" : "主控",
+      id: `controller-chat-${snapshot.conversationId ? snapshot.conversationId + "-" : ""}${message.id ?? index}`,
+      kind: message.role, title: message.role === "user" ? "你" : "主控",
       body: stripVTControlCharacters(message.content),
       ...(message.timelineLabel ? { timelineLabel: stripVTControlCharacters(message.timelineLabel) } : {}),
     })),
@@ -32,6 +33,10 @@ export function superagentEntries(snapshot: LocalSnapshot): TuiEntry[] {
 export function mergeSuperagentEntries(previous: TuiEntry[], snapshot: LocalSnapshot): TuiEntry[] {
   const remote = superagentEntries(snapshot);
   const byId = new Map(remote.map((entry) => [entry.id, entry]));
+  const previousIds = new Set(previous.map(({ id }) => id));
+  const firstExisting = remote.findIndex(({ id }) => id?.startsWith("controller-chat-") && id !== "controller-chat-pending" && previousIds.has(id));
+  const older = firstExisting > 0 ? remote.slice(0, firstExisting) : [];
+  for (const entry of older) byId.delete(entry.id);
   const merged: TuiEntry[] = [];
   for (const entry of previous) {
     if (!entry.id?.startsWith("controller-")) {
@@ -41,6 +46,7 @@ export function mergeSuperagentEntries(previous: TuiEntry[], snapshot: LocalSnap
     if (entry.id === "controller-chat-pending" || entry.id.startsWith("controller-notice-")) continue;
     const updated = byId.get(entry.id);
     if (updated) {
+      if (entry.id === remote[firstExisting]?.id) merged.push(...older);
       merged.push({ ...updated, expanded: entry.expanded });
       byId.delete(entry.id);
     }
@@ -75,10 +81,16 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   updatePanel: Dispatch<SetStateAction<TuiCommandPanel | null>>, exit: () => void) {
   const connection = options?.connection;
   const [snapshot, setSnapshot] = useState(options?.initial);
+  const [browsed, setBrowsed] = useState<ChatHistoryPage>();
+  const browsing = useRef(false);
   const [modelCatalog, setModelCatalog] = useState<ControllerModelCatalog>();
   const [tab, setTab] = useState<Tab>("overview");
   const [taskId, setTaskId] = useState("");
   const [detail, setDetail] = useState<TaskDetail>();
+  const [childParents, setChildParents] = useState<string[]>();
+  const [childParentsError, setChildParentsError] = useState(false);
+  const [fileParents, setFileParents] = useState<string[]>();
+  const [fileParentsError, setFileParentsError] = useState(false);
   const [files, setFiles] = useState<TaskFile[]>();
   const [failure, setFailure] = useState("");
   const [pendingActionStatus, setPendingActionStatus] = useState("");
@@ -88,9 +100,32 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const seenProjectOpening = useRef("");
   const report = (error: unknown) => setFailure(redactText(error instanceof Error ? error.message : String(error)));
   const acceptSnapshot = useCallback((next: LocalSnapshot) => {
-    setSnapshot((current) =>
-      (next.chatRevision ?? 0) < (current?.chatRevision ?? 0) || isDeepStrictEqual(current, next) ? current : next);
+    setSnapshot((current) => (next.conversationId === current?.conversationId &&
+      (next.chatRevision ?? 0) < (current?.chatRevision ?? 0)) || isDeepStrictEqual(current, next) ? current : next);
+    setBrowsed((current) => {
+      if (!current || current.conversationId !== next.conversationId) return undefined;
+      const existing = new Set(current.messages.map(({ id }) => id));
+      const additional = next.conversation.filter(({ id }) => !existing.has(id));
+      return additional.length ? { ...current, messages: [...current.messages, ...additional] } : current;
+    });
   }, []);
+
+  const loaded = browsed?.conversationId === snapshot?.conversationId ? browsed : undefined;
+  const transcriptSnapshot = useMemo(() => loaded && snapshot ? { ...snapshot, conversation: loaded.messages } : snapshot, [loaded, snapshot]);
+  const historyBefore = loaded ? loaded.before : snapshot?.historyBefore;
+  const loadOlder = useCallback(async () => {
+    if (!connection || !snapshot?.conversationId || historyBefore == null || browsing.current) return;
+    browsing.current = true;
+    try {
+      const page = await connection.call<ChatHistoryPage>({ action: "history-page", value: String(historyBefore) }, AbortSignal.timeout(5000));
+      if (page.conversationId !== snapshot.conversationId) return;
+      setBrowsed((current) => ({ ...page, messages: [...page.messages, ...(current?.messages ?? snapshot.conversation)] }));
+    } catch (error) {
+      report(error);
+    } finally {
+      browsing.current = false;
+    }
+  }, [connection, historyBefore, snapshot]);
 
   useEffect(() => {
     if (!connection) return;
@@ -126,6 +161,30 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     return poll((signal) => connection.call<TaskDetail>({ action: "task", value: taskId, id: readingExecution ? "detail" : "view" }, signal), setDetail, report);
   }, [connection, taskId, readingExecution]);
 
+  const viewingChildren = tab === "children" && detail?.task.id === taskId && Boolean(detail.children?.length);
+  const hasTaskSessions = Boolean(snapshot?.tasks?.some((task) => task.sessionId));
+  const listingChildParents = tab === "children" && !viewingChildren && hasTaskSessions;
+  useEffect(() => {
+    if (!connection || !listingChildParents) return;
+    return poll((signal) => connection.call<string[]>({ action: "child-task-parents" }, signal),
+      (ids) => {
+        setChildParents((current) => isDeepStrictEqual(current, ids) ? current : ids);
+        setChildParentsError(false);
+      },
+      (error) => { setChildParentsError(true); report(error); }, 1500);
+  }, [connection, listingChildParents]);
+
+  const listingFileParents = tab === "files" && !files?.length && hasTaskSessions;
+  useEffect(() => {
+    if (!connection || !listingFileParents) return;
+    return poll((signal) => connection.call<string[]>({ action: "file-task-parents" }, signal),
+      (ids) => {
+        setFileParents((current) => isDeepStrictEqual(current, ids) ? current : ids);
+        setFileParentsError(false);
+      },
+      (error) => { setFileParentsError(true); report(error); }, 1500);
+  }, [connection, listingFileParents]);
+
   const readingFiles = tab === "files" || reader?.kind === "file";
   useEffect(() => {
     if (!connection || !taskId || !readingFiles) return;
@@ -151,6 +210,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       ...controllerReaderPanel(reader),
       title,
       lines: [
+        ...(reader.kind === "task" && task?.modeLabel ? [line(task.modeLabel, true)] : []),
         ...text.flatMap((value) => value ? stripVTControlCharacters(value).split(/\r?\n/).map((row) => line(row)) : []),
         ...(readingExecution && status ? [
           line(""),
@@ -185,43 +245,50 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     { value: "overview", label: "总览" }, { value: "children", label: "子智能体" },
     { value: "projects", label: "项目" }, { value: "files", label: "文件" }
   ];
-  const taskRows = (items: typeof tasks) => items.flatMap((item) => {
+  const taskRows = (items: typeof tasks, showProject = true) => items.flatMap((item) => {
     const action = { ...target("controller-task", item.id), sidebarSelected: item.id === taskId };
-    const state = questions.some((question) => question.taskId === item.id) ? "待确认"
-      : snapshot.approvals?.some((approval) => approval.taskId === item.id) ? "待审批" : taskStatusLabel(item.status);
-    const status = [item.project ?? item.id.slice(0, 8), state, item.modeLabel].join(" · ");
-    return [...(item.title ? [line(item.title, false, undefined, action)] : []), line(status, false, undefined, action)];
+    const waiting = questions.some((question) => question.taskId === item.id) ? "待确认"
+      : snapshot.approvals?.some((approval) => approval.taskId === item.id) ? "待审批" : undefined;
+    const color = waiting ? "yellow" : item.status === "running" ? "green" : item.status === "failed" ? "red" : undefined;
+    return [line(item.title || item.project || "任务 " + item.id.slice(0, 8), !showProject, undefined, {
+      ...action, sidebarStatus: { label: waiting ?? taskStatusLabel(item.status), color }
+    }), ...(showProject && item.title && item.project ? [line("  " + item.project, true, undefined, action)] : [])];
   });
   const title = {
-    overview: "全局总览", projects: "项目", approvals: "待审批",
-    activity: selectedTask ? [selectedTask.project ?? "项目分身", taskStatusLabel(selectedTask.status)].join(" · ") : "分身过程",
-    children: "子智能体", files: "文件"
+    overview: "", projects: "", approvals: "待审批",
+    activity: "分身过程", children: "", files: ""
   }[tab];
-  const rows = [line(title, false, "accent")];
+  const rows = title ? [line(title, false, undefined, { bold: true })] : [];
+  const section = (label: string) => line(label, true, undefined, { bold: true, sidebarDivider: true });
+  const pinned = tab === "overview" && currentProject
+    ? [line("当前项目  " + currentProject.name, false, undefined, { ...target("controller-tab", "projects"), bold: true })] : [];
   const appendChildren = () => {
     const children = detail?.children ?? [];
     for (const child of children) {
       const action = target("controller-child", child.id);
-      rows.push(line([child.title || child.profile, agentTaskStatusLabel(child.status)].join(" · "), false, undefined, action));
+      rows.push(line(child.title || child.profile, false, undefined, { ...action,
+        sidebarStatus: { label: agentTaskStatusLabel(child.status), color: child.status === "running" ? "green" : child.status === "failed" ? "red" : undefined }
+      }));
       if (child.progress) rows.push(line("  " + child.progress, true, undefined, action));
     }
     if (!detail) rows.push(line("正在读取任务…", true));
-    else if (!children.length && tab === "children") rows.push(line("该任务暂无子智能体", true));
   };
   if (tab === "overview") {
-    const projectCount = snapshot.projectCount ?? new Set(tasks.map((item) => item.projectId)).size;
-    const running = active.filter((item) => item.status === "running").length;
-    rows.push(line(`项目 ${projectCount} · 运行 ${running} · 排队 ${active.length - running}`),
-      ...(currentProject ? [line("当前 · " + currentProject.name, false, undefined, target("controller-tab", "projects"))] : []),
-      ...(snapshot.pendingApprovals ? [line("待审批 " + snapshot.pendingApprovals, false, undefined, target("controller-tab", "approvals"))] : []));
-    rows.push(...questions.map((question) => line("待确认 · " + question.title, false, "yellow", target("controller-question", question.id))));
+    if (questions.length || snapshot.pendingApprovals) rows.push(section("待你处理"));
+    if (snapshot.pendingApprovals) rows.push(line("待审批 " + snapshot.pendingApprovals, false, "yellow", target("controller-tab", "approvals")));
+    rows.push(...questions.map((question) => line(question.title, false, undefined, {
+      ...target("controller-question", question.id), sidebarStatus: { label: "待确认", color: "yellow" }
+    })));
+    if (active.length) rows.push(section("在途任务 " + active.length));
     rows.push(...(active.length ? taskRows(active) : [line("暂无在途任务", true)]));
-    if (recent.length) rows.push(line("近期任务"), ...taskRows(recent));
+    if (recent.length) rows.push(section("近期任务"), ...taskRows(recent, false));
   } else if (tab === "projects") {
     for (const project of projects) {
-      const status = project.fullAccessGranted ? "完全访问" : "未授予完全访问";
-      rows.push(line((project.id === currentProject?.id ? "当前 · " : "") + project.name + " · " + status,
-        false, undefined, { ...target("controller-project", project.id), sidebarSelected: project.id === currentProject?.id }));
+      const current = project.id === currentProject?.id;
+      rows.push(line((current ? "› " : "  ") + project.name, false, undefined, {
+        ...target("controller-project", project.id), sidebarSelected: current,
+        sidebarStatus: { label: project.fullAccessGranted ? "完全访问" : "待授权" }
+      }), line("    [取消注册]", true, undefined, target("controller-remove-project", project.id)));
     }
     if (!projects.length) rows.push(line("暂无项目", true));
   } else if (tab === "approvals") {
@@ -229,26 +296,33 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       line(`#${item.id} ${item.project} · ${item.tool}`, false, undefined, target("controller-approval", item.id)))
       : [line(snapshot.pendingApprovals ? "审批详情暂不可用" : "暂无待审批", true)]));
   } else if (tab === "activity") {
-    if (selectedTask?.title) rows.push(line(selectedTask.title));
-    if (selectedTask) rows.push(line(selectedTask.reason), line("[查看分身详情]", false, undefined, target("controller-reader", taskId)));
-    if (detail?.activity) rows.push(line(detail.activity));
+    if (selectedTask) rows.push(...taskRows([selectedTask]), line("[查看分身详情]", false, undefined, target("controller-reader", taskId)));
+    if (detail?.activity) rows.push(line(detail.activity, true));
+    if (detail?.children?.length) rows.push(section("子智能体"));
     appendChildren();
-  } else if (!selectedTask) {
-    if (tasks.length) rows.push(line("选择分身任务", true), ...taskRows([...active, ...recent]));
-    else rows.push(line("暂无分身任务", true));
   } else if (tab === "children") {
-    rows.push(line("[切换任务]", false, undefined, target("controller-task", "")), line(selectedTask.project ?? selectedTask.id));
-    appendChildren();
+    if (selectedTask && (viewingChildren || childParents?.includes(selectedTask.id))) {
+      rows.push(line("[切换任务]", false, undefined, target("controller-task", "")), line(selectedTask.title ?? selectedTask.project ?? selectedTask.id));
+      appendChildren();
+    } else {
+      const parents = [...active, ...recent].filter((task) => childParents?.includes(task.id));
+      rows.push(...(parents.length ? taskRows(parents) : [line(!listingChildParents ? "暂无子智能体"
+        : childParentsError ? "无法读取子智能体" : childParents ? "暂无子智能体" : "正在读取子智能体…", true)]));
+    }
+  } else if (!selectedTask || !files?.length) {
+    const parents = [...active, ...recent].filter((task) => fileParents?.includes(task.id));
+    rows.push(...(parents.length ? taskRows(parents) : [line(!listingFileParents ? "暂无文件"
+      : fileParentsError ? "无法读取文件列表" : fileParents ? "暂无文件" : "正在读取文件列表…", true)]));
   } else {
-    rows.push(line("[切换任务]", false, undefined, target("controller-task", "")), line(selectedTask.project ?? selectedTask.id));
+    rows.push(line("[切换任务]", false, undefined, target("controller-task", "")), line(selectedTask.title ?? selectedTask.project ?? selectedTask.id));
     for (const group of ["delivered", "inProcess"] as const) {
-      rows.push(line(group === "delivered" ? "交付文件" : "过程文件"));
-      const listed = files?.filter((item) => item[group]) ?? [];
-      rows.push(...(listed.length ? listed.map((item) => line(item.relativePath, false, undefined, target("controller-file", item.path)))
-        : [line(files ? "暂无文件" : "正在读取文件…", true)]));
+      const listed = files.filter((item) => item[group]);
+      if (!listed.length) continue;
+      rows.push(section(group === "delivered" ? "交付文件" : "过程文件"));
+      rows.push(...listed.map((item) => line(item.relativePath, false, undefined, target("controller-file", item.path))));
     }
   }
-  for (const row of rows) row.text = stripVTControlCharacters(row.text).replace(/[\r\n\t]/g, " ");
+  for (const row of [...pinned, ...rows]) row.text = stripVTControlCharacters(row.text).replace(/[\r\n\t]/g, " ");
 
   async function submit(prompt: string) {
     if (!options || !connection) return;
@@ -288,8 +362,19 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
         const project = await connection.call<ProjectRegistration>({ action: "select-project", value: id }, AbortSignal.timeout(5000));
         setSnapshot((current) => current && { ...current, currentProjectId: project.id });
         if (!project.fullAccessGranted && !options.permissions.readonly) updatePanel(projectAuthorizationPanel(project));
-      }
-      else if (kind === "controller-task") {
+      } else if (kind === "controller-remove-project") {
+        const project = projects.find((item) => item.id === id);
+        if (!project) return;
+        updatePanel({ kind: "side-detail", dialog: "confirm", title: "取消注册「" + stripVTControlCharacters(project.name) + "」？",
+          lines: [line(stripVTControlCharacters(project.cwd)), line("项目文件、任务历史和工作记忆会保留。")],
+          actions: [{ label: "[确认取消注册]", kind: "controller-unregister-project", value: id }] });
+      } else if (kind === "controller-unregister-project") {
+        const project = await connection.call<ProjectRegistration>({ action: "unregister", value: id }, AbortSignal.timeout(5000));
+        updatePanel((panel) => panel?.actions?.some((item) => item.kind === kind && item.value === id) ? null : panel);
+        setFailure("已取消注册 " + project.name);
+        const next = await connection.snapshot(AbortSignal.timeout(2000)).catch(() => null);
+        if (next) acceptSnapshot(next);
+      } else if (kind === "controller-task") {
         if (taskId !== id) {
           setTaskId(id);
           setDetail(undefined);
@@ -299,7 +384,8 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       } else if (kind === "controller-close") {
         const confirmation = await connection.call<ShutdownConfirmation>({ action: "confirm-stop" }, AbortSignal.timeout(5000));
         updatePanel({ kind: "side-detail", dialog: "confirm", title: "关闭 SuperAgent 后台？",
-          lines: [line(confirmation.activeTasks ? `关闭会中断 ${confirmation.activeTasks} 个在途任务，并结束当前对话。` : "关闭将结束当前主控对话。")],
+          lines: [line(confirmation.activeTasks ? `关闭会中断 ${confirmation.activeTasks} 个在途任务。` : "关闭将停止主控后台。"),
+            ...(snapshot?.conversationId ? [line("聊天历史按会话存储设置保留。")] : [line("当前主控对话将结束。")])],
           actions: [{ label: "[确认关闭]", kind: "controller-stop", value: confirmation.confirmation }] });
       } else if (kind === "controller-stop") {
         await connection.call({ action: "stop", value: id }, AbortSignal.timeout(5000));
@@ -336,7 +422,8 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   }
 
   return {
-    snapshot, modelCatalog, failure, pendingActionStatus, sidebarOpen, sidebar: { view: tab === "activity" ? "overview" : tab, tabs, rows }, submit, select,
+    snapshot, transcriptSnapshot,
+    loadOlder, modelCatalog, failure, pendingActionStatus, sidebarOpen, sidebar: { view: tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select,
     async loadModels() {
       const catalog = await connection.call<ControllerModelCatalog>({ action: "models" }, AbortSignal.timeout(5000));
       setModelCatalog(catalog);
@@ -368,6 +455,7 @@ function withResolvedApproval(snapshot: LocalSnapshot, id: string): LocalSnapsho
 
 const PROJECT_ACTION_STATUS: Partial<Record<SidebarAction["kind"], string>> = {
   "controller-project": "正在切换项目…",
+  "controller-unregister-project": "正在取消注册…",
   "controller-close": "正在取得关闭确认…",
   "controller-stop": "正在关闭后台…",
   "controller-authorize": "正在授权项目…",

@@ -96,8 +96,10 @@ export function listSuperagentCommands({ tui = false } = {}) {
   return [
     command("help", "入门", "帮助", "显示主控可用命令。"),
     command("project", "项目", "开启项目", "开启指定目录。用法 /project <目录>。"),
-    command("projects", "项目", "项目列表", "查看已开启的项目。"),
+    command("projects", "项目", "项目列表", "查看已注册的项目及其 ID。"),
+    command("unregister", "项目", "取消注册", "用法 /unregister <项目 ID>。"),
     command("memory", "项目", "共同记忆", "查看当前项目的工作记忆。用法 /memory [history | add | correct | remove]。"),
+    command("history", "会话", "主控历史", "查看或搜索主控历史。用法 /history [关键词] 或 /history before <位置>。"),
     command("status", "入门", "主控状态", "查看后台状态和任务数量。"),
     command("model", "配置", "主控模型", tui
       ? "打开模型选择器。/model list 列出模型，/model use <模型名> 切换。"

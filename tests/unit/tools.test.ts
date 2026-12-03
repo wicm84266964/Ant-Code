@@ -2806,7 +2806,7 @@ test("background shell exposes a starting terminal record before launcher comple
   }
 });
 
-test("background shell registry reconciles externally killed terminal tasks", async () => {
+test("background shell registry records the exit of an externally killed terminal task", async () => {
   const cwd = await makeTempWorkspace();
   const runtime = createToolRuntime({
     cwd,
@@ -2827,7 +2827,13 @@ test("background shell registry reconciles externally killed terminal tasks", as
 
   assert.equal(result.ok, true);
   assert.equal(result.result.started, true);
-  await killProcessTree(result.result.pid);
+  const isWindows = process.platform === "win32";
+  if (isWindows) {
+    await execFileAsync("taskkill", ["/pid", String(result.result.pid), "/t", "/f"]);
+  } else {
+    await killProcessTree(result.result.pid);
+  }
+  const expected = isWindows ? "failed" : "completed";
   await waitFor(() => {
     const tasks = listBackgroundTerminalTasks({
       cwd,
@@ -2841,9 +2847,13 @@ test("background shell registry reconciles externally killed terminal tasks", as
     parentSessionId: "session-killed-terminal",
     taskId: "killed-terminal"
   });
-  assert.equal(tasks[0].status, "completed");
+  assert.equal(tasks[0].status, expected);
   const record = JSON.parse(await fs.readFile(path.join(cwd, ".lab-agent", "background-terminal", "tasks", "killed-terminal.json"), "utf8"));
-  assert.equal(record.status, "completed");
+  assert.equal(record.status, expected);
+  if (isWindows) {
+    assert.equal(tasks[0].exitCode, 1);
+    assert.equal(record.exitCode, 1);
+  }
   assert.ok(record.finishedAt);
 });
 

@@ -54,7 +54,7 @@ export function selectionParts(text: string, selection: TextSelection | null | u
   let left = row === first.row ? first.column : 0;
   let right = row === last.row ? last.column + 1 : surface.width;
   if (table) {
-    const layout = surface.lines[row].table;
+    const layout = surface.lines[row]?.table;
     if (layout?.block !== table.block || layout.row < table.firstRow || layout.row > table.lastRow) return null;
     const spans = layout.cells.filter(({ column }) => column >= table.firstColumn && column <= table.lastColumn);
     if (!spans.length) return null;

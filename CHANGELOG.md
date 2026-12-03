@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.1.1 - 2026-12-03
+
+- SuperAgent 支持后台重启后接续主控聊天，可翻页和搜索历史。长对话按模型窗口控制上下文。
+- 右栏按待处理、在途和近期任务分组。子智能体和文件页签只列出有相关记录的分身。
+- 主控支持三个不同项目的分身并发，可从对话、项目页签或 `/unregister` 取消失效项目的注册。
+- Windows 后台终端使用实际退出结果更新状态，强制终止返回的非零退出码会保留。
+- [2.1.1 中文说明](docs/releases/2.1.1-superagent-continuity_zh.md)
+
 ## 2.1.0 - 2026-12-02
 
 已于北京时间 2026-12-02 21:08:15 发布稳定版 [v2.1.0](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.0)。标签指向 `5ea6b1fa913427ab8d6a84d0488186eadc00ea2d`，功能通过 [PR #103](https://github.com/wicm84266964/Ant-Code/pull/103) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46886618927)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/46887571026) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/46888225049) 均通过。

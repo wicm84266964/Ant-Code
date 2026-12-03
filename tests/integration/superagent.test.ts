@@ -185,6 +185,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.match(await controller.getResult(task) ?? "", /ROUTINE_JOB done/);
     assert.deepEqual((await controller.getFiles(task)).map(({ relativePath, delivered }) => ({ relativePath, delivered })),
       [{ relativePath: "project-report.md", delivered: true }]);
+    assert.deepEqual(await controller.listFileTaskParents(), [task.id]);
     assert.equal(resolveDeliveryRoute("public_content").mode, "high");
 
     assert.equal(await controller.chat("测试子智能体"), "已派发「验证子智能体」，有结果我会告诉你。");
@@ -208,10 +209,104 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     await controller.close();
     controller = await createSuperagent({ directory, env, readonly: true, notify() {} });
     assert.deepEqual((await controller.getActivity(probe, true)).operations, execution.operations);
+    assert.deepEqual(await controller.listChildTaskParents(), [probe.id]);
     const failedProbe = controller.listTasks().find((item) => item.title === "检查漏跑")!;
     assert.match(await controller.getResult(failedProbe) ?? "", /^分身未启动子智能体，测试未通过。/);
   } finally {
     gate.resolve();
+    await controller?.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("three project clones can each run a child while other work queues", { timeout: 15000 }, async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-concurrency-"));
+  const projects = ["alpha", "beta", "gamma", "delta"];
+  const jobs = [
+    { project: "alpha", name: "alpha-first" },
+    { project: "alpha", name: "alpha-next" },
+    { project: "beta", name: "beta" },
+    { project: "gamma", name: "gamma" },
+    { project: "delta", name: "delta" }
+  ];
+  const gates = new Map(jobs.map(({ name }) => [name, Promise.withResolvers<void>()]));
+  const activeChildren = new Set<string>();
+  const projectIds = new Map<string, string>();
+  const server = http.createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    const tools = (body.tools ?? []).map((tool) => tool.function?.name);
+    const prompt = JSON.stringify(body.messages.findLast((item) => item.role === "user")?.content);
+    let message: Record<string, unknown> = { role: "assistant", content: "已完成验证。" };
+    if (tools.includes("dispatch_project_task")) {
+      message = { role: "assistant", content: null, tool_calls: jobs.map(({ project, name }) =>
+        dispatchTool(name, projectIds.get(project), `CLONE_WORK:${name}`, "subagent_test", name)) };
+    } else if (tools.includes("agent_run") && body.messages.at(-1)?.role !== "tool") {
+      const name = /CLONE_WORK:([\w-]+)/u.exec(prompt)?.[1];
+      message = { role: "assistant", content: null, tool_calls: [{ id: "run-child", type: "function", function: {
+        name: "agent_run", arguments: JSON.stringify({ profile: "explorer", query: `CLONE_CHILD:${name}`, background: false })
+      } }] };
+    } else {
+      const name = /CLONE_CHILD:([\w-]+)/u.exec(prompt)?.[1];
+      const gate = name && gates.get(name);
+      if (gate) {
+        activeChildren.add(name);
+        await gate.promise;
+        activeChildren.delete(name);
+      }
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: "chatcmpl-concurrency", choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message }] }));
+  });
+  let controller: Awaited<ReturnType<typeof createSuperagent>> | undefined;
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const env = {
+      LAB_AGENT_HOME: root,
+      LAB_MODEL_GATEWAY_URL: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+      LAB_MODEL_GATEWAY_PROTOCOL: "openai-chat",
+      LAB_AGENT_MODEL: "mock-model",
+      LAB_AGENT_NETWORK_MODE: "offline",
+      LAB_AGENT_TRANSCRIPT_ENABLED: "true"
+    };
+    const agent = controller = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {} });
+    for (const project of projects) {
+      const cwd = path.join(root, project);
+      await fs.mkdir(cwd);
+      await trustWorkspace({ cwd, env });
+      projectIds.set(project, (await agent.register(cwd)).id);
+    }
+    const status = (name: string) => agent.listTasks().find((task) => task.title === name)?.status;
+    await agent.chat("并行验证各项目的子智能体");
+    await until(() => activeChildren.size === 3);
+    assert.deepEqual([...activeChildren].sort(), ["alpha-first", "beta", "gamma"]);
+    assert.deepEqual(new Set(await agent.listChildTaskParents()),
+      new Set(agent.listTasks().filter((task) => task.status === "running").map((task) => task.id)));
+    assert.equal(status("delta"), "queued");
+    assert.equal(status("alpha-next"), "queued");
+
+    gates.get("beta")!.resolve();
+    await until(() => activeChildren.has("delta"));
+    assert.equal(status("beta"), "completed");
+    assert.equal(status("alpha-next"), "queued");
+    gates.get("alpha-first")!.resolve();
+    await until(() => activeChildren.has("alpha-next"));
+    assert.equal(status("alpha-first"), "completed");
+
+    for (const gate of gates.values()) gate.resolve();
+    await until(() => agent.activeTasks === 0);
+    assert.equal(agent.listTasks().length, jobs.length);
+    for (const task of agent.listTasks()) {
+      assert.equal(task.status, "completed");
+      assert.deepEqual((await agent.getActivity(task)).children?.map((child) => child.status), ["completed"]);
+    }
+  } finally {
+    for (const gate of gates.values()) gate.resolve();
     await controller?.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
