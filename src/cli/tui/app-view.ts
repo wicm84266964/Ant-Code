@@ -540,7 +540,9 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       : activePanel === "file"
         ? h(FileMentionPalette, { state: fileMention, candidates: fileMentionCandidates, index: fileMentionIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme })
         : activePanel === "model"
-          ? h(ModelPicker, { models: modelOptions, currentModel: controller?.snapshot.model ?? activeModel, index: modelPickerIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme, superagent: Boolean(controller) })
+          ? h(ModelPicker, { models: modelOptions, currentModel: controller?.snapshot.model ?? activeModel,
+            currentModelProviderId: controller?.snapshot.modelProviderId, index: modelPickerIndex,
+            width: panelWidth, height: panelRows, visibleRows: panelRows, theme, superagent: Boolean(controller) })
           : activePanel === "command"
             ? h(CommandPanel, { panel: commandPanel, offset: commandPanelOffset, visibleRows: layout.commandPanelVisibleRows, width: panelWidth, height: panelRows, theme, superagent: Boolean(controller) })
             : activePanel === "approval"
@@ -595,7 +597,8 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     sidebarLeft: wide ? mainWidth + 4 : 3, visibleRows: controller ? Math.max(1, bodyRows - 2) : Math.max(6, bodyRows - 3),
     width: wide ? sidePanelWidth : width, height: bodyRows, controllerSidebar: controller?.sidebar, pointerFeedback, theme
   }) : controller ? null : h(CompactSideSummary, { session: sessionRef.current, activity });
-  const controllerStatus = controller?.pendingActionStatus || controller?.failure
+  const controllerStatus = controller?.pendingActionStatus
+    || (controller?.snapshot.pending?.steering ? "收到补充，等当前步骤结束" : controller?.failure)
     || (controller?.snapshot.stopping ? "后台正在关闭" : controller?.snapshot.pending ? "主控回复中" : "主控就绪");
   const usage = controller?.snapshot.controllerUsage;
   const usedContext = usage?.promptTokens === undefined ? "—" : `≈${usage.promptTokens / 1000}k`;

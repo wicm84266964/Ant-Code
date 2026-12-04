@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { AgentSession } from "../../core/session.ts";
-import type { LabModel } from "../../model-gateway/models.ts";
+import type { ControllerModelOption } from "../../superagent/local-protocol.ts";
 import { listKeybindings } from "../../commands/registry.ts";
 import { buildTaskTree } from "../../agents/orchestrator.ts";
 import { summarizeContextWindow } from "../../core/context-window.ts";
@@ -25,6 +25,7 @@ import {
   sameSidebarAction,
   SIDE_VIEWS,
   splitLines,
+  spinnerFrame,
   streamActivityLine,
   streamingViewport,
   startupBannerLines,
@@ -39,6 +40,7 @@ import {
   type SidebarTarget,
   type TuiLine,
   type TuiPointerFeedback,
+  type TuiStream,
   trustDialogLines
 } from "./format.ts";
 import { selectionParts, type TextSelection, type TextSelectionSurface } from "./transcript-selection.ts";
@@ -106,29 +108,6 @@ type TuiActivity = {
   streamBytes: number;
   thinkingBytes: number;
   eventCount: number;
-};
-
-type TuiStream = {
-  active?: boolean;
-  text?: string;
-  thinking?: string;
-  thinkingVisible?: boolean;
-  thinkingBytes?: number;
-  thinkingTruncated?: boolean;
-  thinkingRedacted?: boolean;
-  tools?: Array<{
-    name?: string;
-    nameDraft?: string;
-    argumentsDraft?: string;
-    status?: string;
-    index?: number;
-    id?: string | null;
-  }>;
-  round?: number | null;
-  phase?: string;
-  stopReason?: string | null;
-  messageId?: string | null;
-  model?: string | null;
 };
 
 type SlashCommandItem = {
@@ -313,10 +292,11 @@ type TuiViewProps = {
   candidates?: FileMentionCandidate[];
   queuedPrompts?: Array<TuiQueuedPrompt | string>;
   highPerformanceMode?: boolean;
-  models?: Array<Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens">>;
+  models?: ControllerModelOption[];
   controllerModel?: string;
   superagent?: boolean;
   currentModel?: string;
+  currentModelProviderId?: string;
   panel?: TuiCommandPanel | null;
   offset?: number;
   visible?: TuiLine[];
@@ -502,6 +482,7 @@ export function LogPane({ entries, width = 100, height, stream, pulse = 0, detai
       viewport: liveViewport,
       width,
       activityLine: streamActivityLine(liveStream, pulse),
+      pulse,
       transcriptSelection: liveSelection,
       scrollbackMode,
       theme,
@@ -792,7 +773,7 @@ function ConversationEntry({ entry, theme = DEFAULT_TUI_THEME }: TuiViewProps & 
   );
 }
 
-function LiveStreamEntry({ viewport, activityLine, width = 100, scrollbackMode = false, transcriptSelection, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { viewport: ReturnType<typeof streamingViewport>; activityLine: TuiLine }) {
+function LiveStreamEntry({ viewport, activityLine, pulse = 0, width = 100, scrollbackMode = false, transcriptSelection, pointerFeedback, theme = DEFAULT_TUI_THEME }: TuiViewProps & { viewport: ReturnType<typeof streamingViewport>; activityLine: TuiLine }) {
   const lines = transcriptSelection?.surface.lines ?? viewport.lines;
   const counter = viewport.totalRows === 0
     ? ""
@@ -804,13 +785,19 @@ function LiveStreamEntry({ viewport, activityLine, width = 100, scrollbackMode =
     ),
     h(Text, { color: themedLineColor(theme, activityLine.color), wrap: "truncate" }, "  ", activityLine.text),
     h(Box, { flexDirection: "row", flexShrink: 0 },
-      h(Box, { flexDirection: "column", width: width - 6 }, lines.map((item, index) => h(Text, {
-        key: index,
-        wrap: "truncate",
-        color: themedLineColor(theme, item.color),
-        dimColor: item.dim,
-        bold: item.bold
-      }, "  ", renderTranscriptLine(item, transcriptSelection, index, theme, pointerFeedback)))),
+      h(Box, { flexDirection: "column", width: width - 6 }, lines.map((item, index) => {
+        const guide = item.entryKind === "guidance" || item.entryKind === "guidance-start";
+        const row = item.entryKind === "guidance-start" && !transcriptSelection
+          ? { ...item, text: spinnerFrame(pulse) + item.text.slice(1) }
+          : item;
+        return h(Text, {
+          key: index,
+          wrap: "truncate",
+          color: guide ? themeColor(theme, "user", "white") : themedLineColor(theme, item.color),
+          dimColor: item.dim,
+          bold: item.bold
+        }, "  ", renderTranscriptLine(row, transcriptSelection, index, theme, pointerFeedback));
+      })),
       h(ScrollBar, { viewport, rows: lines.length, theme }))
   );
 }
@@ -925,7 +912,7 @@ export function QueuedPromptLine({ queuedPrompts, theme = DEFAULT_TUI_THEME }: T
   );
 }
 
-export function ModelPicker({ models, currentModel, index = 0, width, height, visibleRows, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
+export function ModelPicker({ models, currentModel, currentModelProviderId, index = 0, width, height, visibleRows, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
   const list = models ?? [];
   if (list.length === 0) {
     return null;
@@ -942,16 +929,16 @@ export function ModelPicker({ models, currentModel, index = 0, width, height, vi
     ...visible.map((model, itemIndex) => {
       const absoluteIndex = start + itemIndex;
       const focused = absoluteIndex === index;
-      const active = model.id === currentModel;
+      const active = model.id === currentModel && model.provider?.id === currentModelProviderId;
       const marker = focused ? ">" : active ? "*" : " ";
       const thinking = model.thinking ? " thinking" : "";
       const context = Number.isFinite(model.contextTokens) ? ` context=${formatTokenCount(model.contextTokens)}` : "";
       return h(Text, {
-        key: model.id,
+        key: JSON.stringify([model.provider?.id, model.id]),
         wrap: "truncate",
         ...(focused || active ? { color: themeColor(theme, focused ? "selection" : "identity", focused ? "green" : "cyan") }
           : secondaryTextStyle(theme, superagent))
-      }, `${marker} ${model.id}${thinking}${context} - ${model.description}`);
+      }, `${marker} ${model.provider ? model.provider.label + " · " : ""}${model.id}${thinking}${context} - ${model.description}`);
     }),
     !superagent && h(Text, { dimColor: true }, "  模型是本地网关别名；原始 thinking 默认隐藏，可用 /thinking 展开，随本地 transcript 保存。")
   );

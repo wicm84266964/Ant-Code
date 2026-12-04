@@ -3,7 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createLabModelGateway } from "../model-gateway/client.ts";
-import { listConfiguredModels, resolveModelSelection } from "../model-gateway/models.ts";
+import { listConfiguredModels, resolveModelSelection, type LabModelConfigSlice } from "../model-gateway/models.ts";
+import { activeGatewayProfileId, gatewayProfilesFromConfig } from "../dashboard/runtime/gateway-profile.ts";
 import { configWithModelSelection } from "../dashboard/runtime/session-model.ts";
 import { normalizeContent } from "../model-gateway/protocol.ts";
 import { loadConfig, type LabAgentConfig } from "../config/load-config.ts";
@@ -22,7 +23,7 @@ import { createSessionStore, decodeMetadata, encryptIfNeeded, normalizeTranscrip
 import { DELIVERY_TYPES, executionModeLabel, resolveCloneRoute, resolveDeliveryRoute } from "./routing.ts";
 import { normalizeCloneSchedule } from "./clone-schedule.ts";
 import { openSuperagentState, ProjectDirectoryError, resolveProjectDirectory, sameRoot, type ProjectClone, type ProjectRegistration, type ProjectTask } from "./state.ts";
-import { START_CONCURRENT_TASK, type ApprovalSummary, type ChatMessage, type ControllerUsage, type DispatchReceipt,
+import { START_CONCURRENT_TASK, type ApprovalSummary, type ChatMessage, type ControllerModelCatalog, type ControllerModelProvider, type ControllerUsage, type DispatchReceipt,
   type SuperagentPermissions, type TaskFile, type TaskQuestion, type TaskQuestionAnswer } from "./local-protocol.ts";
 import { formatWorkMemory, memoryKindLabels, projectRecords, recordText, WORK_MEMORY_ENTRY_LIMIT, type ExecutionOperation, type MemoryKind } from "./project-records.ts";
 import { openControllerConversation } from "./conversation.ts";
@@ -40,6 +41,7 @@ const CONTROLLER_PROMPT = [
   "用户明确要求新任务立即开始或与运行中的任务并行时，派发时设 startImmediately 为 true。用户要求立即运行已经排队的任务时，先核对任务 ID，再调用 start_queued_task，避免重复派发。三并发已满时程序会提供一次任务确认，等待用户在确认框操作。",
   "用户明确要求取消排队任务时，调用 cancel_queued_task。可用 list_project_tasks 按项目和标题查找任务 ID。目标唯一时直接取消，多个目标无法区分时先问清；不要让用户改输命令。",
   "用已注册项目的 ID 派发。项目归属不明确时向用户问清项目。不要让用户选择执行模式。",
+  "用户要切换当前项目时，调用 select_project，按项目名称、绝对路径或 ID 查找已注册项目。切换后同一轮的派发默认使用新项目。",
   "每轮以本条系统消息的当前项目与已注册项目授权状态为准。fullAccessGranted=true 表示授权已生效，即使前文仍在等待。",
   ...CONTROLLER_WRITING_STYLE,
   "第一句接住用户刚问的具体问题。追问就沿着上一轮往下说，省去已知背景。用户纠正了前提时，从修正后的判断接着说。简单问题一句能答清就收住，复杂问题把必要的理由说清。",
@@ -67,6 +69,13 @@ const CONTROLLER_TOOLS = [
       type: "object",
       properties: { cwd: { type: "string", description: "用户指定的本机绝对目录。" } },
       required: ["cwd"], additionalProperties: false
+    }
+  },
+  {
+    name: "select_project",
+    description: "按用户要求切换当前项目。目标已经注册，可填名称、绝对路径或 ID。",
+    inputSchema: {
+      type: "object", properties: { target: { type: "string" } }, required: ["target"], additionalProperties: false
     }
   },
   {
@@ -161,13 +170,15 @@ type Options = {
 
 export async function createSuperagent(options: Options) {
   const state = await openSuperagentState(options.directory);
-  let config = await loadConfig({ cwd: options.directory, env: options.env });
+  const configured = await loadConfig({ cwd: options.directory, env: options.env });
+  let config = configured;
   const history = await openControllerConversation(options.directory, config.transcript, options.env);
   function describeInterruption(reason: string) {
     const operations = history.pending?.operations.map(({ tool, target, projectId, taskId, result }) => {
       const task = taskId ? state.tasks.find((item) => item.id === taskId) : undefined;
       if (task) return `「${task.title}」${taskStatusLabel(task.status)} · 任务 ${task.id}`;
       if (result) return result;
+      if (tool === "select_project" && projectId === state.currentProjectId) return `当前项目已切到「${target}」。`;
       if (tool === "unregister_project" && projectId && state.wasUnregistered(projectId)) return `已取消注册「${target}」。`;
       if (tool === "open_project" && target && state.projects.some((project) => sameRoot(project.cwd, target))) return `已登记项目目录「${target}」。`;
       return `待核对 · ${target || projectId || "项目操作"}`;
@@ -212,6 +223,12 @@ export async function createSuperagent(options: Options) {
     queued: queued.filter((work) => work.task.cloneId === clone.id).length,
   });
   const listClones = () => state.clones.map(summarizeClone);
+
+  async function selectProject(id: string) {
+    const project = await state.selectProject(id);
+    options.onUpdate?.();
+    return project;
+  }
 
   async function cloneAction(input: Record<string, unknown>, permissions: SuperagentPermissions, projectId?: string) {
     const action = input.action;
@@ -922,7 +939,7 @@ export async function createSuperagent(options: Options) {
       const entry = await records.appendMemory({ kind: type ?? "decision", text: type ? rest.join(" ") : value });
       return "已记录 " + entry.id;
     },
-    selectProject: state.selectProject,
+    selectProject,
     async authorizeProject(projectId: string) {
       const project = state.projects.find((item) => item.id === projectId);
       if (!project) throw new Error("找不到待授权项目。");
@@ -943,26 +960,48 @@ export async function createSuperagent(options: Options) {
     get projects() { return state.projects; },
     get currentProjectId() { return state.currentProjectId; },
     get model() { return config.modelAlias; },
+    get modelProviderId() { return config.configV2?.enabled ? activeGatewayProfileId(config) : undefined; },
     get usage() { return controllerUsage; },
-    modelCatalog() {
+    modelCatalog(): ControllerModelCatalog {
+      const [active, ...others] = controllerModelChannels(config, configured);
       return {
         current: config.modelAlias,
-        models: listConfiguredModels(config).map(({ id, label, description, thinking, contextTokens }) =>
-          ({ id, label, description, thinking, contextTokens }))
+        currentProvider: active.provider,
+        models: [active, ...others].flatMap(({ source, provider }) =>
+          listConfiguredModels(source).map(({ id, label, description, thinking, contextTokens }) =>
+            ({ id, label, description, thinking, contextTokens, provider })))
       };
     },
-    selectModel(requested: string) {
-      const selected = resolveModelSelection(config, requested);
-      if (!selected.ok) throw new Error("找不到模型「" + requested + "」。用 /model 查看可选模型。");
-      if (selected.model.id === config.modelAlias) return config.modelAlias;
-      const candidate = configWithModelSelection(config, selected.model.id);
-      const provider = config.configV2?.enabled ? currentRuntimeModelSelection(candidate) : null;
+    selectModel(requested: string, providerId?: string) {
+      const [active, ...others] = controllerModelChannels(config, configured);
+      const channels = [active, ...others];
+      const findModel = ({ source, provider }: (typeof channels)[number]) => {
+        const match = resolveModelSelection(source, requested);
+        return match.ok ? { model: match.model, provider } : null;
+      };
+      const scoped = providerId ? channels.find(({ provider }) => provider?.id === providerId) : active;
+      if (!scoped) throw new Error("找不到渠道「" + providerId + "」。用 /model list 查看渠道。");
+      let selected = findModel(scoped);
+      if (!selected && !providerId) {
+        const matches = others.map(findModel).filter((match) => match !== null);
+        if (matches.length > 1) throw new Error("多个渠道有模型「" + requested + "」。请在 /model 选择渠道。");
+        selected = matches[0] ?? null;
+      }
+      if (!selected) throw new Error("找不到模型「" + requested + "」。用 /model 查看可选模型。");
+      const { model, provider } = selected;
+      const sameProvider = provider?.id === active.provider?.id;
+      if (sameProvider && model.id === config.modelAlias) return config.modelAlias;
       if (config.configV2?.enabled) {
-        const resolved = provider && applyRuntimeModelSelection(candidate, provider);
+        const selection = sameProvider
+          ? currentRuntimeModelSelection(configWithModelSelection(config, model.id))
+          : { provider: provider?.id, model: model.id, reasoningEffort: model.defaultReasoningEffort };
+        const resolved = selection && applyRuntimeModelSelection(configured, selection);
         if (!resolved || resolved.status !== "resolved") throw new Error("后台无法使用该模型的网关配置。");
-        config = resolved.config as LabAgentConfig;
+        const next = resolved.config as LabAgentConfig;
+        if (next.lab.sourceCredentialSelectionRequired) throw new Error("请先在 Dashboard 为该渠道选择生效凭据。");
+        config = next;
       } else {
-        config = candidate;
+        config = configWithModelSelection(config, model.id);
       }
       controllerUsage = { contextTokens: controllerPromptBudget(config, CONTROLLER_TOOLS).contextTokens };
       options.onUpdate?.();
@@ -1064,20 +1103,25 @@ export async function createSuperagent(options: Options) {
       return true;
     },
     async chat(prompt: string, signal?: AbortSignal, permissions: SuperagentPermissions = options,
-      updates: { onText?: (text: string) => void; onProject?: (project: ProjectRegistration) => void | Promise<ProjectRegistration> } = {}) {
+      updates: { onText?: (text: string) => void; onProject?: (project: ProjectRegistration) => void | Promise<ProjectRegistration>;
+        shouldYield?: () => boolean; followups?: string[] } = {}) {
       if (activeChats) throw new Error("主控正在处理上一条消息。");
       activeChats += 1;
       const turnConfig = config;
       let project = findProject(undefined);
       let began = false;
       try {
-        await history.begin({ role: "user", content: prompt, projectId: project?.id });
+        const followups = updates.followups ?? [];
+        const userMessages = [prompt, ...followups].map((content) => ({ role: "user" as const, content }));
+        const [user, ...guidance] = userMessages.map((message) => ({ ...message, projectId: project?.id }));
+        await history.begin(user, guidance);
         began = true;
         const complete = async (text: string, timelineLabel?: string) => {
           await history.finish({ role: "assistant", content: text, timelineLabel, projectId: project?.id });
           return text;
         };
-        const clarification = matchProjectTarget(unregisterChoices, prompt);
+        const yieldToFollowup = () => complete(describeInterruption("我接着按你的补充处理。"));
+        const clarification = followups.length ? [] : matchProjectTarget(unregisterChoices, prompt);
         unregisterChoices = [];
         if (clarification.length) return await complete(await unregisterFromChat(clarification, signal));
         const openProject = async (cwd: unknown) => {
@@ -1092,7 +1136,7 @@ export async function createSuperagent(options: Options) {
           }
           return project;
         };
-        const projectPath = explicitProjectOpeningPath(prompt);
+        const projectPath = followups.length ? undefined : explicitProjectOpeningPath(prompt);
         if (projectPath) {
           try {
             project = await openProject(projectPath);
@@ -1118,35 +1162,38 @@ export async function createSuperagent(options: Options) {
               + "\n已注册项目：" + JSON.stringify(state.projects.map(({ id, name, fullAccessGranted }) => ({ id, name, fullAccessGranted: fullAccessGranted === true })))
           };
         };
-        const turn: Array<Record<string, unknown>> = [{ role: "user", content: prompt }];
+        const turn: Array<Record<string, unknown>> = userMessages;
         const gateway = createLabModelGateway(turnConfig);
         const budget = controllerPromptBudget(turnConfig, CONTROLLER_TOOLS);
         let system = await systemMessage();
         if (!budget.fits([system, ...turn])) throw new Error("当前输入超出主控模型的上下文预算。");
-        const recent = await prepareControllerHistory({ history, gateway, budget, system, turn, signal,
-          onError: () => options.notify("本轮未更新早期聊天摘要，可继续查看历史。") });
+        const prepareHistory = () => prepareControllerHistory({ history, gateway, budget, system, turn, signal,
+          onCompactionSaveError: () => options.notify("本轮上下文已压缩，但摘要未能保存。") });
+        let recent = await prepareHistory();
         const registrationReplies: string[] = [];
         let triedUnregister = false;
         const maxRounds = 4;
         let retryingDispatch = false;
         for (let round = 0; round < maxRounds; round += 1) {
           signal?.throwIfAborted();
+          if (updates.shouldYield?.()) return await yieldToFollowup();
           if (round > 0) system = await systemMessage();
           if (retryingDispatch) {
             system.content += "\n上一条回复声称已派发，但本轮没有创建任务。请根据用户的原始请求重新判断。若用户要求执行且信息齐全，请调用 dispatch_project_task。否则直接回答或澄清。";
           }
-          while (recent.length && !budget.fits([system, ...recent, ...turn])) recent.shift();
           if (!budget.fits([system, ...turn])) {
             const error = "当前轮工具结果超出模型的上下文预算。";
             if (triedUnregister) return await complete([...registrationReplies, error].join("\n"));
             throw new Error(error);
           }
+          if (round > 0 && recent.length && !budget.fits([system, ...recent, ...turn])) recent = await prepareHistory();
           const messages = [system, ...recent, ...turn];
           const promptTokensEstimate = budget.measure(messages).tokens;
           if (config === turnConfig) {
             controllerUsage = { promptTokens: promptTokensEstimate, contextTokens: budget.contextTokens };
             options.onUpdate?.();
           }
+          if (updates.shouldYield?.()) return await yieldToFollowup();
           let draft = "";
           const response = await gateway.sendChat({
             messages, tools: CONTROLLER_TOOLS, sessionId: history.id, signal, stream: true,
@@ -1157,6 +1204,10 @@ export async function createSuperagent(options: Options) {
               updates.onText?.(claimsDispatch(draft) ? "" : draft);
             }
           });
+          signal?.throwIfAborted();
+          if (updates.shouldYield?.() && (!response.ok || response.data.toolCalls.length)) {
+            return await yieldToFollowup();
+          }
           if (response.ok && config === turnConfig) {
             const usage = response.data.usage;
             const { promptTokens, cachedPromptTokens } = summarizeProviderUsage(usage);
@@ -1191,6 +1242,7 @@ export async function createSuperagent(options: Options) {
           const rejected: string[] = [];
           const cancellations: string[] = [];
           for (const call of toolCalls) {
+            if (updates.shouldYield?.()) return await yieldToFollowup();
             const toolMessage = { role: "tool", toolCallId: call.id, name: call.name };
             let result: unknown;
             try {
@@ -1253,6 +1305,28 @@ export async function createSuperagent(options: Options) {
                 result = { projectId: project.id, project: project.name, fullAccessGranted: project.fullAccessGranted === true,
                   authorizationRequired: !project.fullAccessGranted && !permissions.readonly };
                 registrationReplies.push(`已打开项目「${stripVTControlCharacters(project.name)}」${project.fullAccessGranted ? "，授权已生效。" : "。"}`);
+              } else if (call.name === "select_project") {
+                signal?.throwIfAborted();
+                triedUnregister = true;
+                const target = call.input.target;
+                const exact = matchProjectTarget(state.projects, target);
+                const matches = exact.length || typeof target !== "string" ? exact
+                  : state.projects.filter((item) => item.name.toLowerCase() === target.trim().toLowerCase());
+                if (!matches.length) throw new Error("我没找到这个已注册项目。");
+                if (matches.length > 1) throw new Error("有多个同名项目，请给我完整路径。\n" +
+                  matches.map((item) => stripVTControlCharacters(item.cwd)).join("\n"));
+                const selected = matches[0];
+                const operation = { tool: call.name, target: selected.name, projectId: selected.id };
+                await history.checkpoint(operation);
+                signal?.throwIfAborted();
+                project = await selectProject(selected.id);
+                const message = `现在在「${stripVTControlCharacters(project.name)}」了。`;
+                await history.checkpoint({ ...operation, result: message }, true);
+                registrationReplies.push(message);
+                if (!project.fullAccessGranted && !permissions.readonly) {
+                  project = await updates.onProject?.(project) ?? project;
+                }
+                result = { projectId: project.id, project: project.name, fullAccessGranted: project.fullAccessGranted === true };
               } else if (call.name === "unregister_project") {
                 triedUnregister = true;
                 const current = findProject(undefined);
@@ -1267,10 +1341,10 @@ export async function createSuperagent(options: Options) {
                 throw new Error("主控不具备此工具。");
               }
             } catch (error) {
-              if (signal?.aborted && (call.name === "open_project" || call.name === "unregister_project" || call.name === "cancel_queued_task")) throw error;
+              if (signal?.aborted && (call.name === "open_project" || call.name === "select_project" || call.name === "unregister_project" || call.name === "cancel_queued_task")) throw error;
               result = { error: errorText(error) };
               if (call.name === "dispatch_project_task" || call.name === "start_queued_task") rejected.push(errorText(error));
-              if (call.name === "open_project") registrationReplies.push(stripVTControlCharacters(errorText(error)));
+              if (call.name === "open_project" || call.name === "select_project") registrationReplies.push(stripVTControlCharacters(errorText(error)));
               if (call.name === "cancel_queued_task") cancellations.push(stripVTControlCharacters(errorText(error)));
             }
             turn.push({ ...toolMessage, content: JSON.stringify(result) });
@@ -1389,6 +1463,20 @@ function claimsDispatch(text: string) {
 function explicitProjectOpeningPath(prompt: string) {
   const match = /^["“‘'`]([^"”’'`\r\n]+)["”’'`]\s*[，,]?\s*(?:这里\s*)?(?:作为|设为|用作)(?:我的|我们(?:的)?|这次的)?(?:第[一二三四五六七八九十\d]+个)?项目(?:起点|目录|根目录)?[。.!！\s]*$/u.exec(prompt.trim());
   return match && path.isAbsolute(match[1]) ? match[1] : undefined;
+}
+
+function controllerModelChannels(config: LabAgentConfig, configured: LabAgentConfig): [
+  { source: LabModelConfigSlice; provider?: ControllerModelProvider },
+  ...Array<{ source: LabModelConfigSlice; provider: ControllerModelProvider }>
+] {
+  const id = config.configV2?.enabled ? activeGatewayProfileId(config) : "";
+  if (!id) return [{ source: config }];
+  const profiles = gatewayProfilesFromConfig(configured);
+  return [
+    { source: config, provider: { id, label: profiles.find((profile) => profile.id === id)?.label ?? id } },
+    ...profiles.filter((profile) => profile.id !== id).map((profile) =>
+      ({ source: profile, provider: { id: profile.id, label: profile.label } }))
+  ];
 }
 
 function projectModelConfig(controller: LabAgentConfig, project: LabAgentConfig) {

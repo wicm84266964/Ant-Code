@@ -581,7 +581,7 @@ function formatMessagesForModelCompaction(messages: Array<Record<string, unknown
   return lines.join("\n").trim() || "[no older messages]";
 }
 
-function selectRecentConversationContext(messages: Array<Record<string, unknown>>, window: ContextWindow, options: { keepRecentMessages?: number } = {}) {
+export function selectRecentConversationContext(messages: Array<Record<string, unknown>>, window: ContextWindow, options: { keepRecentMessages?: number } = {}) {
   const explicit = Number.isInteger(options.keepRecentMessages) ? Number(options.keepRecentMessages) : null;
   if (explicit !== null) {
     return {

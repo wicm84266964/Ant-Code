@@ -6,10 +6,15 @@ import type { LabModel } from "../model-gateway/models.ts";
 
 export const SERVICE_FLAG = "--superagent-service";
 export const SERVICE_VERSION = 1;
+export const TUI_CHAT_PAGE_SIZE = 25;
+export const CHAT_HISTORY_PAGE_SIZE = 40;
 
 export type SuperagentPermissions = { readonly?: boolean; approveWorkspace?: boolean };
-export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens">;
-export type ControllerModelCatalog = { current: string; models: ControllerModelOption[] };
+export type ControllerModelProvider = { id: string; label: string };
+export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens"> & {
+  provider?: ControllerModelProvider;
+};
+export type ControllerModelCatalog = { current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[] };
 export type LocalEndpoint = { version: number; port: number; token: string; pid: number };
 export type ChatMessage = { role: "user" | "assistant"; content: string; timelineLabel?: string; id?: number; at?: string; projectId?: string };
 export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[]; before: number | null };
@@ -54,9 +59,10 @@ export type LocalSnapshot = {
   conversationId?: string;
   historyBefore?: number | null;
   conversation: ChatMessage[];
-  pending: { id: string; prompt: string; text?: string } | null;
+  pending: { id: string; prompt: string; additionalPrompts?: string[]; text?: string; steering?: boolean; guidance?: string[] } | null;
   projectOpening?: { turnId: string; project: ProjectRegistration };
   model?: string;
+  modelProviderId?: string;
   controllerUsage?: ControllerUsage;
   notices: string[];
   pendingApprovals: number;
@@ -74,9 +80,11 @@ export type ShutdownConfirmation = { confirmation: string; activeTasks: number }
 export type LocalCall = {
   action: string;
   value?: string;
+  historyLimit?: number;
   id?: string;
   permissions?: SuperagentPermissions;
   awaitProjectAuthorization?: boolean;
+  steer?: boolean;
   answer?: TaskQuestionAnswer;
   clone?: Record<string, unknown>;
 };

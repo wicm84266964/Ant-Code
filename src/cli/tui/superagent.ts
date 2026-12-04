@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { redactText } from "../../core/events.ts";
 import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import type { ChatHistoryPage, CloneDetail, CloneSummary, ControllerModelCatalog, DispatchReceipt, LocalSnapshot, ShutdownConfirmation, SuperagentPermissions, TaskDetail, TaskFile, TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type CloneDetail, type CloneSummary, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskDetail, type TaskFile, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -28,6 +28,7 @@ function cloneScheduleText(clone: CloneSummary) {
 }
 
 export function superagentEntries(snapshot: LocalSnapshot): TuiEntry[] {
+  const pending = snapshot.pending;
   return [
     ...snapshot.conversation.map((message, index) => ({
       id: `controller-chat-${snapshot.conversationId ? snapshot.conversationId + "-" : ""}${message.id ?? index}`,
@@ -35,7 +36,8 @@ export function superagentEntries(snapshot: LocalSnapshot): TuiEntry[] {
       body: stripVTControlCharacters(message.content),
       ...(message.timelineLabel ? { timelineLabel: stripVTControlCharacters(message.timelineLabel) } : {}),
     })),
-    ...(snapshot.pending ? [{ id: "controller-chat-pending", kind: "user", title: "你", body: stripVTControlCharacters(snapshot.pending.prompt) }] : []),
+    ...(pending ? [pending.prompt, ...(pending.additionalPrompts ?? [])].map((prompt, index) =>
+      ({ id: `controller-chat-pending-${pending.id}-${index}`, kind: "user", title: "你", body: stripVTControlCharacters(prompt) })) : []),
     ...snapshot.notices.slice(-5).map((notice, index) => ({
       id: "controller-notice-" + index, kind: "system", title: stripVTControlCharacters(notice)
     }))
@@ -46,7 +48,8 @@ export function mergeSuperagentEntries(previous: TuiEntry[], snapshot: LocalSnap
   const remote = superagentEntries(snapshot);
   const byId = new Map(remote.map((entry) => [entry.id, entry]));
   const previousIds = new Set(previous.map(({ id }) => id));
-  const firstExisting = remote.findIndex(({ id }) => id?.startsWith("controller-chat-") && id !== "controller-chat-pending" && previousIds.has(id));
+  const firstExisting = remote.findIndex(({ id }) => id?.startsWith("controller-chat-") &&
+    !id.startsWith("controller-chat-pending") && previousIds.has(id));
   const older = firstExisting > 0 ? remote.slice(0, firstExisting) : [];
   for (const entry of older) byId.delete(entry.id);
   const merged: TuiEntry[] = [];
@@ -55,7 +58,7 @@ export function mergeSuperagentEntries(previous: TuiEntry[], snapshot: LocalSnap
       merged.push(entry);
       continue;
     }
-    if (entry.id === "controller-chat-pending" || entry.id.startsWith("controller-notice-")) continue;
+    if (entry.id.startsWith("controller-chat-pending") || entry.id.startsWith("controller-notice-")) continue;
     const updated = byId.get(entry.id);
     if (updated) {
       if (entry.id === remote[firstExisting]?.id) merged.push(...older);
@@ -132,7 +135,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!connection || !snapshot?.conversationId || historyBefore == null || browsing.current) return;
     browsing.current = true;
     try {
-      const page = await connection.call<ChatHistoryPage>({ action: "history-page", value: String(historyBefore) }, AbortSignal.timeout(5000));
+      const page = await connection.call<ChatHistoryPage>({ action: "history-page", value: String(historyBefore), historyLimit: TUI_CHAT_PAGE_SIZE }, AbortSignal.timeout(5000));
       if (page.conversationId !== snapshot.conversationId) return;
       setBrowsed((current) => ({ ...page, messages: [...page.messages, ...(current?.messages ?? snapshot.conversation)] }));
     } catch (error) {
@@ -409,7 +412,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!slash) pendingId.current = id;
     try {
       const result = await sendSuperagentInput(connection, prompt, {
-        cwd, permissions: options.permissions, id,
+        cwd, permissions: options.permissions, id, steer: true,
         onProjectOpened(project) {
           if (!project.fullAccessGranted && !options.permissions.readonly) updatePanel(projectAuthorizationPanel(project));
         }
@@ -418,7 +421,9 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       if (next) acceptSnapshot(next);
       const newest = next?.conversation.slice().reverse() ?? [];
       const sent = newest.findIndex((message) => message.role === "user" && message.content === prompt);
-      setFailure(!slash && sent > 0 ? newest[sent - 1]?.timelineLabel ?? "" : "");
+      if (slash || pendingId.current === id) {
+        setFailure(!slash && sent > 0 ? newest[sent - 1]?.timelineLabel ?? "" : "");
+      }
       return slash ? result : undefined;
     } finally {
       if (pendingId.current === id) pendingId.current = "";
@@ -586,7 +591,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       }
     },
     interrupt() {
-      const id = pendingId.current || snapshot?.pending?.id;
+      const id = snapshot?.pending?.id || pendingId.current;
       if (id) void connection.call({ action: "interrupt", id }, AbortSignal.timeout(3000)).catch(report);
     }
   };
