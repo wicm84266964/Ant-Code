@@ -4,6 +4,10 @@
 
 ## 2.1.5 - 2026-12-04
 
+北京时间 17:44:09 发布稳定版 [v2.1.5](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.5)。版本经 [PR #113](https://github.com/wicm84266964/Ant-Code/pull/113) 合并，标签指向 `5c5743210a57342c6014fd342a007d3df1eece83`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47308056915)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47308613288) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47309263049) 均通过。
+
+正式仓 Windows 完整发布验证通过，1,678 项单元与集成测试和 47 项 Dashboard 浏览器测试均通过，失败与跳过均为 0。跨仓校验覆盖 26 个字节一致文件和 3 项审阅差异。
+
 - Dashboard、项目 TUI 和 SuperAgent 分身共用 `read_image`，可以按本地路径提取截图文字或查看界面。视觉子智能体也可以使用该工具。
 - 多模态模型直接看图。纯文本模型获取同渠道视觉模型的一次分析结果。工具记录与会话历史保存文字。
 - 更新后请关闭旧 SuperAgent 后台，再启动新版。
