@@ -4,6 +4,10 @@
 
 ## 2.1.4 - 2026-12-04
 
+北京时间 12:13:21 发布稳定版 [v2.1.4](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.4)。标签指向 `9c16b4b66d44e70c3d6423a863aa156a13ea4b97`，版本经 [PR #111](https://github.com/wicm84266964/Ant-Code/pull/111) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47263962061)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47264396390) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47264932370) 均通过。
+
+正式仓 Windows 完整发布验证通过，包含 1,675 项单元与集成测试和 47 项 Dashboard 浏览器测试，失败与跳过均为 0。跨仓校验覆盖 25 个字节一致文件和 3 项审阅差异。
+
 - 主控的 `/model` 支持查看和切换多个渠道，同名模型按渠道区分。
 - 聊天中可以请主控切换到已注册项目。回复期间按回车发送的补充逐条显示，并在当前步骤结束后按顺序处理。
 - 主控按上下文预算压缩历史，摘要和压缩位置随聊天恢复。TUI 启动与向上翻页每次加载 25 条。
