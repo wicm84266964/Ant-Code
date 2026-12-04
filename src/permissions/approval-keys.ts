@@ -10,7 +10,7 @@ export function approvalKeyFor(request: { toolName: string; input?: Record<strin
   if (request.toolName === "write_file" || request.toolName === "edit_file") {
     return `write:${boundary}:${input.path ?? ""}`;
   }
-  if (request.toolName === "read_file" || request.toolName === "list_files" || request.toolName === "glob" || request.toolName === "grep" || request.toolName === "document_intake") {
+  if (request.toolName === "read_file" || request.toolName === "read_image" || request.toolName === "list_files" || request.toolName === "glob" || request.toolName === "grep" || request.toolName === "document_intake") {
     return `path:${boundary}:${request.toolName}:${input.path ?? ""}:${input.pattern ?? ""}`;
   }
   if (request.toolName === "powershell" || request.toolName === "bash") {

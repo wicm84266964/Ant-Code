@@ -35,6 +35,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
   const longTitle = "检查目前所有公开仓库的相关性以及仍然需要逐一复查的记录和后续处理方式";
   let chatAffinity: string | undefined;
   let completionReports = 0;
+  let longReportOffset = 0;
   const probeReport = [
     "## 验证结论",
     "已收到子智能体探针结果。",
@@ -88,16 +89,23 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
         } else {
           const page = JSON.parse(toolResult.content);
           assert.equal(page.status, "completed");
-          if (page.nextOffset !== null) {
-            assert.equal(page.output, longReport.slice(0, page.nextOffset));
-            call("read_project_task_result", { taskId: page.taskId, offset: page.nextOffset });
-          } else if (prompt === "快速检查的结论是什么") {
+          if (prompt === "快速检查的结论是什么") {
+            assert.equal(page.nextOffset, null);
             assert.equal(page.output, routineReport);
             message.content = routineConclusion;
           } else {
-            assert.ok(longReport.endsWith(page.output));
-            assert.match(page.output, /最后确认三项需要复查/);
-            message.content = "三项需要复查。";
+            const end = longReportOffset + page.output.length;
+            assert.ok(end > longReportOffset);
+            assert.equal(page.output, longReport.slice(longReportOffset, end));
+            assert.equal(page.nextOffset, end < longReport.length ? end : null);
+            if (page.nextOffset === null) {
+              assert.equal(end, longReport.length);
+              assert.match(page.output, /最后确认三项需要复查/);
+              message.content = "三项需要复查。";
+            } else {
+              longReportOffset = end;
+              call("read_project_task_result", { taskId: page.taskId, offset: longReportOffset });
+            }
           }
         }
       } else if (prompt === openAndDescribe && toolResult?.role === "tool") {
@@ -501,6 +509,114 @@ test("three project clones can each run a child while other work queues", { time
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("a quick SuperAgent task with a text model inspects a local image through the configured vision model", () =>
+  testQuickImageTool("vision-text-proxy"));
+
+test("a quick SuperAgent task with an image-capable model inspects a local image in its own continuation", () =>
+  testQuickImageTool("multimodal-model"));
+
+async function testQuickImageTool(currentModel: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-image-"));
+  const cwd = path.join(root, "image project");
+  const imagePath = path.join(cwd, "screen.png");
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const objective = `查看「${imagePath}」，提取屏幕文字。`;
+  const analysis = "截图上显示待核验。";
+  const imageUrl = "data:image/png;base64," + png;
+  const useCurrentModel = currentModel === "multimodal-model";
+  let projectId: string | undefined;
+  let controller: Awaited<ReturnType<typeof createSuperagent>> | undefined;
+  const requests: Array<{ model: string; tools: string[]; messages: Array<Record<string, unknown>> }> = [];
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const tools = (body.tools ?? []).map((tool) => tool.function.name);
+    const last = body.messages.at(-1);
+    requests.push({ model: body.model, tools, messages: body.messages });
+    let message: Record<string, unknown> = { role: "assistant", content: analysis };
+    if (tools.includes("dispatch_project_task") && last?.role === "user") {
+      message = { role: "assistant", content: null, tool_calls: [dispatchTool("image-task", projectId, objective, "routine", "查看截图")] };
+    } else if (tools.includes("read_image") && JSON.stringify(last).includes(imageUrl)) {
+      message = { role: "assistant", content: analysis, tool_calls: [{ id: "files", type: "function", function: {
+        name: "list_files", arguments: "{}"
+      } }] };
+    } else if (tools.includes("read_image") && last?.role === "user") {
+      message = { role: "assistant", content: null, tool_calls: [{ id: "image-read", type: "function", function: {
+        name: "read_image", arguments: JSON.stringify({ path: imagePath, question: "提取屏幕文字" })
+      } }] };
+    }
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ id: "image-test", choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message }] }));
+  });
+  try {
+    await fs.mkdir(cwd);
+    await fs.writeFile(imagePath, Buffer.from(png, "base64"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    await fs.writeFile(path.join(root, "settings.json"), JSON.stringify({
+      settingsVersion: 2,
+      namespaces: {
+        "model-providers": { providers: { local: {
+          displayName: "Local image test",
+          transport: { protocol: "openai-chat", baseURL: `http://127.0.0.1:${address.port}/v1/chat/completions` },
+          auth: { mode: "none" },
+          models: [
+            { id: "vision-text-proxy", inputModalities: ["text"] },
+            { id: "multimodal-model", inputModalities: ["text", "image"] },
+            { id: "vision-model", inputModalities: ["text", "image"] }
+          ],
+          agents: { vision: { enabled: true, model: "vision-model", autoUseWhenMainModelTextOnly: false } }
+        } } },
+        "default-model": { selection: { provider: "local", model: currentModel } }
+      }
+    }));
+    const env = {
+      LAB_AGENT_HOME: root, LAB_AGENT_NETWORK_MODE: "offline", LAB_AGENT_TRANSCRIPT_ENABLED: "true"
+    };
+    await trustWorkspace({ cwd, env });
+    const agent = controller = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {} });
+    projectId = (await agent.register(cwd)).id;
+
+    assert.match(await agent.chat(objective), /已经去做「查看截图」/u);
+    await until(() => agent.conversation.some(({ content }) => content.includes(analysis)));
+    const task = agent.listTasks()[0];
+    assert.equal(task.mode, "quick");
+    assert.deepEqual(await agent.listChildTaskParents(), []);
+    const visionCalls = requests.filter(({ model }) => model === "vision-model");
+    const executor = requests.filter(({ tools }) => tools.includes("read_image"));
+    assert.ok(executor.every(({ tools, model }) => model === currentModel && !tools.includes("agent_run")));
+    assert.equal(visionCalls.length, useCurrentModel ? 0 : 1);
+    assert.equal(executor.length, useCurrentModel ? 3 : 2);
+    if (useCurrentModel) {
+      const messages = executor[1].messages;
+      assert.equal(messages.at(-2)?.role, "tool");
+      assert.equal(messages.at(-2)?.tool_call_id, "image-read");
+      assert.equal(messages.at(-1)?.role, "user");
+      assert.ok(JSON.stringify(messages.at(-1)).includes("提取屏幕文字"));
+      assert.ok(JSON.stringify(messages.at(-1)).includes(imageUrl));
+      assert.equal(executor[2].messages.at(-1)?.tool_call_id, "files");
+      assert.ok(requests.filter((request) => request !== executor[1]).every(({ messages }) => !JSON.stringify(messages).includes(png)));
+    } else {
+      assert.deepEqual(visionCalls[0].tools, []);
+      assert.ok(JSON.stringify(visionCalls[0].messages).includes(imageUrl));
+      assert.ok(JSON.stringify(visionCalls[0].messages).includes("提取屏幕文字"));
+      assert.ok(executor[1].messages.some(({ role, content }) => role === "tool" && String(content).includes(analysis)));
+      assert.ok(requests.filter((request) => request !== visionCalls[0]).every(({ messages }) => !JSON.stringify(messages).includes(png)));
+    }
+    const storedSession = await fs.readFile(path.join(cwd, ".lab-agent", "sessions", `${task.sessionId}.json`), "utf8");
+    assert.ok(storedSession.includes("read_image"));
+    assert.ok(!storedSession.includes(png));
+    assert.ok(agent.conversation.every(({ content }) => !content.includes(png)));
+  } finally {
+    await controller?.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
 
 function dispatchTool(id: string, projectId: string | undefined, objective: string, delivery: string, title?: string) {
   return { id, type: "function", function: { name: "dispatch_project_task", arguments: JSON.stringify({ projectId, objective, delivery, title }) } };

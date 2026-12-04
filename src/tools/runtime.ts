@@ -16,7 +16,7 @@ import { runHooks } from "../hooks/runner.ts";
 import { loadSkills, readSkill, runSkill } from "../skills/registry.ts";
 import { BUILT_IN_TOOLS } from "./definitions.ts";
 import { documentIntakeTool } from "./document-tools.ts";
-import { editFileTool, globTool, grepTool, listFilesTool, readFileTool, writeFileTool } from "./file-tools.ts";
+import { editFileTool, globTool, grepTool, listFilesTool, readFileTool, readImageTool, writeFileTool } from "./file-tools.ts";
 import {
   gitAddTool,
   gitBranchListTool,
@@ -38,7 +38,8 @@ import {
   markVisualEvidenceStatus,
   normalizeEvidenceIds,
   pendingVisualEvidence,
-  resolveVisualEvidence
+  resolveVisualEvidence,
+  type ToolImagePayload
 } from "../core/visual-evidence.ts";
 import {
   networkHostsForWebTool,
@@ -54,6 +55,7 @@ import { scheduleCreateTool, scheduleListTool } from "../schedules/tools.ts";
 
 const HANDLERS = Object.freeze({
   read_file: readFileTool,
+  read_image: readImageTool,
   list_files: listFilesTool,
   glob: globTool,
   grep: grepTool,
@@ -204,6 +206,7 @@ export type ToolRuntimeOptions = {
   onBackgroundAgentEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   onBackgroundTerminalEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   visualEvidence?: import("../core/visual-evidence.ts").VisualEvidenceStore | null;
+  onToolImage?: (image: ToolImagePayload) => boolean;
   readToolEvidence?: (input: Record<string, unknown>) => Promise<unknown>;
 };
 
@@ -459,6 +462,7 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
             ? options.onBackgroundTerminalEvent
             : undefined,
           signal: options.signal,
+          onToolImage: options.onToolImage,
           policy: {
             ...(options.policy ?? EMPTY_POLICY),
             approved: approvedByUser,

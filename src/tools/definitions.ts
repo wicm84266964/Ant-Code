@@ -27,6 +27,17 @@ export const BUILT_IN_TOOLS = Object.freeze([
     }
   },
   {
+    name: "read_image",
+    description: "Inspect a local PNG, JPEG, GIF, or WebP file. Include what to inspect in question. A model with image input receives the pixels in its next request. A text model receives a written analysis from the active gateway's vision model. Workspace and path permissions apply.",
+    risk: "read",
+    supportsAbort: true,
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      properties: { path: { type: "string" }, question: { type: "string" } }
+    }
+  },
+  {
     name: "list_files",
     description: "List direct children of a workspace directory, or an approved/full-access local directory. Defaults to 200 entries.",
     risk: "read",
