@@ -82,11 +82,9 @@ export const FORCE_SHUTDOWN_GRACE_MS = 2_000;
 export const TURN_REQUEST_TTL_MS = 5 * 60 * 1000;
 export const MAX_TURN_REQUESTS = 1_000;
 export const MAX_PROMPT_BYTES = 256 * 1024;
-export const MAX_TURN_IMAGES = 6;
 export const MAX_TURN_DOCUMENTS = 4;
 export const MAX_TURN_ATTACHMENTS = 10;
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024;
+export { ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES, MAX_TURN_IMAGES } from "../../core/visual-evidence.ts";
 export const MAX_DOCUMENT_BYTES = 40 * 1024 * 1024;
 export const RETENTION_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const SENSITIVE_GATEWAY_QUERY_KEYS = new Set(["access_token", "api_key", "key", "token", "authorization"]);
@@ -133,7 +131,6 @@ export const DASHBOARD_ACTIVE_SESSION_DEFAULTS = Object.freeze({
   idleTtlMs: 30 * 60 * 1000,
   sweepIntervalMs: 60 * 1000
 });
-export const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 export const VISIBLE_TRANSCRIPT_ROLES = new Set(["user", "assistant"]);
 export const TERMINAL_TASK_STATUSES = new Set(["completed", "failed", "partial", "blocked", "cancelled", "interrupted"]);
 export const TERMINAL_GROUP_STATUSES = new Set(["completed", "failed", "partial", "blocked", "cancelled", "interrupted"]);

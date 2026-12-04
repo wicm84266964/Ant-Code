@@ -494,19 +494,24 @@ type PromptBudgetInput = {
   eventOptions: Record<string, unknown>;
   attachments?: Parameters<typeof buildUserTurnMessage>[2];
   visionAnalysisText?: string;
+  toolImageMessage?: SessionMessage;
   tools?: AgentSession["context"]["tools"];
   systemText?: string;
 };
 
-export async function preparePromptBudgetForGateway(input: PromptBudgetInput) {
-  let messages: SessionMessage[] = input.messages;
-  const estimateOf = (current: SessionMessage[]) => estimatePromptPayload({
+function estimateGatewayPrompt(input: PromptBudgetInput, messages: SessionMessage[]) {
+  return estimatePromptPayload({
     model: input.session.model,
-    messages: current,
+    messages: input.toolImageMessage ? [...messages, input.toolImageMessage] : messages,
     tools: input.tools ?? input.session.context.tools,
     toolResults: input.toolResults,
     gatewayProtocol: sessionGatewayProtocol(input.session)
   });
+}
+
+export async function preparePromptBudgetForGateway(input: PromptBudgetInput) {
+  let messages: SessionMessage[] = input.messages;
+  const estimateOf = (current: SessionMessage[]) => estimateGatewayPrompt(input, current);
   const needsCompaction = (currentEstimate: ReturnType<typeof estimatePromptPayload>) => (
     promptEstimateNeedsCompaction(
       currentEstimate,
@@ -627,13 +632,7 @@ async function compactHistoryForGateway(
 
   let nextMessages = rebuildCompactedGatewayMessages(input.session, input.systemText);
   if (!input.systemText) nextMessages = appendCompactContinueMessage(nextMessages);
-  if (promptEstimateOverBudget(estimatePromptPayload({
-    model: input.session.model,
-    messages: nextMessages,
-    tools: input.tools ?? input.session.context.tools,
-    toolResults: input.toolResults,
-    gatewayProtocol: sessionGatewayProtocol(input.session)
-  }), input.session.contextWindow)) {
+  if (promptEstimateOverBudget(estimateGatewayPrompt(input, nextMessages), input.session.contextWindow)) {
     nextMessages = await compactInflightForGateway(input, nextMessages, true);
   }
   await emitEvent(input.eventOptions, {
@@ -641,13 +640,7 @@ async function compactHistoryForGateway(
     beforeMessages: compaction.beforeMessages,
     afterMessages: compaction.afterMessages,
     beforeTokens: beforeEstimate.tokens,
-    afterTokens: estimatePromptPayload({
-      model: input.session.model,
-      messages: nextMessages,
-      tools: input.tools ?? input.session.context.tools,
-      toolResults: input.toolResults,
-      gatewayProtocol: sessionGatewayProtocol(input.session)
-    }).tokens,
+    afterTokens: estimateGatewayPrompt(input, nextMessages).tokens,
     summaryBytes: compaction.summaryBytes,
     strategy: compaction.strategy,
     internalAgent: compaction.internalAgent ?? null,
@@ -720,13 +713,7 @@ async function compactInflightForGateway(
     toolResults: input.toolResults,
     needsCompaction: () => {
       syncCompactedToolResults(input.toolResults, messages);
-      return promptEstimateOverBudget(estimatePromptPayload({
-        model: input.session.model,
-        messages,
-        tools: input.tools ?? input.session.context.tools,
-        toolResults: input.toolResults,
-        gatewayProtocol: sessionGatewayProtocol(input.session)
-      }), input.session.contextWindow);
+      return promptEstimateOverBudget(estimateGatewayPrompt(input, messages), input.session.contextWindow);
     }
   });
   if (!inflight.compacted) {

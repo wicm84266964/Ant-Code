@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.1.5 - 2026-12-04
+
+- Dashboard、项目 TUI 和 SuperAgent 分身共用 `read_image`，可以按本地路径提取截图文字或查看界面。视觉子智能体也可以使用该工具。
+- 多模态模型直接看图。纯文本模型获取同渠道视觉模型的一次分析结果。工具记录与会话历史保存文字。
+- 更新后请关闭旧 SuperAgent 后台，再启动新版。
+- [2.1.5 中文说明](docs/releases/2.1.5-local-image-reading_zh.md)
+
 ## 2.1.4 - 2026-12-04
 
 北京时间 12:13:21 发布稳定版 [v2.1.4](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.4)。标签指向 `9c16b4b66d44e70c3d6423a863aa156a13ea4b97`，版本经 [PR #111](https://github.com/wicm84266964/Ant-Code/pull/111) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47263962061)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47264396390) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47264932370) 均通过。

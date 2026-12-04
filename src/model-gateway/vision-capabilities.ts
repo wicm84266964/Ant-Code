@@ -83,8 +83,8 @@ export function catalogListsImageModality(modalities: unknown) {
 }
 
 export function resolveModelSupportsImages(input: { id?: unknown; modelId?: unknown; modalities?: unknown } = {}) {
-  if (catalogListsImageModality(input.modalities)) {
-    return true;
+  if (Array.isArray(input.modalities) && input.modalities.length > 0) {
+    return catalogListsImageModality(input.modalities);
   }
   return inferModelSupportsImages(input.id ?? input.modelId);
 }

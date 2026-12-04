@@ -34,7 +34,7 @@ import {
   takeWakeHandoffs,
   wakeHandoffDisplay
 } from "../agents/wake-batch.ts";
-import { buildCompactedContextMessage, compactSessionContextWithModel, createContextWindow, estimatePromptPayload, summarizeContextWindow } from "./context-window.ts";
+import { buildCompactedContextMessage, compactSessionContextWithModel, createContextWindow, summarizeContextWindow } from "./context-window.ts";
 import { buildGoalSystemPromptAppendix, normalizeSessionGoal, serializeSessionGoal, stripGoalStatusFromContent, stripGoalStatusMarkers } from "./goal.ts";
 import { createAntEventNormalizer } from "./events.ts";
 import { accumulateProviderUsage, normalizeProviderUsageAggregate, sanitizeProviderUsage, type ProviderUsageAggregate } from "./provider-usage.ts";
@@ -86,10 +86,10 @@ import {
   mainToolRoundLimitReached,
   contextOverflowMessage,
   preparePromptBudgetForGateway,
-  sessionGatewayProtocol,
   executeToolCalls
 } from "./session-health.ts";
 import {
+  createToolImageInput,
   createVisualEvidenceStore,
   distillLiveImageBlocks,
   registerVisualEvidence
@@ -204,6 +204,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     approve: options.approvalCallback
   });
   session.visualEvidence ??= createVisualEvidenceStore();
+  const toolImages = createToolImageInput();
   const toolRuntime = createToolRuntime({
     cwd: session.cwd,
     config: session.config,
@@ -213,6 +214,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     mcpRuntime,
     workflowState: session.workflow,
     visualEvidence: session.visualEvidence,
+    onToolImage: toolImages.add,
     readToolEvidence: (input) => readToolEvidence(session, input, options.env),
     approve: options.approvalCallback,
     askUser: options.userInputCallback,
@@ -346,6 +348,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     message === currentUser ? mergePersistableImageSummaries([message], [archivedUser])[0] : message
   ));
   let toolResults: SessionToolResult[] = [];
+  let toolImageMessage: SessionMessage | undefined;
   const turnMessages: SessionMessage[] = [];
   const transcriptTurnMessages: SessionMessage[] = [];
   const maxToolRounds = resolveMainToolRounds(session.config);
@@ -370,6 +373,8 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     if (round > 0) {
       messages = distillLiveImageBlocks(messages, session.visualEvidence);
     }
+    // Keep the image out of history and retain it across a rejected reasoning-effort retry.
+    toolImageMessage ??= toolImages.take();
     const budgetPreparation = await preparePromptBudgetForGateway({
       session,
       prompt: modelPrompt,
@@ -384,7 +389,8 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       hooksTrusted: options.hooksTrusted,
       eventOptions,
       attachments: round === 0 ? visionPreparation.attachments : [],
-      visionAnalysisText: visionPreparation.analysisText
+      visionAnalysisText: visionPreparation.analysisText,
+      toolImageMessage
     });
     messages = budgetPreparation.messages;
     if (budgetPreparation.blocked) {
@@ -399,13 +405,8 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       return { session, output: finalOutput };
     }
 
-    const promptEstimate = estimatePromptPayload({
-      model: session.model,
-      messages,
-      tools,
-      toolResults,
-      gatewayProtocol: sessionGatewayProtocol(session)
-    });
+    const requestMessages = toolImageMessage ? [...messages, toolImageMessage] : messages;
+    const promptEstimate = budgetPreparation.estimate;
     session.lastPromptEstimate = {
       ...promptEstimate,
       round: round + 1,
@@ -413,7 +414,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     };
     recordGatewayRoundRequest(metadata, {
       round: round + 1,
-      messageCount: messages.length,
+      messageCount: requestMessages.length,
       toolResultCount: toolResults.length,
       toolSchemaCount: tools.length,
       promptEstimate
@@ -421,7 +422,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     await emitEvent(eventOptions, {
       type: "gateway_request_start",
       round: round + 1,
-      messageCount: messages.length,
+      messageCount: requestMessages.length,
       toolResultCount: toolResults.length,
       toolSchemaCount: tools.length,
       promptBytesEstimate: promptEstimate.bytes,
@@ -431,7 +432,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       promptToolResultTokensEstimate: promptEstimate.toolResultTokens
     });
     const response = await gateway.sendChat({
-      messages,
+      messages: requestMessages,
       tools,
       toolResults,
       sessionId: session.id,
@@ -517,6 +518,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       return { session, output: finalOutput };
     }
 
+    toolImageMessage = undefined;
     const providerUsage = recordSessionProviderUsage(session, response.data.usage, {
       round: round + 1,
       model: response.data.model ?? session.model

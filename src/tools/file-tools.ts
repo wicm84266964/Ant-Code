@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, matchesImageSignature, type ToolImagePayload } from "../core/visual-evidence.ts";
+import type { LabAgentConfig } from "../config/load-config.ts";
+import { formatGatewayError } from "../model-gateway/errors.ts";
 import { isInside, isSecretPath } from "../permissions/policy-engine.ts";
 import { normalizeToolPath } from "../permissions/path-utils.ts";
 import { countLineChanges, createUnifiedDiff } from "./diff.ts";
@@ -104,6 +107,61 @@ export async function readFileTool(input: { cwd: string; path: string; maxBytes?
   } finally {
     await handle.close();
   }
+}
+
+export async function readImageTool(input: {
+  cwd: string;
+  path: string;
+  question?: string;
+  config?: LabAgentConfig;
+  policy?: Record<string, unknown>;
+  parentSessionId?: string;
+  signal?: AbortSignal;
+  onToolImage?: (image: ToolImagePayload) => boolean;
+}) {
+  // Import at execution time because the session module also builds the tool registry.
+  const { modelSupportsImages, requestVisionAnalysis, resolveVisionAgentModel } = await import("../core/session-messages.ts");
+  const config = input.config;
+  const currentModel = config && modelSupportsImages(config, config.modelAlias) ? config.modelAlias : undefined;
+  const sendToCurrentModel = currentModel && input.onToolImage;
+  const model = config && (sendToCurrentModel ? currentModel : resolveVisionAgentModel(config, { explicit: true })?.id ?? currentModel);
+  if (!config || !model) {
+    throw toolError("VISION_MODEL_NOT_CONFIGURED", "当前渠道没有可用的视觉模型，请在渠道设置中配置视觉模型。");
+  }
+  const filePath = await resolveWorkspacePath(input.cwd, input.path, { allowOutsideWorkspace: canUseOutsideWorkspace(input.policy) });
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile()) throw toolError("IMAGE_NOT_FILE", "图片路径必须指向普通文件。");
+  if (stat.size > MAX_IMAGE_BYTES) throw toolError("IMAGE_TOO_LARGE", "单张图片不能超过 8 MiB。");
+  const chunks: Buffer[] = [];
+  let bytesRead = 0;
+  for await (const chunk of createReadStream(filePath, { end: MAX_IMAGE_BYTES, signal: input.signal })) {
+    const bytes = chunk as Buffer;
+    bytesRead += bytes.length;
+    if (bytesRead > MAX_IMAGE_BYTES) throw toolError("IMAGE_TOO_LARGE", "单张图片不能超过 8 MiB。");
+    chunks.push(bytes);
+  }
+  const bytes = Buffer.concat(chunks, bytesRead);
+  const mimeType = [...ALLOWED_IMAGE_MIME_TYPES].find((mime) => matchesImageSignature(bytes, mime));
+  if (!mimeType) throw toolError("UNSUPPORTED_IMAGE_TYPE", "文件内容须为 PNG、JPEG、GIF 或 WebP 图片。");
+
+  const name = path.basename(filePath);
+  const image = { data: bytes.toString("base64"), mimeType, name, size: bytesRead };
+  const details = { path: toDisplayPath(input.cwd, filePath), name, bytesRead, model };
+  const question = input.question?.trim() || "描述这张图片可见的内容。";
+  if (sendToCurrentModel) {
+    if (!sendToCurrentModel({ ...image, path: details.path, question })) {
+      throw toolError("IMAGE_BATCH_LIMIT", "单次模型请求最多接收 6 张图片，合计不超过 24 MiB。请分批查看。");
+    }
+    return { ...details, content: `已读取图片，随工具结果交给当前模型分析。分析问题：${question}` };
+  }
+  const response = await requestVisionAnalysis(config, model, question, [image], {
+    sessionId: input.parentSessionId ? `${input.parentSessionId}:vision` : undefined,
+    signal: input.signal
+  });
+  if (!response.ok) throw toolError("VISION_ANALYSIS_FAILED", formatGatewayError(response.error));
+  const content = response.data.text.trim();
+  if (!content) throw toolError("VISION_ANALYSIS_EMPTY", "视觉模型未返回有效的图片分析。");
+  return { ...details, content };
 }
 
 /**

@@ -123,7 +123,7 @@ function bodyForTool(name: string, execution: ToolResultValue, result: Record<st
   if (name === "todo_read") {
     return formatTodoList(execution);
   }
-  if (name === "document_intake" || name === "skill_read") {
+  if (name === "document_intake" || name === "skill_read" || name === "read_image") {
     return formatDocument(result);
   }
   return formatGeneric(result);

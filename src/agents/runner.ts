@@ -25,7 +25,7 @@ import { createPlanPackageStore, extractPlanPackage } from "./plan-package-store
 import { getAgentProfile, listAgentProfileLabels, type AgentProfile } from "./profiles.ts";
 import { createAgentTaskStore } from "./task-store.ts";
 import { setLiveAgentOutput } from "./live-output.ts";
-import { visualEvidenceImageBlocks } from "../core/visual-evidence.ts";
+import { createToolImageInput, visualEvidenceImageBlocks } from "../core/visual-evidence.ts";
 
 const SUMMARY_PATTERNS = Object.freeze(["src/**/*.js", "tests/**/*.js", "docs/**/*.md"]);
 const MAX_AGENT_OUTPUT_CHARS = 32_000;
@@ -485,12 +485,14 @@ async function runModelSubagent(options: {
     policy: createAgentPolicy(options),
     approve: options.approvalCallback
   });
+  const toolImages = createToolImageInput();
   const toolRuntime = createToolRuntime({
     cwd: options.cwd,
     config: scopedConfig,
     env: options.env,
     signal: options.signal,
     mcpRuntime,
+    onToolImage: toolImages.add,
     workflowState: options.workflowState,
     approve: options.approvalCallback,
     parentSessionId: options.childSessionId,
@@ -571,6 +573,7 @@ async function runModelSubagent(options: {
 
     budgetSession.turnCount = round;
     budgetSession.context.tools = finalReportRequested ? [] : toolDefinitions;
+    const toolImageMessage = toolImages.take();
     const budgetPreparation = await preparePromptBudgetForGateway({
       session: budgetSession,
       prompt: options.query,
@@ -581,6 +584,7 @@ async function runModelSubagent(options: {
       signal: options.signal,
       env: options.env,
       hooksTrusted: options.hooksTrusted,
+      toolImageMessage,
       eventOptions: {
         onEvent: async (event: { type?: string }) => {
           if (event.type === "context_compacting" || event.type === "tool_results_summarizing") {
@@ -637,7 +641,7 @@ async function runModelSubagent(options: {
     draftCapture.thinking = "";
     draftCapture.thinkingBytes = 0;
     const response = await options.gateway.sendChat({
-      messages,
+      messages: toolImageMessage ? [...messages, toolImageMessage] : messages,
       tools: finalReportRequested ? [] : toolDefinitions,
       toolResults,
       sessionId,

@@ -1,6 +1,7 @@
 export const TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
   tool_result_read: "读取工具证据",
   read_file: "读取文件",
+  read_image: "查看图片",
   list_files: "列出文件",
   glob: "查找文件",
   grep: "搜索文本",

@@ -135,6 +135,41 @@ test("visual-verifier subagent receives registered image evidence as image block
   }
 });
 
+test("visual-verifier reads a workspace image in its own tool continuation", async () => {
+  const cwd = await makeTempWorkspace();
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  await fs.writeFile(path.join(cwd, "screen.png"), Buffer.from(png, "base64"));
+  const requests = [];
+  const server = await listen(createToolGateway(requests, {
+    toolCall: { id: "screen", name: "read_image", input: { path: "screen.png", question: "Read the labels" } },
+    finalText: "visual report: pass"
+  }), "127.0.0.1");
+
+  try {
+    const result = await runSubagent({
+      cwd,
+      profileName: "visual-verifier",
+      query: "Inspect screen.png",
+      env: { ...mockGatewayEnv(serverUrl(server)), LAB_AGENT_MODEL: "mock-vision" }
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.tools[0].name, "read_image");
+    assert.equal(result.tools[0].ok, true);
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every(({ model }) => model === "mock-vision"));
+    assert.ok(!JSON.stringify(requests[0]).includes(png));
+    const messages = requests[1].messages;
+    assert.equal(messages.at(-2).toolCallId, "screen");
+    assert.deepEqual(messages.at(-1).content.at(-1), {
+      type: "image", name: "screen.png", mimeType: "image/png", size: Buffer.from(png, "base64").length, data: png
+    });
+    assert.ok(!JSON.stringify(result).includes(png));
+  } finally {
+    await close(server);
+  }
+});
+
 test("model-driven subagent preserves reasoning_content across OpenAI-compatible tool continuations", async () => {
   const cwd = await makeTempWorkspace();
   await fs.writeFile(path.join(cwd, "notes.txt"), "hello from notes\n", "utf8");

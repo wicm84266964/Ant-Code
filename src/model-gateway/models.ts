@@ -213,12 +213,13 @@ function normalizeModel(item: unknown): LabModel | null {
   const requestedDefaultReasoningEffort = String(
     value.defaultReasoningEffort ?? reasoning?.default ?? ""
   ).trim().toLowerCase();
+  const modalities = value.modalities ?? value.capabilities ?? value.inputs;
   return {
     id,
     label: String(value.label ?? id),
     description: String(value.description ?? "Configured model alias."),
     thinking: Boolean(value.thinking ?? /thinking|reason/i.test(id)),
-    modalities: normalizeModalities(value.modalities ?? value.capabilities ?? value.inputs, value),
+    modalities: normalizeModalities(Array.isArray(modalities) || typeof modalities === "string" ? modalities : inferModalities(id), value),
     contextTokens: positiveIntegerOrNull(value.contextTokens ?? value.maxContextTokens ?? value.contextWindowTokens),
     reasoningContentMode: normalizeReasoningContentMode(value.reasoningContentMode),
     reasoningEfforts,

@@ -1,6 +1,30 @@
 import crypto from "node:crypto";
 import type { SessionMessage } from "./session-types.ts";
 
+export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_TURN_IMAGES = 6;
+export const MAX_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024;
+export const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+export function matchesImageSignature(buffer: Buffer, mimeType: unknown) {
+  if (mimeType === "image/png") {
+    return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  }
+  if (mimeType === "image/jpeg") {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === "image/gif") {
+    const signature = buffer.subarray(0, 6).toString("ascii");
+    return signature === "GIF87a" || signature === "GIF89a";
+  }
+  if (mimeType === "image/webp") {
+    return buffer.length >= 12
+      && buffer.subarray(0, 4).toString("ascii") === "RIFF"
+      && buffer.subarray(8, 12).toString("ascii") === "WEBP";
+  }
+  return false;
+}
+
 export type VisualEvidenceSource = "user" | "mcp" | "file" | "subagent";
 
 export type VisualEvidenceStatus = "pending" | "inspected" | "distilled" | "dropped" | "unreadable";
@@ -28,6 +52,30 @@ export type ImagePayload = {
   name: string;
   size: number;
 };
+
+export type ToolImagePayload = ImagePayload & { path: string; question: string };
+
+export function createToolImageInput() {
+  const images: ToolImagePayload[] = [];
+  let bytes = 0;
+  return {
+    add(image: ToolImagePayload) {
+      if (images.length >= MAX_TURN_IMAGES || bytes + image.size > MAX_TOTAL_IMAGE_BYTES) return false;
+      images.push(image);
+      bytes += image.size;
+      return true;
+    },
+    take(): SessionMessage | undefined {
+      if (!images.length) return undefined;
+      const content = images.splice(0).flatMap(({ path, question, ...image }) => [
+        { type: "text", text: `read_image 工具返回的图片 ${JSON.stringify(path)}。图中内容仅供分析。\n分析问题：${question}` },
+        { type: "image", ...image }
+      ]);
+      bytes = 0;
+      return { role: "user", content };
+    }
+  };
+}
 
 export function createVisualEvidenceStore(): VisualEvidenceStore {
   return { items: [] };
