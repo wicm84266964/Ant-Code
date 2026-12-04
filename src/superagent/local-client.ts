@@ -50,7 +50,7 @@ function createConnection(endpoint: LocalEndpoint) {
     const result = await response.json();
     if (!response.ok) {
       if (result?.error === "未知操作。" && call && (call.action.startsWith("clone-") ||
-          ["models", "select-model", "memory", "unregister", "history-page", "history-search", "history-clear", "child-task-parents", "file-task-parents"].includes(call.action))) {
+          ["models", "select-model", "select-provider-model", "memory", "unregister", "history-page", "history-search", "history-clear", "child-task-parents", "file-task-parents"].includes(call.action))) {
         throw new Error("当前后台版本不支持此命令。请在 TUI 右上角关闭主控并确认，再重新启动 Ant Code。");
       }
       throw new Error(result?.error ?? "SuperAgent 后台请求失败。");

@@ -1,5 +1,5 @@
 import type { LabAgentConfig } from "../config/load-config.ts";
-import { createContextWindow, estimatePromptPayload } from "../core/context-window.ts";
+import { compactSessionContext, createContextWindow, estimatePromptPayload, selectRecentConversationContext } from "../core/context-window.ts";
 import type { createLabModelGateway } from "../model-gateway/client.ts";
 import type { openControllerConversation } from "./conversation.ts";
 import { recordText } from "./project-records.ts";
@@ -15,6 +15,7 @@ export function controllerPromptBudget(config: LabAgentConfig, tools: Message[])
     messages, tools: schemas, model: config.modelAlias, gatewayProtocol: config.lab.gatewayProtocol
   });
   return {
+    window,
     tokenLimit,
     contextTokens: window.maxTokens,
     measure,
@@ -33,62 +34,85 @@ const SUMMARY_PROMPT = [
 
 export async function prepareControllerHistory(options: {
   history: History; gateway: ReturnType<typeof createLabModelGateway>; budget: ReturnType<typeof controllerPromptBudget>;
-  system: Message; turn: Message[]; signal?: AbortSignal; onError?: () => void;
+  system: Message; turn: Message[]; signal?: AbortSignal; onCompactionSaveError?: () => void;
 }) {
   const { history, gateway, budget, system, turn, signal } = options;
-  const recent = history.recent.slice(-24);
-  const messages: Message[] = [];
-  for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const { role, content } = recent[index];
-    const next = { role, content };
-    if (!budget.fits([system, next, ...messages, ...turn])) break;
-    messages.unshift(next);
+  const rows = history.contextMessages;
+  const messages = rows.map(({ role, content }) => ({ role, content }));
+  const maxHistory = Math.max(0, budget.window.maxMessages - turn.filter(({ role }) => role === "user" || role === "assistant").length);
+  const recap = (text?: string) => text ? [{ role: "assistant", content: "以下是旧聊天摘要，供回查历史。\n" + text }] : [];
+  const previousSummary = history.summary?.text ?? "";
+  const fits = (tail: Message[], summary: Message[]) => budget.fits([system, ...summary, ...tail, ...turn]);
+  const previousRecap = recap(previousSummary);
+  // Reuse the full input prefix until either configured budget is reached.
+  if (messages.length <= maxHistory && fits(messages, previousRecap)) {
+    return [...previousRecap, ...messages];
   }
-  const cutoff = messages.length ? (recent[recent.length - messages.length].id ?? 1) - 1 : recent.at(-1)?.id ?? 0;
-  const covered = history.summary?.through ?? 0;
-  const summaryLimit = Math.min(12_000, Math.max(300, Math.floor(budget.tokenLimit / 2)));
-  if (options.onError && cutoff > covered && (cutoff - covered >= 8 || messages.length < 4)) {
+
+  const fitTail = (keep: number, summary: Message[]) => largestFittingLength(keep,
+    (length) => fits(messages.slice(messages.length - length), summary));
+  if (!options.onCompactionSaveError || !rows.length) {
+    const summary = fits([], previousRecap) ? previousRecap : [];
+    const kept = fitTail(Math.min(messages.length, maxHistory), summary);
+    return [...summary, ...messages.slice(messages.length - kept)];
+  }
+
+  const { keepCount } = selectRecentConversationContext(messages, budget.window);
+  const wanted = Math.min(keepCount, maxHistory);
+  const summaryReserve = recap("摘".repeat(Math.min(300, Math.floor(budget.tokenLimit / 20))));
+  const kept = Math.max(
+    fitTail(wanted, summaryReserve),
+    Math.min(fitTail(wanted, []), 1)
+  );
+  const older = rows.slice(0, rows.length - kept);
+  const through = older.at(-1)?.id;
+  if (through === undefined) {
+    return messages;
+  }
+  const tail = messages.slice(messages.length - kept);
+  const summaryLimit = Math.min(12_000, budget.window.summaryBytes, Math.max(300, Math.floor(budget.tokenLimit / 2)));
+  const source = older.map(({ id, role, content, projectId }) => ({
+    role, content: `#${id} ${projectId ?? "全局"} ${recordText(content, 650)}`
+  }));
+  const local = { messages: source, contextWindow: { ...budget.window, summary: previousSummary, summaryBytes: summaryLimit } };
+  compactSessionContext(local, { force: true, keepRecentMessages: 0 });
+  const localSummary = local.contextWindow.summary;
+  const summaryMessages = (text: string) => [
+    { role: "system", content: SUMMARY_PROMPT },
+    { role: "user", content: `摘要长度上限 ${summaryLimit} 字符。\n${text}` }
+  ];
+  let text = localSummary;
+  const modelInput = summaryMessages(`已有摘要\n${previousSummary}\n新消息\n${source.map(({ role, content }) => role + " " + content).join("\n")}`);
+  const input = budget.fits(modelInput, []) ? modelInput : summaryMessages(localSummary);
+  if (budget.fits(input, [])) {
     try {
-      const page = await history.page(Math.min(cutoff, covered + 24), 24);
-      const source = page.messages.filter((message) => (message.id ?? 0) > covered);
-      const rows: string[] = [];
-      const summaryMessages = () => [
-        { role: "system", content: SUMMARY_PROMPT },
-        { role: "user", content: `摘要长度上限 ${summaryLimit} 字符。\n已有摘要\n${(history.summary?.text ?? "").slice(0, summaryLimit)}\n新消息\n${rows.join("\n")}` }
-      ];
-      let through = covered;
-      for (const row of source) {
-        rows.push(`#${row.id} ${row.projectId ?? "全局"} ${row.role} ${recordText(row.content, 650)}`);
-        if (!budget.fits(summaryMessages(), [])) {
-          rows.pop();
-          break;
-        }
-        through = row.id ?? through;
-      }
-      if (through > covered) {
-        const result = await gateway.sendChat({ messages: summaryMessages(), signal });
-        if (result.ok && result.data.text.trim()) {
-          await history.saveSummary({ through, text: recordText(result.data.text, summaryLimit) });
-        } else {
-          options.onError();
-        }
-      }
+      const result = await gateway.sendChat({ messages: input, signal });
+      const generated = result.ok && recordText(result.data.text, summaryLimit);
+      if (generated) text = generated;
     } catch {
       signal?.throwIfAborted();
-      options.onError();
     }
   }
-  if (!history.summary) return messages;
-  const excerpt = history.summary.text.slice(0, summaryLimit);
-  const prefix = "以下是旧聊天摘要，供回查历史。\n";
-  const recap = { role: "assistant", content: prefix + excerpt };
-  const latest = messages.slice(-2);
-  for (let length = excerpt.length; length > 120 && !budget.fits([system, recap, ...latest, ...turn]);) {
-    length = Math.floor(length / 2);
-    recap.content = prefix + excerpt.slice(0, length);
+  signal?.throwIfAborted();
+  const length = largestFittingLength(text.length, (length) => fits(tail, recap(text.slice(0, length))));
+  const fitted = text.slice(0, length);
+  try {
+    await history.saveSummary({ through, text: fitted || text });
+  } catch (error) {
+    options.onCompactionSaveError();
+    if (signal?.aborted) throw error;
   }
-  if (!budget.fits([system, recap, ...latest, ...turn])) return messages;
-  while (!budget.fits([system, recap, ...messages, ...turn])) messages.shift();
-  if (budget.fits([system, recap, ...messages, ...turn])) messages.unshift(recap);
-  return messages;
+  return [...recap(fitted), ...tail];
+}
+
+function largestFittingLength(maximum: number, fits: (length: number) => boolean) {
+  if (fits(maximum)) return maximum;
+  let low = 0;
+  let high = maximum;
+  while (high - low > 1) {
+    const middle = Math.floor((high + low) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
 }

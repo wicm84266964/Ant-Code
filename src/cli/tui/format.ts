@@ -77,6 +77,7 @@ export type TuiStreamTool = {
 export type TuiStream = {
   active?: boolean;
   text?: string;
+  guidance?: string[];
   thinking?: string;
   thinkingVisible?: boolean;
   thinkingBytes?: number;
@@ -443,7 +444,8 @@ export function streamingViewport(stream: TuiStream, rowBudget: number, width: n
   const rows = streamingRows(stream, width, detailMode);
   const totalRows = rows.length;
   const maxOffset = Math.max(0, totalRows - budget);
-  const answerStart = scrollOffset === null && stream.text ? rows.findIndex((row) => row.entryKind === "assistant") : -1;
+  const answerStart = scrollOffset === null && stream.text && !stream.guidance?.length
+    ? rows.findIndex((row) => row.entryKind === "assistant") : -1;
   const offset = answerStart >= 0 ? Math.max(0, maxOffset - answerStart) : Math.min(Math.max(0, scrollOffset ?? 0), maxOffset);
   const end = Math.max(0, totalRows - offset);
   const start = Math.max(0, end - budget);
@@ -465,6 +467,14 @@ function streamingRows(stream: TuiStream, width: number, detailMode: string): Tu
   const rows: TuiLine[] = [];
   for (const item of streamingBodyLines(stream, detailMode, bodyWidth)) {
     rows.push(...wrapDisplayLine(item, bodyWidth));
+  }
+  for (const prompt of stream.guidance ?? []) {
+    for (const [index, text] of splitLines(prompt).entries()) {
+      const wrapped = wrapDisplayLine(line(index === 0 ? "你 · " + text : text), Math.max(2, bodyWidth - 2));
+      for (const [row, item] of wrapped.entries()) {
+        rows.push({ ...item, text: "  " + item.text, entryKind: index === 0 && row === 0 ? "guidance-start" : "guidance" });
+      }
+    }
   }
   return rows;
 }

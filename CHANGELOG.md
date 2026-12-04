@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.1.4 - 2026-12-04
+
+- 主控的 `/model` 支持查看和切换多个渠道，同名模型按渠道区分。
+- 聊天中可以请主控切换到已注册项目。回复期间按回车发送的补充逐条显示，并在当前步骤结束后按顺序处理。
+- 主控按上下文预算压缩历史，摘要和压缩位置随聊天恢复。TUI 启动与向上翻页每次加载 25 条。
+- 更新后请确认关闭旧 SuperAgent 后台，再启动新版。
+- [2.1.4 中文说明](docs/releases/2.1.4-superagent-chat-continuity_zh.md)
+
 ## 2.1.3 - 2026-12-03
 
 已于北京时间 21:55:31 发布稳定版 [v2.1.3](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.3)。标签指向 `fe66ea571e28a06c7d04d339484614739d22ee20`，版本经 [PR #109](https://github.com/wicm84266964/Ant-Code/pull/109) 合并。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47119274282)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47120015843) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47120856655) 均通过。

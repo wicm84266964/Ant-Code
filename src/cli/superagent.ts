@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import { redactText } from "../core/events.ts";
 import { connectSuperagent } from "../superagent/local-client.ts";
+import type { ChatHistoryPage } from "../superagent/local-protocol.ts";
 import { projectOpenedText, sendSuperagentInput } from "./superagent-commands.ts";
 import { runTui } from "./tui.ts";
 import type { ProjectRegistration } from "../superagent/state.ts";
@@ -24,10 +25,10 @@ export async function runSuperagentCli(options: {
     return;
   }
 
-  const snapshot = await connection.snapshot();
+  const history = await connection.call<ChatHistoryPage>({ action: "history-page" });
   console.log("Ant Code SuperAgent（实验）  /help");
   if (openingProject) console.log(stripVTControlCharacters(projectOpenedText(openingProject, permissions.readonly)));
-  for (const message of snapshot.conversation) {
+  for (const message of history.messages) {
     console.log(stripVTControlCharacters(`${message.role === "user" ? "你" : "主控"}：${message.content}`));
   }
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });

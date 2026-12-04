@@ -526,7 +526,7 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       if (closeTopPopover(current, key.escape ? "Closed with Esc." : "Closed with Ctrl+G.")) {
         return;
       }
-      if (current.busy) {
+      if (current.busy || s.controller?.snapshot.pending) {
         if (key.escape) {
           handleEscInterrupt();
         } else {
@@ -872,10 +872,27 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
         setModelPickerIndex((value) => movePaletteIndex(current.modelOptions, value, 1));
         return;
       }
+      if (s.controller && (key.leftArrow || key.rightArrow)) {
+        setModelPickerIndex((index) => {
+          const models = current.modelOptions;
+          const providerId = models[index]?.provider?.id;
+          if (!providerId) return index;
+          if (key.rightArrow) {
+            const next = models.findIndex((model, position) => position > index && model.provider?.id !== providerId);
+            return next < 0 ? index : next;
+          }
+          const firstInProvider = models.findIndex((model) => model.provider?.id === providerId);
+          const previousProvider = models[firstInProvider - 1]?.provider?.id;
+          return previousProvider ? models.findIndex((model) => model.provider?.id === previousProvider) : index;
+        });
+        return;
+      }
       if (key.return) {
         const selected = current.modelOptions[current.modelPickerIndex];
         if (selected) {
-          if (s.controller) void submitInput("/model use " + selected.id);
+          if (s.controller) void submitInput(selected.provider
+            ? `/model use --channel ${selected.provider.id} ${selected.id}`
+            : "/model use " + selected.id);
           else switchModel(selected);
         }
         setModelPickerOpen(false);

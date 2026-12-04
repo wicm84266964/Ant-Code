@@ -465,12 +465,13 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string; quickMode?: boolean } = {}) => {
     const controllerCommand = s.controller ? parseSlashCommand(prompt) : null;
     if (s.controller && controllerCommand?.name.toLowerCase() === "model" && controllerCommand.args.length === 0) {
-      const { current, models } = await s.controller.loadModels();
+      const { current, currentProvider, models } = await s.controller.loadModels();
       if (!models.length) {
         addEntry("output", "/model", "后台没有可选模型。");
         return;
       }
-      setModelPickerIndex(Math.max(0, models.findIndex((model) => model.id === current)));
+      setModelPickerIndex(Math.max(0, models.findIndex((model) =>
+        model.id === current && model.provider?.id === currentProvider?.id)));
       setCommandPanel(null);
       setCommandPanelOffset(0);
       setModelPickerOpen(true);
@@ -1030,13 +1031,12 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       : prompt;
 
     setHistory((current) => [...current.slice(-99), historyPrompt]);
-    const controllerSlash = props.superagent && prompt.startsWith("/");
-    if (controllerSlash || (stateRef.current.busy && !props.superagent && isImmediateTuiCommand(prompt))) {
-      if (controllerSlash) setTranscriptOffset(0);
+    if (props.superagent || (stateRef.current.busy && isImmediateTuiCommand(prompt))) {
+      if (props.superagent) setTranscriptOffset(0);
       try {
         await handlePrompt(prompt);
       } catch (error) {
-        addEntry("error", slashCommand ? "/" + slashCommand.name : "斜杠命令", error instanceof Error ? error.message : String(error));
+        addEntry("error", slashCommand ? "/" + slashCommand.name : "主控", error instanceof Error ? error.message : String(error));
       }
       return;
     }

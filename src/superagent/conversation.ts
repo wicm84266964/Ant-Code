@@ -3,13 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveContainedPath } from "../storage/durable-file.ts";
 import { createSessionStore, normalizeTranscriptPolicy } from "../storage/session-store.ts";
-import type { ChatHistoryPage, ChatMessage } from "./local-protocol.ts";
+import { CHAT_HISTORY_PAGE_SIZE, TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage } from "./local-protocol.ts";
 import { recordText } from "./project-records.ts";
 
 const SESSION_KEY = "superagent-main";
-export const CHAT_PAGE_SIZE = 40;
 type Archive = Awaited<ReturnType<ReturnType<typeof createSessionStore>["writeTranscriptChunks"]>>;
-type Pending = { user: ChatMessage; operations: ChatOperation[] };
+type Pending = { user: ChatMessage; followups?: ChatMessage[]; operations: ChatOperation[] };
 export type ChatOperation = { tool: string; projectId?: string; taskId?: string; target?: string; result?: string };
 type Summary = { through: number; text: string };
 type ConversationMetadata = { conversationId?: string; transcript?: { archive?: Archive }; pendingTurn?: Pending | null; summary?: Summary };
@@ -23,6 +22,7 @@ export async function openControllerConversation(directory: string, transcript: 
   let pending: Pending | undefined;
   let summary: Summary | undefined;
   let recent: ChatMessage[] = [];
+  let contextMessages: ChatMessage[] = [];
   const memory: ChatMessage[] = [];
   let writes = Promise.resolve<unknown>(undefined);
 
@@ -34,7 +34,7 @@ export async function openControllerConversation(directory: string, transcript: 
 
   const total = () => archive?.totalMessages ?? memory.length;
 
-  async function readPage(before = total(), limit = CHAT_PAGE_SIZE): Promise<ChatHistoryPage> {
+  async function readPage(before = total(), limit = CHAT_HISTORY_PAGE_SIZE): Promise<ChatHistoryPage> {
     const end = Math.min(total(), before);
     if (!archive) {
       const start = Math.max(0, end - limit);
@@ -64,8 +64,14 @@ export async function openControllerConversation(directory: string, transcript: 
       memory.push(...rows);
     }
     pending = nextPending ?? undefined;
+    if (summary !== nextSummary && nextSummary) {
+      contextMessages = contextMessages.filter(({ id }) => (id ?? 0) > nextSummary.through);
+    }
     summary = nextSummary;
-    recent = [...recent, ...rows].slice(-CHAT_PAGE_SIZE);
+    if (rows.length) {
+      recent = [...recent, ...rows].slice(-TUI_CHAT_PAGE_SIZE);
+      contextMessages.push(...rows);
+    }
   }
 
   if (enabled) {
@@ -78,7 +84,17 @@ export async function openControllerConversation(directory: string, transcript: 
       archive = metadata.transcript?.archive;
       pending = metadata.pendingTurn ?? undefined;
       summary = metadata.summary;
-      recent = (await readPage()).messages;
+      recent = (await readPage(total(), TUI_CHAT_PAGE_SIZE)).messages;
+      const through = summary?.through ?? 0;
+      const contextPages = [recent.filter(({ id }) => (id ?? 0) > through)];
+      let before = total() - recent.length;
+      while (before > through) {
+        const page = await readPage(before);
+        contextPages.push(page.messages.filter(({ id }) => (id ?? 0) > through));
+        if (page.before === null) break;
+        before = page.before;
+      }
+      contextMessages = contextPages.reverse().flat();
     } else if (saved.error.code !== "SESSION_NOT_FOUND") {
       throw new Error("无法打开主控聊天历史。" + saved.error.message);
     }
@@ -89,9 +105,11 @@ export async function openControllerConversation(directory: string, transcript: 
     get pending() { return pending; },
     get summary() { return summary; },
     get recent() { return recent; },
-    get before() { return total() > recent.length ? total() - recent.length : null; },
-    begin(user: ChatMessage) {
-      return serial(() => commit([], { user: cleanMessage(user), operations: [] }));
+    get contextMessages() { return contextMessages; },
+    get before() { return total() > TUI_CHAT_PAGE_SIZE ? total() - TUI_CHAT_PAGE_SIZE : null; },
+    begin(user: ChatMessage, followups: ChatMessage[] = []) {
+      return serial(() => commit([], { user: cleanMessage(user),
+        ...(followups.length ? { followups: followups.map(cleanMessage) } : {}), operations: [] }));
     },
     checkpoint(operation: ChatOperation, replace = false) {
       return serial(async () => {
@@ -105,7 +123,7 @@ export async function openControllerConversation(directory: string, transcript: 
     finish(assistant: ChatMessage) {
       return serial(async () => {
         if (!pending) return;
-        await commit([pending.user, cleanMessage(assistant)], null);
+        await commit([pending.user, ...(pending.followups ?? []), cleanMessage(assistant)], null);
       });
     },
     append(message: ChatMessage) {
@@ -160,6 +178,7 @@ export async function openControllerConversation(directory: string, transcript: 
         archive = pending = summary = undefined;
         memory.length = 0;
         recent = [];
+        contextMessages = [];
       });
     }
   };

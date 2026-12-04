@@ -5,7 +5,15 @@ import path from "node:path";
 import { redactText } from "../core/events.ts";
 import { atomicWriteFile, withFileMutationLock } from "../storage/durable-file.ts";
 import { createSuperagent } from "./controller.ts";
-import { SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalSnapshot } from "./local-protocol.ts";
+import { CHAT_HISTORY_PAGE_SIZE, SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalSnapshot } from "./local-protocol.ts";
+
+type ChatRequest = {
+  id: string;
+  prompt: string;
+  call: LocalCall;
+  resolve: (value: string) => void;
+  reject: (reason: unknown) => void;
+};
 
 export async function runSuperagentService(env: NodeJS.ProcessEnv) {
   const directory = superagentDirectory(env);
@@ -27,7 +35,8 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       },
       onUpdate: publishChatUpdate
     });
-    let active: { id: string; prompt: string; text: string; abort: AbortController; result: Promise<string> } | null = null;
+    let active: { id: string; prompt: string; followups: string[]; text: string; abort: AbortController; result: Promise<string> } | null = null;
+    const guidance: ChatRequest[] = [];
     let chatRevision = 0;
     const chatWaiters = new Set<() => void>();
     function publishChatUpdate() {
@@ -37,6 +46,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
     let projectOpening: LocalSnapshot["projectOpening"];
     let resumeProjectOpening: ((project: NonNullable<LocalSnapshot["projectOpening"]>["project"]) => void) | undefined;
     async function finishActiveChat() {
+      for (const request of guidance.splice(0)) request.reject(new Error("后台正在关闭。"));
       const chat = active;
       chat?.abort.abort();
       await chat?.result.catch(() => {});
@@ -54,9 +64,11 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       conversation: controller.conversation,
       conversationId: controller.conversationId,
       historyBefore: controller.historyBefore,
-      pending: active ? { id: active.id, prompt: active.prompt, text: active.text } : null,
+      pending: active ? { id: active.id, prompt: active.prompt, text: active.text,
+        additionalPrompts: active.followups, steering: guidance.length > 0, guidance: guidance.map(({ prompt }) => prompt) } : null,
       projectOpening,
       model: controller.model,
+      modelProviderId: controller.modelProviderId,
       controllerUsage: controller.usage,
       notices: notices.slice(),
       pendingApprovals: controller.listApprovals().length,
@@ -70,6 +82,55 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       clones: controller.listClones(),
       stopping
     });
+    async function runChat(requests: ChatRequest[]) {
+      const [{ id: turnId, prompt }, ...extra] = requests;
+      const followups = extra.map((request) => request.prompt);
+      const abort = new AbortController();
+      projectOpening = undefined;
+      const result = controller.chat(prompt, abort.signal, {
+        readonly: requests.some(({ call }) => call.permissions?.readonly === true),
+        approveWorkspace: requests.every(({ call }) => call.permissions?.approveWorkspace === true)
+      }, {
+        followups,
+        shouldYield: () => guidance.length > 0,
+        onText(text) {
+          if (active?.id === turnId && active.text !== text) {
+            active.text = text;
+            publishChatUpdate();
+          }
+        },
+        onProject(project) {
+          abort.signal.throwIfAborted();
+          projectOpening = { turnId, project };
+          publishChatUpdate();
+          if (!requests.some(({ call }) => call.awaitProjectAuthorization === true)) return;
+          return new Promise<typeof project>((resolve, reject) => {
+            const cancel = () => reject(new Error("已取消项目授权，本轮已结束。"));
+            resumeProjectOpening = (authorized) => {
+              abort.signal.removeEventListener("abort", cancel);
+              resolve(authorized);
+            };
+            abort.signal.addEventListener("abort", cancel, { once: true });
+          });
+        }
+      });
+      active = { id: turnId, prompt, followups, text: "", abort, result };
+      publishChatUpdate();
+      try {
+        const text = await result;
+        for (const request of requests) request.resolve(text);
+      } catch (error) {
+        for (const request of requests) request.reject(error);
+      } finally {
+        active = null;
+        if (requests.some(({ call }) => call.awaitProjectAuthorization === true)) {
+          projectOpening = undefined;
+          resumeProjectOpening = undefined;
+        }
+        if (!stopping && guidance.length) void runChat(guidance.splice(0));
+        else publishChatUpdate();
+      }
+    }
     const server = http.createServer((request, response) => {
       void handle(request, response).catch((error: unknown) => {
         if (!response.headersSent) reply(response, 400, { error: redactText(error instanceof Error ? error.message : String(error)) });
@@ -149,12 +210,19 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "history-page": {
           const before = value ? Number(value) : undefined;
           if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new Error("聊天历史位置无效。");
-          return controller.historyPage(before);
+          const limit = call.historyLimit;
+          if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0 || limit > CHAT_HISTORY_PAGE_SIZE)) {
+            throw new Error("聊天历史页大小无效。");
+          }
+          return controller.historyPage(before, limit);
         }
         case "history-search": return controller.searchHistory(value);
         case "history-clear": return controller.clearHistory();
         case "models": return controller.modelCatalog();
         case "select-model": return controller.selectModel(value);
+        case "select-provider-model":
+          if (!call.id) throw new Error("请提供渠道 ID。");
+          return controller.selectModel(value, call.id);
         case "select-project": return controller.selectProject(value);
         case "tasks": return controller.listTasks();
         case "clone-action": return controller.cloneAction(call.clone ?? {}, call.permissions ?? {});
@@ -200,48 +268,18 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
           }
           return false;
         case "chat": {
-          if (!value.trim() || !call.id) throw new Error("请输入消息。");
-          if (active) throw new Error("主控正在处理上一条消息。");
-          const abort = new AbortController();
-          const turnId = call.id;
-          projectOpening = undefined;
-          const result = controller.chat(value, abort.signal, {
-            readonly: call.permissions?.readonly === true,
-            approveWorkspace: call.permissions?.approveWorkspace === true
-          }, {
-            onText(text) {
-              if (active?.id === turnId && active.text !== text) {
-                active.text = text;
-                publishChatUpdate();
-              }
-            },
-            onProject(project) {
-              abort.signal.throwIfAborted();
-              projectOpening = { turnId, project };
+          const id = call.id;
+          if (!value.trim() || !id) throw new Error("请输入消息。");
+          if (active && call.steer !== true) throw new Error("主控正在处理上一条消息。");
+          return new Promise<string>((resolve, reject) => {
+            const request = { id, prompt: value, call, resolve, reject };
+            if (active) {
+              guidance.push(request);
               publishChatUpdate();
-              if (call.awaitProjectAuthorization !== true) return;
-              return new Promise<typeof project>((resolve, reject) => {
-                const cancel = () => reject(new Error("已取消项目授权，本轮已结束。"));
-                resumeProjectOpening = (authorized) => {
-                  abort.signal.removeEventListener("abort", cancel);
-                  resolve(authorized);
-                };
-                abort.signal.addEventListener("abort", cancel, { once: true });
-              });
+            } else {
+              void runChat([request]);
             }
           });
-          active = { id: turnId, prompt: value, text: "", abort, result };
-          publishChatUpdate();
-          try {
-            return await result;
-          } finally {
-            active = null;
-            if (call.awaitProjectAuthorization === true) {
-              projectOpening = undefined;
-              resumeProjectOpening = undefined;
-            }
-            publishChatUpdate();
-          }
         }
         default: throw new Error("未知操作。");
       }

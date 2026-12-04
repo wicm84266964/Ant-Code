@@ -14,12 +14,94 @@ import { TuiApp } from "../../src/cli/tui/app.ts";
 import { createSession } from "../../src/core/session.ts";
 import { createSessionStore } from "../../src/storage/session-store.ts";
 import { connectSuperagent, type SuperagentConnection } from "../../src/superagent/local-client.ts";
-import type { LocalCall } from "../../src/superagent/local-protocol.ts";
+import type { ControllerModelCatalog, LocalCall, ShutdownConfirmation } from "../../src/superagent/local-protocol.ts";
 import { openSuperagentState } from "../../src/superagent/state.ts";
 import { sendSuperagentInput } from "../../src/cli/superagent-commands.ts";
 
 const cli = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
 const mcpFixture = fileURLToPath(new URL("../fixtures/mcp-echo-server.ts", import.meta.url));
+
+test("SuperAgent lists global Config V2 channels and routes a shared model to the selected channel", { timeout: 20000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-models-"));
+  const env = { LAB_AGENT_HOME: root, LAB_AGENT_NETWORK_MODE: "offline" };
+  const requests: Array<{ url?: string; model: string; reasoningEffort?: string }> = [];
+  const gateway = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    requests.push({ url: request.url, model: body.model, reasoningEffort: body.reasoning_effort });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: "selection-test", model: body.model,
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "收到。" } }] }));
+  });
+  let service: ReturnType<typeof launch> | undefined;
+  let connection: SuperagentConnection | undefined;
+  t.after(async () => {
+    if (service?.child.exitCode === null) {
+      const exited = once(service.child, "close");
+      try {
+        const { confirmation } = await connection!.call<ShutdownConfirmation>({ action: "confirm-stop" }, AbortSignal.timeout(1000));
+        await connection!.call({ action: "stop", value: confirmation }, AbortSignal.timeout(1000));
+      } catch {
+        service.child.kill();
+      }
+      await exited;
+    }
+    gateway.closeAllConnections();
+    await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 });
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const address = gateway.address();
+  assert.ok(address && typeof address === "object");
+  const provider = (id: string, displayName: string, contextWindow: number, effort: string) => ({
+    displayName,
+    transport: { protocol: "openai-chat", baseURL: `http://127.0.0.1:${address.port}/${id}/v1/chat/completions` },
+    auth: { mode: "none" },
+    models: [
+      { id: "shared/model", contextWindow, reasoning: { efforts: [{ id: effort }], default: effort } },
+      { id: id + "-only" }
+    ]
+  });
+  const settings = JSON.stringify({
+    settingsVersion: 2,
+    namespaces: {
+      "model-providers": { providers: {
+        first: provider("first", "第一渠道", 64_000, "low"),
+        second: provider("second", "第二渠道", 128_000, "high")
+      } },
+      "default-model": { selection: { provider: "first", model: "shared/model", reasoningEffort: "low" } }
+    }
+  });
+  await fs.writeFile(path.join(root, "settings.json"), settings);
+  service = launch(root, env, ["--superagent-service"], "");
+  const endpointFile = path.join(root, "superagent", "endpoint.json");
+  await until(async () => Boolean(await fs.stat(endpointFile).catch(() => null)), "模型测试后台启动");
+  const connected = connection = await connectSuperagent(env);
+  const command = (input: string) => sendSuperagentInput(connected, input, { cwd: root, id: input, permissions: {} });
+  const catalog = () => connected.call<ControllerModelCatalog>({ action: "models" });
+  const before = await catalog();
+  assert.deepEqual(before.currentProvider, { id: "first", label: "第一渠道" });
+  assert.deepEqual(before.models.map(({ id, provider }) => [provider?.id, id]), [
+    ["first", "shared/model"], ["first", "first-only"], ["second", "shared/model"], ["second", "second-only"]
+  ]);
+  assert.match(await command("/model list"), /第一渠道（first）[\s\S]+第二渠道（second）/u);
+  await command("/model use shared/model");
+  assert.equal((await connected.snapshot()).modelProviderId, "first");
+  assert.match(await command("/model use --channel second shared/model"), /shared\/model · second/u);
+  const after = await connected.snapshot();
+  assert.equal(after.model, "shared/model");
+  assert.equal(after.modelProviderId, "second");
+  assert.equal(after.controllerUsage?.contextTokens, 128_000);
+  assert.equal((await catalog()).currentProvider?.id, "second");
+  assert.equal((await catalog()).models.length, 4);
+  assert.equal(await command("验证当前渠道"), "收到。");
+  assert.deepEqual(requests, [{ url: "/second/v1/chat/completions", model: "shared/model", reasoningEffort: "high" }]);
+  assert.equal(await command("/model use first-only"), "主控模型已切换为 first-only");
+  assert.equal((await connected.snapshot()).modelProviderId, "first");
+  assert.equal(await fs.readFile(path.join(root, "settings.json"), "utf8"), settings);
+});
 
 test("a detached SuperAgent survives closing its first terminal and only stops after confirmation", { timeout: 30000 }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-background-"));
@@ -29,15 +111,20 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
   const unregisterAlpha = "帮我把 alpha 项目取消注册";
   const unregisterUnavailable = "现在你能取消失效的项目了吗";
   const manageProjects = `打开 ${naturalProject}，并取消 old-one 和 old-two 这两个旧项目的注册。`;
+  const initialSteer = "先详细解释这个工作流";
+  const followupSteer = "改成一句话就行";
+  const secondSteer = "记得保留关键数字";
   const anotherDirectory = path.join(root, "second-terminal");
   const endpointFile = path.join(root, "superagent", "endpoint.json");
   const gate = Promise.withResolvers<void>();
   const mainGate = Promise.withResolvers<void>();
+  const steerGate = Promise.withResolvers<void>();
   let first: ChildProcessWithoutNullStreams | undefined;
   let receivedWorker = false;
   let usedPreviousChat = false;
   let latestControllerModel = "";
   let taskModel = "";
+  let steeredRequests = 0;
   const gateway = http.createServer(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
@@ -71,6 +158,30 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
         message.tool_calls = [{ id: "unregister", type: "function", function: { name: "unregister_project",
           arguments: JSON.stringify(prompt === unregisterAlpha ? { scope: "target", target: "alpha" } : { scope: "unavailable" })
         } }];
+      } else if (/^切换到 /u.test(prompt) && body.messages.at(-1)?.role !== "tool") {
+        assert.ok(body.tools.some((tool) => tool.function?.name === "select_project"));
+        message.content = null;
+        message.tool_calls = [{ id: "switch-project", type: "function", function: { name: "select_project",
+          arguments: JSON.stringify({ target: prompt.slice("切换到 ".length) })
+        } }];
+      } else if (prompt === initialSteer) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "正在详细解释" }, finish_reason: null }] })}\n\n`);
+        await steerGate.promise;
+        response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {
+          tool_calls: [{ index: 0, id: "stale-task", type: "function", function: {
+            name: "dispatch_project_task", arguments: JSON.stringify({ title: "不应派发", objective: "旧指令", delivery: "routine" })
+          } }]
+        }, finish_reason: "tool_calls" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+        return;
+      } else if (prompt === secondSteer) {
+        steeredRequests += 1;
+        assert.ok(body.messages.some((item) => item.role === "user" && item.content === initialSteer));
+        assert.deepEqual(body.messages.slice(-2).map(({ role, content }) => [role, content]), [
+          ["user", followupSteer], ["user", secondSteer]
+        ]);
+        message.content = "一句话就讲清。";
       } else if (prompt === openAndDescribe && body.messages.at(-1)?.role !== "tool") {
         message.content = null;
         message.tool_calls = [{
@@ -230,7 +341,8 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     const command = (input: string) => sendSuperagentInput(connection, input, { cwd: project, id: "slash", permissions: {} });
     await assert.rejects(command(`/unregister ${projectId}`), /该项目有在途任务/);
     assert.match(await (await call("chat", unregisterAlpha, "unregister-busy")).json(), /该项目有在途任务/);
-    await verifyTuiCommands(connection, project, env);
+    await verifyTuiCommands(connection, project, env, steerGate.resolve);
+    assert.equal(steeredRequests, 1);
     assert.match(await command("/model list"), /mock-model-2/);
     assert.equal(await command("/model use mock-model-2"), "主控模型已切换为 mock-model-2");
     assert.equal((await snapshot()).model, "mock-model-2");
@@ -280,6 +392,12 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     const completed = await snapshot();
     assert.equal(completed.pendingApprovals, 0);
     assert.equal(completed.tasks.filter((task) => task.title === "了解项目用途").length, 1);
+    const projectUpdate = connection.snapshot(AbortSignal.timeout(5000), completed.chatRevision);
+    assert.equal(await (await call("chat", "切换到 ALPHA", "select-alpha")).json(), "现在在「alpha」了。");
+    assert.ok((await projectUpdate).chatRevision! > completed.chatRevision);
+    assert.equal((await snapshot()).currentProjectId, projectId);
+    assert.equal(await (await call("chat", "切换到 " + naturalProject, "select-path")).json(), "现在在「示例数据项目」了。");
+    assert.equal((await snapshot()).currentProjectId, opening.project.id);
     assert.equal(latestControllerModel, "mock-model-2");
     assert.equal(taskModel, "mock-model-2");
     assert.equal((await fetch(base + "/state")).status, 403);
@@ -368,6 +486,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     assert.equal(await newConnection.call({ action: "stop", value: stopRestarted.confirmation }), true);
     await until(async () => !await fs.stat(endpointFile).catch(() => null));
   } finally {
+    steerGate.resolve();
     gate.resolve();
     mainGate.resolve();
     if (first && first.exitCode === null && first.signalCode === null) first.kill();
@@ -395,7 +514,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
   }
 });
 
-async function verifyTuiCommands(connection: SuperagentConnection, cwd: string, env: NodeJS.ProcessEnv) {
+async function verifyTuiCommands(connection: SuperagentConnection, cwd: string, env: NodeJS.ProcessEnv, finishSteeredStep: () => void) {
   const initial = await connection.snapshot();
   const task = initial.tasks?.find((item) => item.title === "整理文件");
   assert.ok(task);
@@ -464,6 +583,37 @@ async function verifyTuiCommands(connection: SuperagentConnection, cwd: string, 
     await submit("/queue", "没有排队提示");
     stdin.write("\x1b");
     await until(() => !frame.includes("没有排队提示"));
+    await submit("先详细解释这个工作流", "正在详细解释");
+    assert.doesNotMatch(frame, /队列>|\/guide/u);
+    stdin.write("改成一句话就行");
+    await see("改成一句话就行");
+    stdin.write("\r");
+    await see("收到补充，等当前步骤结束");
+    await see(/[\u2800-\u28ff] 你 · 改成一句话就行/u);
+    stdin.write("记得保留关键数字");
+    await see("记得保留关键数字");
+    stdin.write("\r");
+    await see(/[\u2800-\u28ff] 你 · 记得保留关键数字/u);
+    const visible = frame.split("\n");
+    const replyRow = visible.findIndex((row) => row.includes("正在详细解释"));
+    const firstGuideRow = visible.findIndex((row) => row.includes("你 · 改成一句话就行"));
+    const secondGuideRow = visible.findIndex((row) => row.includes("你 · 记得保留关键数字"));
+    assert.ok(replyRow >= 0 && replyRow < firstGuideRow && firstGuideRow < secondGuideRow, frame);
+    const waiting = await connection.snapshot();
+    assert.equal(waiting.pending?.prompt, "先详细解释这个工作流");
+    assert.equal(waiting.pending?.steering, true);
+    assert.deepEqual(waiting.pending?.guidance, ["改成一句话就行", "记得保留关键数字"]);
+    assert.doesNotMatch(frame, /一句话就讲清/u);
+    finishSteeredStep();
+    await see("一句话就讲清。");
+    const guided = await connection.snapshot();
+    assert.equal(guided.pending, null);
+    assert.ok(!guided.tasks?.some((item) => item.title === "不应派发"));
+    assert.deepEqual(guided.conversation.filter((entry) => entry.role === "user" &&
+      ["改成一句话就行", "记得保留关键数字"].includes(entry.content)).map(({ content }) => content),
+    ["改成一句话就行", "记得保留关键数字"]);
+    assert.doesNotMatch(frame, /[\u2800-\u28ff] 你 ·/u);
+    assert.doesNotMatch(frame, /已排队|运行时错误/u);
     stdin.write("/exit");
     await see("/exit");
     stdin.write("\r");

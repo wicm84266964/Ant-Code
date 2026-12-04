@@ -19,6 +19,37 @@ const session = await createSession({
   mode: "interactive", hooksTrusted: false
 });
 
+test("the model picker jumps channels and submits the channel of a shared model", async () => {
+  const first = { id: "first", label: "第一渠道" };
+  const second = { id: "second", label: "第二渠道" };
+  const model = { id: "shared/model", label: "shared/model", description: "", thinking: false, contextTokens: null };
+  const calls: LocalCall[] = [];
+  const state: LocalSnapshot = {
+    model: model.id, modelProviderId: first.id, conversation: [],
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false
+  };
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    if (call.action === "models") return {
+      current: model.id, currentProvider: first,
+      models: [{ ...model, provider: first }, { ...model, id: "first-only", provider: first }, { ...model, provider: second }]
+    };
+    if (call.action === "select-provider-model") return model.id;
+  });
+  try {
+    terminal.stdin.write("/model\r");
+    await until(() => terminal.frame.includes("> 第一渠道 · shared/model"));
+    terminal.stdin.write("\x1b[C");
+    await until(() => terminal.frame.includes("> 第二渠道 · shared/model"));
+    assert.match(terminal.frame, /\* 第一渠道 · shared\/model/u);
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("主控模型已切换为 shared/model · second"));
+    assert.deepEqual(calls, [{ action: "models" }, { action: "select-provider-model", id: "second", value: model.id }]);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("scrolling to the top loads the previous main-chat page", async () => {
   const calls: LocalCall[] = [];
   const state: LocalSnapshot = {
@@ -35,7 +66,7 @@ test("scrolling to the top loads the previous main-chat page", async () => {
     await until(() => calls.length > 0).catch(() => assert.fail("向上滚动未请求历史页面。"));
     terminal.stdin.write("\x1b[6~");
     await until(() => terminal.frame.includes("前一页的旧决定") && terminal.frame.includes("近期消息")).catch(() => assert.fail(terminal.frame));
-    assert.deepEqual(calls, [{ action: "history-page", value: "1" }]);
+    assert.deepEqual(calls, [{ action: "history-page", value: "1", historyLimit: 25 }]);
     assert.ok(terminal.point("前一页的旧决定").y < terminal.point("近期消息").y);
   } finally {
     terminal.app.unmount();

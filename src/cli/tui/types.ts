@@ -1,4 +1,4 @@
-import type { LabModel } from "../../model-gateway/models.ts";
+import type { ControllerModelOption } from "../../superagent/local-protocol.ts";
 import type { AgentSession, SessionMessage } from "../../core/session.ts";
 import type { TuiLine } from "./format.ts";
 import type { TextSelection } from "./transcript-selection.ts";
@@ -314,6 +314,7 @@ export type TuiStreamState = {
   thinkingVisible: boolean;
   thinkingRedacted: boolean;
   text: string;
+  guidance?: string[];
   tools: TuiStreamTool[];
   stopReason: string | null;
 };
@@ -433,7 +434,7 @@ export type TuiUiState = {
   transcriptSelection: TextSelection | null;
   messageActionIndex: number;
   terminalSize: TuiTerminalSize;
-  modelOptions: Array<Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens">>;
+  modelOptions: ControllerModelOption[];
 };
 
 export type RunTuiOptions = {

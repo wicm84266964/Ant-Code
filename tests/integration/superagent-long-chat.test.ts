@@ -16,15 +16,25 @@ test("long main chat restores its tail, compacts to a smaller budget and searche
   const env = { LAB_AGENT_HOME: directory };
   const policy = { enabled: true };
   const saved = await openControllerConversation(directory, policy, env);
-  for (let turn = 1; turn <= 25; turn++) {
+  for (let turn = 1; turn <= 31; turn++) {
     await saved.begin({ role: "user", content: turn === 1 ? "已确认：北斗校验项目使用三组数据。" : "第 " + turn + " 轮 " + "x".repeat(750) });
     await saved.finish({ role: "assistant", content: "记录完毕 " + turn });
   }
   const restored = await openControllerConversation(directory, policy, env);
   assert.equal(restored.id, saved.id);
-  assert.equal(restored.recent.length, 40);
-  assert.equal(restored.before, 10);
-  assert.equal((await restored.page(restored.before)).messages[0].id, 1);
+  assert.equal(restored.recent.length, 25);
+  assert.equal(restored.before, 37);
+  const previous = await restored.page(restored.before, 25);
+  assert.equal(previous.messages.length, 25);
+  assert.equal(previous.before, 12);
+  assert.equal((await restored.page(previous.before, 25)).messages[0].id, 1);
+  assert.equal(previous.messages.at(-1)?.id, restored.before);
+  assert.equal(restored.recent[0].id, 38);
+  assert.equal((await restored.page()).messages.length, 40);
+  assert.equal(restored.contextMessages.length, 62);
+  assert.equal(restored.contextMessages[0].id, 1);
+  const messageContents = ({ contextMessages }: typeof saved) => contextMessages.map(({ id, role, content }) => ({ id, role, content }));
+  assert.deepEqual(messageContents(restored), messageContents(saved));
 
   const requests: Record<string, unknown>[] = [];
   const mock = http.createServer(async (request, response) => {
@@ -56,12 +66,28 @@ test("long main chat restores its tail, compacts to a smaller budget and searche
   const { createLabModelGateway } = await import("../../src/model-gateway/client.ts");
   const system = { role: "system", content: "协助用户" };
   const turn = [{ role: "user", content: "继续上次的验证" }];
+  const fullContext = await prepareControllerHistory({ history: restored, gateway: createLabModelGateway(config),
+    budget: controllerPromptBudget(config, []), system, turn });
+  assert.equal(fullContext.length, 62);
+  assert.equal(fullContext[0].content, restored.contextMessages[0].content);
+  assert.equal(requests.length, 0);
   const context = await prepareControllerHistory({ history: restored, gateway: createLabModelGateway(small), budget, system, turn,
-    onError: () => assert.fail("mock compaction should succeed") });
+    onCompactionSaveError: () => assert.fail("compaction should be saved") });
   assert.ok(budget.fits([system, ...context, ...turn]));
   assert.ok(context.length < 24);
   assert.match(restored.summary?.text ?? "", /三组数据/);
-  assert.ok((restored.summary?.through ?? 0) > 0);
+  assert.equal(requests.length, 1);
+  const through = restored.summary?.through ?? 0;
+  assert.ok(through > 0);
+  assert.equal(restored.contextMessages[0].id, through + 1);
+  const reopened = await openControllerConversation(directory, policy, env);
+  assert.deepEqual(reopened.summary, restored.summary);
+  assert.equal(reopened.contextMessages[0].id, through + 1);
+  assert.equal(reopened.recent.length, 25);
+  const afterRestart = await prepareControllerHistory({ history: reopened, gateway: createLabModelGateway(small), budget, system, turn,
+    onCompactionSaveError: () => assert.fail("compaction should be saved") });
+  assert.deepEqual(afterRestart, context);
+  assert.equal(requests.length, 1);
 
   const controller = await createSuperagent({ directory, env: configured, notify() {} });
   assert.match(await controller.chat("还记得我们怎么决定的吗"), /三组数据/);
@@ -73,6 +99,59 @@ test("long main chat restores its tail, compacts to a smaller budget and searche
   assert.equal(cleared.summary, undefined);
   assert.deepEqual(await cleared.search("北斗校验"), []);
   await controller.close();
+});
+
+test("main chat keeps a reusable history prefix beyond 50 messages until it reaches the configured budget", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ant-main-chat-cache-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const env = { LAB_AGENT_HOME: directory };
+  const history = await openControllerConversation(directory, { enabled: true }, env);
+  for (let turn = 1; turn <= 29; turn++) {
+    await history.begin({ role: "user", content: `question ${turn}` });
+    await history.finish({ role: "assistant", content: `answer ${turn}` });
+  }
+
+  let summaryRequests = 0;
+  const requests: Array<{
+    messages: Array<{ role: string; content: string }>; affinity?: string; includeUsage?: boolean;
+  }> = [];
+  const mock = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (body.stream) {
+      requests.push({ messages: body.messages, affinity: String(request.headers["x-session-affinity"] ?? ""),
+        includeUsage: body.stream_options?.include_usage });
+    } else {
+      summaryRequests += 1;
+    }
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ id: "chatcmpl-cache-test",
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: body.stream ? "OK" : "Earlier fixture summary" } }] }));
+  });
+  await new Promise<void>((resolve) => mock.listen(0, "127.0.0.1", resolve));
+  t.after(() => { mock.closeAllConnections(); mock.close(); });
+  const address = mock.address();
+  assert.ok(address && typeof address === "object");
+  const configured = { ...env, LAB_MODEL_GATEWAY_URL: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+    LAB_MODEL_GATEWAY_PROTOCOL: "openai-chat", LAB_AGENT_MODEL: "mock-model" };
+  const controller = await createSuperagent({ directory, env: configured, notify() {} });
+  t.after(() => controller.close());
+  for (let reply = 1; reply <= 4; reply++) await controller.chat(`continuation ${reply}`);
+
+  assert.equal(summaryRequests, 0);
+  assert.equal(requests.length, 4);
+  for (const [index, next] of requests.entries()) {
+    assert.equal(next.messages[1].content, "question 1");
+    assert.equal(next.messages.length, 60 + index * 2);
+    if (index === 0) continue;
+    const previous = requests[index - 1];
+    assert.equal(previous.affinity, controller.conversationId);
+    assert.equal(next.affinity, previous.affinity);
+    assert.equal(next.includeUsage, true);
+    assert.deepEqual(next.messages.slice(0, previous.messages.length), previous.messages);
+  }
+  assert.equal((await controller.searchHistory("#1")).some(({ content }) => content === "question 1"), true);
 });
 
 test("a partially completed unregistration recovers from project state without running again", async (t) => {

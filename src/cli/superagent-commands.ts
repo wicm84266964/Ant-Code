@@ -3,7 +3,7 @@ import { listSuperagentCommands } from "../commands/registry.ts";
 import { parseSlashCommand } from "../commands/parser.ts";
 import { taskStatusLabel } from "../superagent/controller.ts";
 import type { SuperagentConnection } from "../superagent/local-client.ts";
-import type { ChatHistoryPage, ChatMessage, ControllerModelCatalog, SuperagentPermissions } from "../superagent/local-protocol.ts";
+import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type ControllerModelCatalog, type SuperagentPermissions } from "../superagent/local-protocol.ts";
 import { executionModeLabel } from "../superagent/routing.ts";
 import type { ProjectRegistration, ProjectTask } from "../superagent/state.ts";
 import { normalizeQuestionPrompt } from "./tui/format.ts";
@@ -17,7 +17,7 @@ export function projectOpenedText(project: ProjectRegistration, readonly?: boole
 export async function sendSuperagentInput(
   connection: SuperagentConnection,
   input: string,
-  options: { cwd: string; permissions: SuperagentPermissions; id: string; onProjectOpened?: (project: ProjectRegistration) => void }
+  options: { cwd: string; permissions: SuperagentPermissions; id: string; steer?: boolean; onProjectOpened?: (project: ProjectRegistration) => void }
 ) {
   const token = input.match(/^\/[^\s]+/u)?.[0]?.toLowerCase();
   const argument = token ? input.slice(token.length).trim() : "";
@@ -29,6 +29,13 @@ export async function sendSuperagentInput(
       return `主控${state.stopping ? "正在关闭" : state.pending ? "回复中" : "就绪"} · 项目 ${state.projectCount ?? (await connection.call<ProjectRegistration[]>({ action: "projects" })).length} · 在途任务 ${state.activeTasks} · 待审批 ${state.pendingApprovals}`;
     }
     case "/model": {
+      const [qualified, channel, model] = /^use\s+--channel(?:\s+(\S+)(?:\s+([\s\S]+))?)?$/iu.exec(argument) ?? [];
+      if (qualified) {
+        if (!channel || !model) throw new Error("用法 /model use --channel <渠道 ID> <模型名>。");
+        const selected = await connection.call<string>(
+          { action: "select-provider-model", id: channel, value: model }, AbortSignal.timeout(5000));
+        return `主控模型已切换为 ${selected} · ${channel}`;
+      }
       const args = parseSlashCommand(input)?.args ?? [];
       const verb = args[0]?.toLowerCase();
       if (verb === "use" && args.length === 1) throw new Error("用法 /model use <模型名>。");
@@ -37,8 +44,15 @@ export async function sendSuperagentInput(
         const selected = await connection.call<string>({ action: "select-model", value: name }, AbortSignal.timeout(5000));
         return "主控模型已切换为 " + selected;
       }
-      const { current, models } = await connection.call<ControllerModelCatalog>({ action: "models" }, AbortSignal.timeout(5000));
-      return ["主控模型 " + current, ...models.map(({ id, label }) => id + (label === id ? "" : " · " + label))].join("\n");
+      const { current, currentProvider, models } = await connection.call<ControllerModelCatalog>({ action: "models" }, AbortSignal.timeout(5000));
+      const lines = [`主控模型 ${current}${currentProvider ? " · " + currentProvider.label : ""}`];
+      for (const [index, { id, label, provider }] of models.entries()) {
+        if (provider && provider.id !== models[index - 1]?.provider?.id) {
+          lines.push("", provider.label === provider.id ? provider.id : `${provider.label}（${provider.id}）`);
+        }
+        lines.push(id + (label === id ? "" : " · " + label));
+      }
+      return lines.join("\n");
     }
     case "/memory": {
       const [action = "list", ...rest] = argument ? argument.split(/\s+/u) : [];
@@ -55,7 +69,8 @@ export async function sendSuperagentInput(
       if (argument === "clear") return "输入 /history clear confirm 确认清除主控聊天和摘要。";
       const before = /^before\s+(\d+)$/u.exec(argument)?.[1];
       const page = !argument || before
-        ? await connection.call<ChatHistoryPage>({ action: "history-page", value: before }, AbortSignal.timeout(5000)) : null;
+        ? await connection.call<ChatHistoryPage>({ action: "history-page", value: before,
+          historyLimit: options.onProjectOpened ? TUI_CHAT_PAGE_SIZE : undefined }, AbortSignal.timeout(5000)) : null;
       const rows = page?.messages ?? await connection.call<ChatMessage[]>({ action: "history-search", value: argument }, AbortSignal.timeout(10000));
       return [
         ...rows.map(({ id, role, content }) => `#${id} ${role === "user" ? "你" : "主控"}\n${content}`),
@@ -145,7 +160,7 @@ export async function sendSuperagentInput(
     default:
       if (input.startsWith("/")) throw new Error("当前主控不支持该命令。输入 /help 查看可用命令。");
       return connection.call<string>({ action: "chat", value: input, id: options.id, permissions: options.permissions,
-        awaitProjectAuthorization: Boolean(options.onProjectOpened) });
+        steer: options.steer, awaitProjectAuthorization: Boolean(options.onProjectOpened) });
   }
 }
 

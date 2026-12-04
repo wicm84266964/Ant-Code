@@ -306,7 +306,7 @@ export function useTuiAppCore(props: TuiAppProps) {
     const pending = controllerSnapshot.pending;
     const text = stripVTControlCharacters(pending?.text ?? "");
     setStream(pending ? initialStream({ active: true, messageId: pending.id,
-      phase: text ? "answering" : "starting", text }) : initialStream());
+      phase: text ? "answering" : "starting", text, guidance: pending.guidance?.map(stripVTControlCharacters) }) : initialStream());
     setEntries((previous) => limitTranscriptEntries(mergeSuperagentEntries(previous, controllerSnapshot), MAX_ENTRIES));
   }, [controllerSnapshot]);
   const [commandPanelOffset, setCommandPanelOffset] = useState(0);
@@ -854,7 +854,7 @@ export function useTuiAppCore(props: TuiAppProps) {
     previousEntriesRef.current = entries;
     if (entries === previous) return;
 
-    const isChatEntry = (entry: TuiEntry) => entry.id && entry.id !== "controller-chat-pending" &&
+    const isChatEntry = (entry: TuiEntry) => entry.id && !entry.id.startsWith("controller-chat-pending") &&
       (entry.kind === "user" || entry.kind === "assistant");
     const lastChat = previous.slice().reverse().find(isChatEntry);
     const newReply = entries.slice().reverse().find((entry) => entry.kind === "assistant" && entry.id && entry.body);
@@ -869,13 +869,14 @@ export function useTuiAppCore(props: TuiAppProps) {
       setTranscriptOffset(before.offset + after.totalRows - before.totalRows);
       return;
     }
+    if (current.stream?.active && entries.some((entry) => entry.id?.startsWith("controller-chat-pending"))) return;
     transcriptAnchorRef.current = newReply.id;
     setTranscriptAnchorId(newReply.id);
   }, [entries, setTranscriptOffset]);
 
   useLayoutEffect(() => {
     setStreamOffset(null);
-  }, [stream.messageId, setStreamOffset]);
+  }, [stream.messageId, stream.guidance?.length, setStreamOffset]);
 
   useEffect(() => {
     if (commandPanel?.kind !== "queue") {
