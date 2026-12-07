@@ -4,6 +4,10 @@
 
 ## 2.1.6 - 2026-12-07
 
+北京时间 20:12:07 发布稳定版 [v2.1.6](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.6)。版本经 [PR #116](https://github.com/wicm84266964/Ant-Code/pull/116) 合并，标签指向 `7097bb43b5f56cb7c05dd2f219874c208a47bf07`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47814825562)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47815812423) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47817586624) 均通过。
+
+正式仓 Windows 完整发布验证通过；主分支 Linux CI 单元与集成测试共 1,685 项，1,676 项通过、9 项跳过、0 项失败；47 项 Dashboard 浏览器测试全部通过。跨仓校验覆盖 24 个字节一致文件和 1 项审阅差异。
+
 - SuperAgent 时间轴和右侧任务历史按需翻页；任务和子智能体详情支持右键返回。
 - 主控回复、任务完成汇报和克隆体定时任务汇报可流式显示。
 - SuperAgent 后台保留本地运行日志和 Node 原生错误报告，便于排查异常退出。
