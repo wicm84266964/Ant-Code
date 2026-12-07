@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isSea } from "node:sea";
 import { withFileMutationLock } from "../storage/durable-file.ts";
 import { SERVICE_FLAG, SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalEndpoint, type LocalSnapshot } from "./local-protocol.ts";
+import { openServiceLog, SERVICE_LOG } from "./service-diagnostics.ts";
 
 export type SuperagentConnection = ReturnType<typeof createConnection>;
 
@@ -22,10 +23,17 @@ export async function connectSuperagent(env: NodeJS.ProcessEnv) {
     if (current) return current.connection;
 
     const args = isSea() ? [SERVICE_FLAG] : [path.resolve(process.argv[1]), SERVICE_FLAG];
-    const child = spawn(process.execPath, args, { cwd: directory, env, detached: true, windowsHide: true, stdio: "ignore" });
+    const log = await openServiceLog(directory);
+    let child;
     let failure: Error | undefined;
-    child.on("error", (error) => { failure = error; });
-    child.unref();
+    try {
+      child = spawn(process.execPath, args, { cwd: directory, env, detached: true, windowsHide: true,
+        stdio: ["ignore", "ignore", log.fd] });
+      child.on("error", (error) => { failure = error; });
+      child.unref();
+    } finally {
+      await log.close().catch(() => {});
+    }
     while (Date.now() < deadline) {
       if (failure) throw failure;
       const candidate = await probe(endpointFile);
@@ -33,7 +41,7 @@ export async function connectSuperagent(env: NodeJS.ProcessEnv) {
       if (child.exitCode !== null) break;
       await delay(80);
     }
-    throw new Error("无法启动 SuperAgent 后台。请检查本机配置，或等待正在关闭的后台退出后重试。");
+    throw new Error(`无法启动 SuperAgent 后台。诊断日志：${path.join(directory, SERVICE_LOG)}`);
   }, { timeoutMs: 16000, staleMs: 500 });
 }
 
@@ -50,7 +58,7 @@ function createConnection(endpoint: LocalEndpoint) {
     const result = await response.json();
     if (!response.ok) {
       if (result?.error === "未知操作。" && call && (call.action.startsWith("clone-") ||
-          ["models", "select-model", "select-provider-model", "memory", "unregister", "history-page", "history-search", "history-clear", "child-task-parents", "file-task-parents"].includes(call.action))) {
+          ["models", "select-model", "select-provider-model", "memory", "unregister", "history-page", "history-search", "history-clear", "child-task-parents", "file-task-parents", "task-history-page"].includes(call.action))) {
         throw new Error("当前后台版本不支持此命令。请在 TUI 右上角关闭主控并确认，再重新启动 Ant Code。");
       }
       throw new Error(result?.error ?? "SuperAgent 后台请求失败。");

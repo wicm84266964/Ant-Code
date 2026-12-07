@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process, { stdin as input, stdout as output } from "node:process";
+import { stripVTControlCharacters } from "node:util";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, render, useApp, useInput, useStdin, useStdout } from "ink";
 import { parseSlashCommand } from "../../commands/parser.ts";
@@ -15,6 +16,7 @@ import { runSubagent } from "../../agents/runner.ts";
 import { runSlashCommand } from "../../commands/runtime.ts";
 import { clearSessionContext, compactSessionContextWithModel, summarizeContextWindow } from "../../core/context-window.ts";
 import { createInitialEventState, reduceAntEvent } from "../../core/event-reducer.ts";
+import { redactText } from "../../core/events.ts";
 import { createSession, runSessionTurn, type AgentSession, type SessionMessage } from "../../core/session.ts";
 import type { SubagentResult } from "../../agents/runner.ts";
 import type { TuiLine } from "./format.ts";
@@ -104,7 +106,7 @@ import {
   shouldUseScrollbackMode,
   topPopover
 } from "./interaction.ts";
-import { resolveScrollTarget, resolveTuiFrame } from "./layout.ts";
+import { contains, resolveScrollTarget, resolveTuiFrame } from "./layout.ts";
 import {
   createCompactPanel,
   createContextPanel,
@@ -233,6 +235,9 @@ import {
   trailingRawShiftTabInput
 } from "./terminal-mode.ts";
 import { useTuiAppCore } from "./app-core.ts";
+import { taskStatusLabel } from "../../superagent/controller.ts";
+import { TUI_CHAT_PAGE_SIZE, type TaskHistoryPage } from "../../superagent/local-protocol.ts";
+import { superagentChatEntries } from "./superagent.ts";
 import type { TuiQueuedPrompt } from "./types.ts";
 
 export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
@@ -471,6 +476,20 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     setCommandPanel(panel);
     setCommandPanelOffset(0);
   }, []);
+
+  const closeCommandPanel = useCallback((current: TuiUiState) => {
+    const waitingTurn = current.commandPanel?.projectAuthorizationTurnId;
+    if (waitingTurn) s.controller?.cancelProjectAuthorization(waitingTurn);
+    const parent = current.commandPanel?.returnTo;
+    setCommandPanel(parent?.panel ?? null);
+    setCommandPanelOffset(parent?.offset ?? 0);
+    s.transcriptDragRef.current = null;
+    s.setTranscriptSelection(null);
+    setSelectedEntryId(null);
+    setSelectedEntryHighlightUntil(0);
+    setMessageActionIndex(0);
+    s.setClipboardFeedback("");
+  }, [s]);
 
   const clearTransientEntrySelection = useCallback(() => {
     setSelectedEntryId((value) => {
@@ -1126,6 +1145,27 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     if (!current.startupConfirmed || !current.trusted) {
       return false;
     }
+    if (event.button === 2) {
+      if (kind !== "press" || !s.controller || current.pendingApproval || current.pendingQuestion || current.modelPickerOpen) return false;
+      if (current.commandPanel) {
+        const reader = current.commandPanel.controllerReader;
+        const fromTimeline = current.commandPanel.returnTo?.panel.timeline;
+        if ((!reader && !fromTimeline && !current.commandPanel.taskHistory) || reader?.kind === "approval" || current.commandPanel.dialog === "confirm") return false;
+        closeCommandPanel(current);
+      } else {
+        const frame = frameForState(current);
+        const sidebar = frame.wide ? frame.regions.side : current.controllerSidebarOpen ? frame.regions.body : null;
+        if (!contains(sidebar, event) || !s.controller.backSidebar()) return false;
+        s.setSelectedSideTaskId(null);
+      }
+      s.scrollBarDragRef.current = null;
+      s.sideTaskPressRef.current = null;
+      s.detailPressRef.current = false;
+      s.lastSideTaskClickRef.current = null;
+      s.setHoveredAction(null);
+      s.setPressedAction(null);
+      return true;
+    }
     const detail = isSelectableDetail(current.commandPanel);
     const close = detail ? s.selectionSurfacesRef.current[0]?.closeControl : undefined;
     const x = Number(event.x);
@@ -1249,12 +1289,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     if (detailPress) {
       s.detailPressRef.current = false;
       if (kind === "release" && control) {
-        const waitingTurn = current.commandPanel?.projectAuthorizationTurnId;
-        if (waitingTurn) s.controller?.cancelProjectAuthorization(waitingTurn);
-        setCommandPanel(null);
-        setCommandPanelOffset(0);
-        setSelectedEntryId(null);
-        s.setClipboardFeedback("");
+        closeCommandPanel(current);
       }
       return true;
     }
@@ -1283,16 +1318,95 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         }
         return true;
       }
-      if (action === "timeline") {
-        openCommandPanel({ kind: "side-detail", title: "会话时间轴", lines: timelineLines(current.entries),
-          actions: [{ label: "[最新]", kind: "transcript-jump", value: "" }] });
+      if (action === "timeline" && s.controller) {
+        const { conversationId, conversation, historyBefore } = s.controller.snapshot;
+        const entries = superagentChatEntries(conversation, conversationId).slice(-TUI_CHAT_PAGE_SIZE);
+        const end = (historyBefore ?? 0) + conversation.length;
+        openCommandPanel(timelinePanel({ conversationId, end, latestEnd: end, before: end - entries.length || null, entries }));
+        return true;
+      }
+      if (action === "timeline-page" && s.controller) {
+        const timeline = current.commandPanel?.timeline;
+        if (!timeline || timeline.loading) return true;
+        const end = value === "older" ? timeline.before : Math.min(timeline.latestEnd, timeline.end + TUI_CHAT_PAGE_SIZE);
+        if (end === null || end === timeline.end) return true;
+        const loading = { ...timeline, loading: true };
+        setCommandPanel((panel) => panel?.timeline === timeline ? { ...panel, timeline: loading, footer: "正在读取…" } : panel);
+        void (async () => {
+          try {
+            const page = await s.controller?.readHistoryPage(end);
+            if (!page) throw new Error("无法读取聊天历史。");
+            if (page.conversationId !== timeline.conversationId) throw new Error("主控历史已切换，请重新打开时间轴。");
+            const entries = superagentChatEntries(page.messages, page.conversationId);
+            const visibleTimeline = stateRef.current.commandPanel?.timeline;
+            if (visibleTimeline === loading || visibleTimeline === timeline) setCommandPanelOffset(0);
+            setCommandPanel((panel) => panel?.timeline === loading
+              ? timelinePanel({ ...timeline, end, before: page.before, entries }) : panel);
+          } catch (error) {
+            const footer = error instanceof Error ? stripVTControlCharacters(redactText(error.message)).replace(/\s+/gu, " ") : "无法读取聊天历史。";
+            setCommandPanel((panel) => panel?.timeline === loading ? { ...panel, timeline, footer } : panel);
+          }
+        })();
+        return true;
+      }
+      if ((action === "controller-task-history" || action === "controller-task-page") && s.controller) {
+        const panel = current.commandPanel;
+        const history = panel?.taskHistory;
+        if (history?.loading) return true;
+        const opening = action === "controller-task-history";
+        const newer = value === "newer";
+        if (!opening && !history) return true;
+        if (!opening && newer && history?.cursors.length === 1) {
+          closeCommandPanel(current);
+          return true;
+        }
+        const previous = history?.cursors ?? [];
+        const cursor = opening ? value : newer ? previous.at(-2) : value === "retry" ? previous.at(-1) : history?.before;
+        if (!cursor) return true;
+        const cursors = opening ? [cursor] : newer ? previous.slice(0, -1) : value === "retry" ? previous : [...previous, cursor];
+        const cloneId = opening && panel?.controllerReader?.kind === "clone" ? panel.controllerReader.id : history?.cloneId;
+        const returnTo = opening && cloneId && panel ? { panel, offset: current.commandPanelOffset } : panel?.returnTo;
+        const loading = { cloneId, cursors, before: null, loading: true };
+        const title = opening ? cloneId ? panel?.title + " · 任务历史" : "分身任务历史" : panel?.title;
+        if (opening) openCommandPanel({ kind: "side-detail", title, returnTo, taskHistory: loading, lines: [line("正在读取…", true)] });
+        else setCommandPanel((visible) => visible?.taskHistory === history ? { ...visible, taskHistory: loading, footer: "正在读取…" } : visible);
+        const controller = s.controller;
+        void (async () => {
+          try {
+            const page = await controller.readTaskHistoryPage(cursor, cloneId);
+            if (stateRef.current.commandPanel?.taskHistory === loading) setCommandPanelOffset(0);
+            setCommandPanel((visible) => visible?.taskHistory === loading
+              ? taskHistoryPanel(visible, { ...loading, before: page.before, loading: false }, page) : visible);
+          } catch (error) {
+            const message = error instanceof Error ? stripVTControlCharacters(redactText(error.message)).replace(/\s+/gu, " ") : "无法读取任务历史。";
+            setCommandPanel((visible) => visible?.taskHistory === loading ? (opening
+              ? { ...visible, taskHistory: { ...loading, loading: false }, lines: [line(message)],
+                actions: [{ label: "[重试]", kind: "controller-task-page", value: "retry" },
+                  { label: "[较新]", kind: "controller-task-page", value: "newer" }] }
+              : { ...visible, taskHistory: history, footer: message }) : visible);
+          }
+        })();
         return true;
       }
       if (action === "transcript-jump") {
+        const panel = current.commandPanel;
+        const timeline = panel?.timeline;
+        if (timeline?.loading) return true;
+        if (panel && timeline && value && timeline.conversationId !== s.controller?.snapshot.conversationId) {
+          setCommandPanel({ ...panel, footer: "主控历史已切换，请重新打开时间轴。" });
+          return true;
+        }
         const next = { ...current, commandPanel: null };
         const width = frameForState(next).mainWidth;
         const offset = value ? transcriptEntryOffset(transcriptEntriesWithThinkingVisibility(current.entries, current.thinkingVisible),
           width, current.detailMode, value) : 0;
+        if (offset === null && timeline && panel) {
+          const entry = timeline.entries.find(({ id }) => id === value);
+          if (entry) openCommandPanel({ kind: "side-detail", title: entry.timelineLabel ?? entry.title,
+            returnTo: { panel, offset: current.commandPanelOffset },
+            lines: [line(entry.body ?? "", false, undefined, { markdown: {} })] });
+          return true;
+        }
         setCommandPanel(null);
         setCommandPanelOffset(0);
         if (offset !== null) setTranscriptOffset(offset);
@@ -1351,10 +1465,12 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         }
         s.lastSideTaskClickRef.current = null;
         if (action === "controller-task") s.setSelectedSideTaskId(null);
-        if (action === "controller-project" || action === "controller-task" || action === "controller-tab" ||
-            action === "controller-clones") setSideOffset(0);
-        if (!detail) setCommandPanelOffset(0);
-        void s.controller.select(action, value);
+        if (action === "controller-project") setSideOffset(0);
+        const returnTo = action === "controller-clone-task" && current.commandPanel &&
+          (current.commandPanel.controllerReader?.kind === "clone" || current.commandPanel.taskHistory)
+          ? { panel: current.commandPanel, offset: current.commandPanelOffset } : undefined;
+        if (!detail || returnTo) setCommandPanelOffset(0);
+        void s.controller.select(action, value, returnTo);
         return true;
       }
       if (action !== "task") {
@@ -1426,7 +1542,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     }
     s.setTranscriptSelection(null);
     return true;
-  }, [openAgentTaskLivePanel, props.env, s]);
+  }, [closeCommandPanel, openAgentTaskLivePanel, openCommandPanel, props.env, s]);
 
   const applyRawDraftOperations = useCallback((operations: Array<{ type?: string; text?: string }> = [], current: TuiUiState = stateRef.current) => {
     const actionable = operations.filter((operation) => operation.type !== "ignore");
@@ -1472,6 +1588,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     addEntry,
     updateEntryById,
     openCommandPanel,
+    closeCommandPanel,
     clearTransientEntrySelection,
     openLogsPanel,
     cyclePermissionMode,
@@ -1503,14 +1620,31 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   };
 }
 
-function timelineLines(entries: readonly TuiEntry[]): TuiLine[] {
-  const rows = entries.flatMap((entry) => {
-    if (!entry.id || !["user", "assistant", "agent", "question"].includes(entry.kind ?? "")) return [];
-    const label = entry.kind === "user" ? "你" : entry.timelineLabel ?? (entry.kind === "assistant" ? "Ant Code" : entry.title ?? "任务");
+function timelinePanel(timeline: NonNullable<TuiCommandPanel["timeline"]>): TuiCommandPanel {
+  const page = 1 + Math.floor((timeline.latestEnd - timeline.end) / TUI_CHAT_PAGE_SIZE);
+  const actions: NonNullable<TuiCommandPanel["actions"]> = [{ label: "[最新]", kind: "transcript-jump", value: "" }];
+  if (timeline.end < timeline.latestEnd) actions.push({ label: "[较新]", kind: "timeline-page", value: "newer" });
+  if (timeline.before !== null) actions.push({ label: "[更早]", kind: "timeline-page", value: "older" });
+  const lines = timeline.entries.map((entry) => {
+    const label = entry.timelineLabel ?? entry.title;
     const summary = entry.body?.trim().replace(/\s+/gu, " ");
-    return [line("● " + label + (summary && !entry.timelineLabel ? " · " + truncate(summary, 100) : ""), false, "cyan", {
-      sidebarAction: { kind: "transcript-jump", value: entry.id },
-    })];
+    return line("● " + label + (summary && !entry.timelineLabel ? " · " + truncate(summary, 100) : ""), false, "cyan", {
+      sidebarAction: { kind: "transcript-jump", value: entry.id ?? "" },
+    });
   });
-  return rows.length ? rows : [line("暂无会话记录", true)];
+  return { kind: "side-detail", title: "会话时间轴", subtitle: `第 ${page} 页`, timeline, actions,
+    lines: lines.length ? lines : [line("暂无会话记录", true)] };
+}
+
+function taskHistoryPanel(panel: TuiCommandPanel, taskHistory: NonNullable<TuiCommandPanel["taskHistory"]>, page: TaskHistoryPage): TuiCommandPanel {
+  const actions: NonNullable<TuiCommandPanel["actions"]> = [{ label: "[较新]", kind: "controller-task-page", value: "newer" }];
+  if (page.before) actions.push({ label: "[更早]", kind: "controller-task-page", value: "older" });
+  const lines = page.tasks.map((task) => line([
+    stripVTControlCharacters(task.title ?? task.project ?? "任务 " + task.id.slice(0, 8)).replace(/\s+/gu, " "),
+    ...(!taskHistory.cloneId && task.project ? [stripVTControlCharacters(task.project).replace(/\s+/gu, " ")] : []),
+    taskStatusLabel(task.status),
+    new Date(task.createdAt).toLocaleString(),
+  ].join(" · "), false, "cyan", { sidebarAction: { kind: "controller-clone-task", value: task.id } }));
+  return { ...panel, subtitle: `第 ${taskHistory.cursors.length + 1} 页`, footer: undefined, taskHistory, actions,
+    lines: lines.length ? lines : [line("暂无任务记录", true)] };
 }

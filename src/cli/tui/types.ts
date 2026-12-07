@@ -136,6 +136,7 @@ export type TuiRuntimeEvent = {
   bytes?: number;
   x?: number;
   y?: number;
+  button?: number;
   direction?: number;
   wakePrompt?: string;
   summary?: string;
@@ -358,6 +359,16 @@ export type TuiCommandPanel = {
   dialog?: "confirm" | "info";
   projectAuthorizationTurnId?: string;
   controllerReader?: { kind: "task" | "child" | "file" | "approval" | "clone"; id: string };
+  returnTo?: { panel: TuiCommandPanel; offset: number };
+  taskHistory?: { cloneId?: string; cursors: string[]; before: string | null; loading?: boolean };
+  timeline?: {
+    conversationId?: string;
+    end: number;
+    latestEnd: number;
+    before: number | null;
+    entries: TuiEntry[];
+    loading?: boolean;
+  };
   actions?: Array<import("./format.ts").SidebarAction & { label: string }>;
   kind?: string;
   title?: string;

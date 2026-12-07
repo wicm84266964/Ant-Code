@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.1.6 - 2026-12-07
+
+- SuperAgent 时间轴和右侧任务历史按需翻页；任务和子智能体详情支持右键返回。
+- 主控回复、任务完成汇报和克隆体定时任务汇报可流式显示。
+- SuperAgent 后台保留本地运行日志和 Node 原生错误报告，便于排查异常退出。
+- 更新后请在在途任务结束后关闭旧 SuperAgent 后台，再启动新版。
+- [2.1.6 中文说明](docs/releases/2.1.6-superagent-history-and-streaming_zh.md)
+
 ## 2.1.5 - 2026-12-04
 
 北京时间 17:44:09 发布稳定版 [v2.1.5](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.5)。版本经 [PR #113](https://github.com/wicm84266964/Ant-Code/pull/113) 合并，标签指向 `5c5743210a57342c6014fd342a007d3df1eece83`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47308056915)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/47308613288) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/47309263049) 均通过。

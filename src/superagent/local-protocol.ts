@@ -8,6 +8,7 @@ export const SERVICE_FLAG = "--superagent-service";
 export const SERVICE_VERSION = 1;
 export const TUI_CHAT_PAGE_SIZE = 25;
 export const CHAT_HISTORY_PAGE_SIZE = 40;
+export const TASK_HISTORY_PAGE_SIZE = 30;
 
 export type SuperagentPermissions = { readonly?: boolean; approveWorkspace?: boolean };
 export type ControllerModelProvider = { id: string; label: string };
@@ -17,8 +18,10 @@ export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description
 export type ControllerModelCatalog = { current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[] };
 export type LocalEndpoint = { version: number; port: number; token: string; pid: number };
 export type ChatMessage = { role: "user" | "assistant"; content: string; timelineLabel?: string; id?: number; at?: string; projectId?: string };
+export type ControllerTaskReportDraft = { id: string; text: string };
 export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[]; before: number | null };
 export type TaskSummary = ProjectTask & { project?: string; modeLabel: string };
+export type TaskHistoryPage = { tasks: TaskSummary[]; before: string | null };
 export type ApprovalSummary = { id: string; taskId: string; project: string; tool: string; preview: string };
 export type TaskQuestion = { id: string; taskId: string; project: string; title: string; kind?: "concurrency"; request: Record<string, unknown> };
 export const START_CONCURRENT_TASK = "立即启动";
@@ -53,13 +56,14 @@ export type TaskDetail = {
   archiveOnly?: boolean;
 };
 export type CloneSummary = ProjectClone & { running: number; queued: number };
-export type CloneDetail = { clone: CloneSummary; progress: string; tasks: TaskSummary[] };
+export type CloneDetail = { clone: CloneSummary; progress: string; tasks: TaskSummary[]; tasksBefore?: string | null };
 export type LocalSnapshot = {
   chatRevision?: number;
   conversationId?: string;
   historyBefore?: number | null;
   conversation: ChatMessage[];
   pending: { id: string; prompt: string; additionalPrompts?: string[]; text?: string; steering?: boolean; guidance?: string[] } | null;
+  taskReportDraft?: ControllerTaskReportDraft;
   projectOpening?: { turnId: string; project: ProjectRegistration };
   model?: string;
   modelProviderId?: string;
@@ -74,6 +78,7 @@ export type LocalSnapshot = {
   currentProjectId?: string;
   stopping: boolean;
   tasks?: TaskSummary[];
+  tasksBefore?: string | null;
   clones?: CloneSummary[];
 };
 export type ShutdownConfirmation = { confirmation: string; activeTasks: number };

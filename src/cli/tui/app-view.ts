@@ -599,7 +599,8 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   }) : controller ? null : h(CompactSideSummary, { session: sessionRef.current, activity });
   const controllerStatus = controller?.pendingActionStatus
     || (controller?.snapshot.pending?.steering ? "收到补充，等当前步骤结束" : controller?.failure)
-    || (controller?.snapshot.stopping ? "后台正在关闭" : controller?.snapshot.pending ? "主控回复中" : "主控就绪");
+    || (controller?.snapshot.stopping ? "后台正在关闭" : controller?.snapshot.pending ? "主控回复中"
+      : controller?.snapshot.taskReportDraft ? "主控汇报中" : "主控就绪");
   const usage = controller?.snapshot.controllerUsage;
   const usedContext = usage?.promptTokens === undefined ? "—" : `≈${usage.promptTokens / 1000}k`;
   const contextLimit = usage?.contextTokens === undefined ? "—" : `${usage.contextTokens / 1000}k`;

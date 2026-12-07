@@ -68,6 +68,11 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
         assert.equal(event.output, routineReport);
         message.content = routineConclusion;
       }
+    } else if (body.messages[0].content.includes("本轮操作已告一段落")) {
+      assert.deepEqual(toolNames, []);
+      assert.equal(body.stream, true);
+      const result = JSON.parse(body.messages.at(-1).content);
+      message.content = result.error ?? `「${result.title}」可以开始了。编号 ${result.taskId}`;
     } else if (toolNames.includes("dispatch_project_task")) {
       chatAffinity = String(request.headers["x-session-affinity"]);
       const toolResult = body.messages.at(-1);
@@ -218,7 +223,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     await controller.selectProject(projectIds.get("alpha")!);
     const authorization = { onProject: () => assert.fail("Invalid paths must not trigger project authorization") };
     const directoryReply = await controller.chat(declaration, undefined, {}, authorization);
-    assert.equal(directoryReply, `找不到项目目录「${missingProject}」。请核对路径，再把正确的目录发给我。`);
+    assert.equal(directoryReply, `找不到项目目录「${missingProject}」。`);
     const file = path.join(projectA, "project-report.md");
     assert.match(await controller.chat(`"${file}"，这里作为项目目录`, undefined, {}, authorization), /不是文件夹/);
     assert.match(await controller.chat(`"${path.join(file, "nested")}"，这里作为项目目录`, undefined, {}, authorization), /找不到项目目录/);
@@ -255,8 +260,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.equal(controller.projects.length, 3);
     const task = controller.listTasks().find((item) => item.mode === "quick")!;
     const routineLabel = `「${task.title}」已完成。`;
-    assert.equal(controller.conversation.find((message) => message.timelineLabel === routineLabel)?.content,
-      [routineLabel, routineConclusion].join("\n\n"));
+    assert.equal(controller.conversation.find((message) => message.timelineLabel === routineLabel)?.content, routineConclusion);
     await controller.selectProject(task.projectId);
     assert.equal(await controller.chat("快速检查的结论是什么"), routineConclusion);
     assert.match(await controller.manageMemory("list", ""), /使用已确认的新核验规则/);
@@ -270,14 +274,14 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.match(await controller.chat("启动另一次快速检查"), new RegExp(longTitle));
     const secondTask = controller.listTasks().find((item) => item.title === longTitle)!;
     await until(() => controller!.conversation.some((message) =>
-      message.content === `「${longTitle}」已完成。\n\n有三项要再核对一下。`));
+      message.timelineLabel === `「${longTitle}」已完成。` && message.content === "有三项要再核对一下。"));
     assert.equal(completionReports, 2);
     assert.equal(await controller.getResult(secondTask), longReport);
     assert.equal(await controller.chat("另一份长报告最后说了什么"), "三项需要复查。");
     assert.ok(controller.conversation.every(({ content }) => !content.includes("核验细节")));
 
     const probeReply = await controller.chat("测试子智能体");
-    assert.match(probeReply, /^我的影分身已经去做「验证子智能体」了。\n\n/u);
+    assert.match(probeReply, /^「验证子智能体」可以开始了。/u);
     await until(() => controller!.conversation.some((message) => message.content.startsWith("「验证子智能体」已完成。")));
     const completion = controller.conversation.find((message) => message.content.startsWith("「验证子智能体」已完成。"));
     assert.equal(completion?.content, "「验证子智能体」已完成。\n\n子智能体验证通过，1 个子智能体已完成。\n\n" + probeReport);
@@ -340,6 +344,7 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
   const attempts = new Map<string, number>();
   const missed = "看看项目线上有什么新的 issue";
   const recovered = "查看最新 issue 的处理进度";
+  const replyFailure = "核对已关闭的 issue";
   const quote = "「已派发」这句话有什么含义？";
   const fakeReceipt = "已派发「查看线上最新 issue」，有结果我会告诉你。";
   let projectId = "";
@@ -348,13 +353,31 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     const prompt = body.messages.at(-1)?.content;
+    if (body.messages[0].content.includes("本轮操作已告一段落")) {
+      assert.deepEqual(body.tools ?? [], []);
+      assert.equal(body.stream, true);
+      const receipt = JSON.parse(prompt);
+      assert.equal(receipt.status, "starting");
+      if (receipt.title === replyFailure) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "fixture receipt reply rejected" } }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      for (const content of ["已派发这次核对。", `编号 ${receipt.taskId}`]) {
+        response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
+      }
+      response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+      return;
+    }
     if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
       const count = (attempts.get(prompt) ?? 0) + 1;
       attempts.set(prompt, count);
-      if (prompt === recovered && body.messages[0].content.includes("本轮没有创建任务")) {
+      if (prompt === replyFailure || (prompt === recovered && body.messages[0].content.includes("本轮没有创建任务"))) {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
-          role: "assistant", content: null, tool_calls: [dispatchTool("retry", projectId, recovered, "routine", "核对 issue")]
+          role: "assistant", content: null, tool_calls: [dispatchTool("retry", projectId, prompt, "routine", prompt === replyFailure ? replyFailure : "核对 issue")]
         } }] }));
         return;
       }
@@ -399,16 +422,24 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     assert.equal(controller.listTasks().length, 0);
     assert.ok(controller.conversation.every(({ content }) => content !== fakeReceipt));
 
-    const reply = await controller.chat(recovered);
+    const validDrafts: string[] = [];
+    const reply = await controller.chat(recovered, undefined, {}, { onText: (text) => validDrafts.push(text) });
     assert.equal(attempts.get(recovered), 2);
     const [task] = controller.listTasks();
     assert.equal(controller.listTasks().length, 1);
-    assert.ok(reply.startsWith("我的影分身已经去做「核对 issue」了。"));
-    assert.ok(reply.includes(task.id));
+    assert.equal(reply, `已派发这次核对。编号 ${task.id}`);
+    assert.ok(validDrafts.includes("已派发这次核对。"));
     assert.equal(controller.conversation.find(({ content }) => content === reply)?.timelineLabel, "派发 「核对 issue」");
     assert.equal(await controller.chat(quote), "「已派发」是任务创建成功的回执。");
     assert.equal(attempts.get(quote), 1);
     assert.equal(controller.listTasks().length, 1);
+
+    const fallback = await controller.chat(replyFailure);
+    const affected = controller.listTasks().filter(({ title }) => title === replyFailure);
+    assert.equal(attempts.get(replyFailure), 1);
+    assert.equal(affected.length, 1);
+    assert.match(fallback, /主控没能生成本轮回复/);
+    assert.ok(fallback.includes(affected[0].id));
   } finally {
     await controller?.close();
     server.closeAllConnections();
@@ -536,7 +567,11 @@ async function testQuickImageTool(currentModel: string) {
     const last = body.messages.at(-1);
     requests.push({ model: body.model, tools, messages: body.messages });
     let message: Record<string, unknown> = { role: "assistant", content: analysis };
-    if (tools.includes("dispatch_project_task") && last?.role === "user") {
+    if (body.messages[0].content.includes("本轮操作已告一段落")) {
+      assert.deepEqual(tools, []);
+      assert.equal(JSON.parse(String(last?.content)).status, "starting");
+      message.content = "我已经安排查看截图。";
+    } else if (tools.includes("dispatch_project_task") && last?.role === "user") {
       message = { role: "assistant", content: null, tool_calls: [dispatchTool("image-task", projectId, objective, "routine", "查看截图")] };
     } else if (tools.includes("read_image") && JSON.stringify(last).includes(imageUrl)) {
       message = { role: "assistant", content: analysis, tool_calls: [{ id: "files", type: "function", function: {
@@ -580,7 +615,7 @@ async function testQuickImageTool(currentModel: string) {
     const agent = controller = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {} });
     projectId = (await agent.register(cwd)).id;
 
-    assert.match(await agent.chat(objective), /已经去做「查看截图」/u);
+    assert.equal(await agent.chat(objective), "我已经安排查看截图。");
     await until(() => agent.conversation.some(({ content }) => content.includes(analysis)));
     const task = agent.listTasks()[0];
     assert.equal(task.mode, "quick");

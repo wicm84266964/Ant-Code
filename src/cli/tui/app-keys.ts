@@ -848,7 +848,6 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
         const { view, tabs } = s.controller.sidebar;
         const index = tabs.findIndex((tab) => tab.value === view);
         void s.controller.select("controller-tab", tabs[(index + 1) % tabs.length].value);
-        setSidePanelOffset(0);
         return;
       }
       setSideView((value) => {

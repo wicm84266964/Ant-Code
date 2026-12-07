@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -14,12 +15,116 @@ import { TuiApp } from "../../src/cli/tui/app.ts";
 import { createSession } from "../../src/core/session.ts";
 import { createSessionStore } from "../../src/storage/session-store.ts";
 import { connectSuperagent, type SuperagentConnection } from "../../src/superagent/local-client.ts";
-import type { ControllerModelCatalog, LocalCall, ShutdownConfirmation } from "../../src/superagent/local-protocol.ts";
+import type { CloneDetail, ControllerModelCatalog, LocalCall, ShutdownConfirmation, TaskHistoryPage } from "../../src/superagent/local-protocol.ts";
+import { FATAL_REPORT, SERVICE_LOG } from "../../src/superagent/service-diagnostics.ts";
 import { openSuperagentState } from "../../src/superagent/state.ts";
 import { sendSuperagentInput } from "../../src/cli/superagent-commands.ts";
 
 const cli = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
 const mcpFixture = fileURLToPath(new URL("../fixtures/mcp-echo-server.ts", import.meta.url));
+
+test("SuperAgent exposes bounded task history pages for the overview and an individual clone", { timeout: 20000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-task-history-"));
+  const directory = path.join(root, "superagent");
+  const project = { id: randomUUID(), cwd: root, name: "测试项目", fullAccessGranted: true };
+  const clone = { id: randomUUID(), projectId: project.id, name: "维护", duty: "核查", status: "paused" };
+  const tasks = Array.from({ length: 65 }, (_, index) => ({
+    id: randomUUID(), projectId: project.id, cloneId: index % 2 ? clone.id : undefined,
+    title: "任务 " + index, status: "completed", mode: "quick", reason: "历史记录", createdAt: "2026-12-01",
+  }));
+  await fs.mkdir(directory);
+  await fs.writeFile(path.join(directory, "state.json"), JSON.stringify({ version: 1, projects: [project], clones: [clone], tasks }));
+  const env = { ...process.env, LAB_AGENT_HOME: root, LAB_AGENT_NETWORK_MODE: "offline" };
+  const service = launch(root, env, ["--superagent-service"], "");
+  t.after(async () => {
+    if (service.child.exitCode === null && service.child.signalCode === null) {
+      const exited = once(service.child, "close");
+      service.child.kill();
+      await exited;
+    }
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await until(async () => Boolean(await fs.stat(path.join(directory, "endpoint.json")).catch(() => null)));
+  const connection = await connectSuperagent(env);
+  const snapshot = await connection.snapshot();
+  const ids = (items: { id: string }[] = []) => items.map(({ id }) => id);
+  const read = (before: string, id?: string) => connection.call<TaskHistoryPage>({ action: "task-history-page", value: before, id });
+  assert.deepEqual(ids(snapshot.tasks), ids(tasks.slice(35).reverse()));
+  assert.equal(snapshot.tasksBefore, tasks[35].id);
+  const older = await read(snapshot.tasksBefore!);
+  assert.deepEqual(ids(older.tasks), ids(tasks.slice(5, 35).reverse()));
+  const oldest = await read(older.before!);
+  assert.deepEqual(ids(oldest.tasks), ids(tasks.slice(0, 5).reverse()));
+  assert.equal(oldest.before, null);
+  const detail = await connection.call<CloneDetail>({ action: "clone-detail", value: clone.id });
+  const runs = tasks.filter((task) => task.cloneId === clone.id);
+  assert.deepEqual(ids(detail.tasks), ids(runs.slice(2).reverse()));
+  const cloneHistory = await read(detail.tasksBefore!, clone.id);
+  assert.deepEqual(ids(cloneHistory.tasks), ids(runs.slice(0, 2).reverse()));
+  assert.equal(cloneHistory.before, null);
+  await assert.rejects(read(tasks[0].id, clone.id), /找不到任务历史位置/u);
+  assert.equal((await connection.call<{ task: { id: string } }>({ action: "task", value: tasks[0].id })).task.id, tasks[0].id);
+});
+
+test("detached SuperAgent records an uncaught error and distinguishes it from a confirmed stop", { timeout: 30000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-diagnostics-"));
+  const directory = path.join(root, "superagent");
+  const logFile = path.join(directory, SERVICE_LOG);
+  const trigger = path.join(root, "trigger");
+  const env = { ...process.env, LAB_AGENT_HOME: root, LAB_AGENT_NETWORK_MODE: "offline", ANT_TEST_SECRET: "private-env-for-report" };
+  let connection: SuperagentConnection | undefined;
+  async function stop(current: SuperagentConnection) {
+    const { confirmation } = await current.call<ShutdownConfirmation>({ action: "confirm-stop" }, AbortSignal.timeout(1000));
+    await current.call({ action: "stop", value: confirmation }, AbortSignal.timeout(1000));
+  }
+  t.after(async () => {
+    if (connection) await stop(connection).catch(() => {});
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const source = `import { existsSync } from "node:fs";
+    if (process.argv[2] === "--superagent-service") setInterval(() => {
+      if (!existsSync(${JSON.stringify(trigger)})) return;
+      if (!process.report.reportOnFatalError) throw new Error("diagnostics not configured");
+      const error = new Error("superagent test uncaught exception");
+      process.report.writeReport(error);
+      throw error;
+    }, 25).unref();`;
+  const preload = `--import=data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+  const started = launch(root, { ...env, NODE_OPTIONS: preload });
+  started.child.stdin.end();
+  assert.equal((await once(started.child, "close"))[0], 0, started.output());
+  connection = await connectSuperagent(env);
+  const crashedPid = connection.pid;
+  await fs.writeFile(trigger, "");
+
+  const readLog = () => fs.readFile(logFile, "utf8");
+  const event = (pid: number, value: string) => `pid=${pid} ${value}`;
+  await until(async () => (await readLog()).includes(event(crashedPid, "exit code=1")), "diagnostics for the uncaught exception");
+  const crashed = await readLog();
+  assert.ok(crashed.includes(event(crashedPid, `start node=${process.version}`)));
+  assert.ok(crashed.includes(event(crashedPid, "ready")));
+  assert.match(crashed, /Error: superagent test uncaught exception/);
+  assert.ok(!crashed.includes(event(crashedPid, "stopped")));
+  const reportText = await fs.readFile(path.join(directory, FATAL_REPORT), "utf8");
+  const report = JSON.parse(reportText);
+  assert.equal(report.header.processId, crashedPid);
+  assert.equal(report.environmentVariables, undefined);
+  assert.ok(!reportText.includes(env.ANT_TEST_SECRET));
+
+  const restarted = launch(root, env);
+  restarted.child.stdin.end();
+  assert.equal((await once(restarted.child, "close"))[0], 0, restarted.output());
+  connection = await connectSuperagent(env);
+  const restartedPid = connection.pid;
+  assert.notEqual(restartedPid, crashedPid);
+  await stop(connection);
+  await until(async () => (await readLog()).includes(event(restartedPid, "exit code=0")), "diagnostics for a confirmed stop");
+  connection = undefined;
+  const log = await readLog();
+  assert.ok(log.startsWith(crashed));
+  assert.ok(log.includes(event(restartedPid, "stop-requested source=user")));
+  assert.ok(log.includes(event(restartedPid, "stopped")));
+});
 
 test("SuperAgent lists global Config V2 channels and routes a shared model to the selected channel", { timeout: 20000 }, async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-models-"));
@@ -118,6 +223,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
   const endpointFile = path.join(root, "superagent", "endpoint.json");
   const gate = Promise.withResolvers<void>();
   const mainGate = Promise.withResolvers<void>();
+  const reportGate = Promise.withResolvers<void>();
   const steerGate = Promise.withResolvers<void>();
   let first: ChildProcessWithoutNullStreams | undefined;
   let receivedWorker = false;
@@ -135,7 +241,31 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     if (system.includes("现在是任务完成回执")) {
       const event = JSON.parse(prompt);
       assert.equal(event.event, "project_task_completed");
-      message.content = event.title === "了解项目用途" ? event.output : "";
+      if (event.title === "了解项目用途") {
+        assert.equal(body.stream, true);
+        assert.deepEqual(body.tools ?? [], []);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        const chunk = (content: string, finish_reason: string | null) => response.write(`data: ${JSON.stringify({
+          id: "chatcmpl-report", model: body.model, choices: [{ index: 0, delta: { content }, finish_reason }]
+        })}\n\n`);
+        const first = "本项目负责清洗";
+        assert.ok(event.output.startsWith(first));
+        chunk(first, null);
+        await reportGate.promise;
+        chunk(event.output.slice(first.length), "stop");
+        response.end("data: [DONE]\n\n");
+        return;
+      }
+      message.content = "";
+    } else if (system.includes("本轮操作已告一段落")) {
+      assert.deepEqual(body.tools ?? [], []);
+      const result = JSON.parse(body.messages.at(-1).content);
+      if (result.status === "starting") message.content = `「${result.title}」已交给分身处理。`;
+      else if (result.status === "selection_required") {
+        message.content = "有多个匹配的项目。你要移除哪一个？\n" + result.candidates.map(({ cwd }) => cwd).join("\n");
+      } else if (result.status === "unregistered") message.content = `注册列表里已移除 ${result.project}。`;
+      else if (result.project && result.authorizationRequired) message.content = `已经打开 ${result.project}，请在终端确认授权。`;
+      else message.content = result.error;
     } else if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
       latestControllerModel = body.model;
       if (prompt === manageProjects) {
@@ -150,7 +280,10 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
           message.content = null;
           message.tool_calls = [{ id: next.id, type: "function", function: { name: next.name, arguments: JSON.stringify(next.input) } }];
         } else {
-          message.content = "已办理。";
+          const results = body.messages.filter(({ role }) => role === "tool").slice(-3).map(({ content }) => JSON.parse(content));
+          assert.deepEqual(results.map(({ project }) => project), ["old-one", "示例数据项目", "old-two"]);
+          assert.equal(results[1].fullAccessGranted, true);
+          message.content = "两个旧项目已从列表移除，当前打开的是示例数据项目。";
         }
       } else if ((prompt === unregisterAlpha || prompt === unregisterUnavailable) && body.messages.at(-1)?.role !== "tool") {
         assert.ok(body.tools.some((tool) => tool.function?.name === "unregister_project"));
@@ -164,6 +297,12 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
         message.tool_calls = [{ id: "switch-project", type: "function", function: { name: "select_project",
           arguments: JSON.stringify({ target: prompt.slice("切换到 ".length) })
         } }];
+      } else if (body.messages.at(-1)?.tool_call_id === "switch-project") {
+        const result = JSON.parse(body.messages.at(-1).content);
+        message.content = `我们现在聊 ${result.project}。`;
+      } else if (body.messages.at(-1)?.tool_call_id === "unregister") {
+        const result = JSON.parse(body.messages.at(-1).content);
+        message.content = result.error ?? `注册列表里已移除 ${result.project}。`;
       } else if (prompt === initialSteer) {
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "正在详细解释" }, finish_reason: null }] })}\n\n`);
@@ -297,7 +436,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
       return Boolean(projectId);
     });
     first.stdin.write(`/authorize ${projectId}\n派发文件整理\n`);
-    await until(() => receivedWorker && terminal.output().includes("我的影分身已经去做「整理文件」了。"));
+    await until(() => receivedWorker && terminal.output().includes("「整理文件」已交给分身处理。"));
     assert.match(terminal.output(), /已授权 alpha 完全访问/);
     const endpoint = await readEndpoint();
     const base = `http://127.0.0.1:${endpoint.port}`;
@@ -348,7 +487,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     assert.equal((await snapshot()).model, "mock-model-2");
 
     const opened = await call("chat", `"${naturalProject}"，这里作为第一个项目起点`, "open-natural");
-    assert.match(await opened.json(), /已打开项目 示例数据项目/);
+    assert.match(await opened.json(), /已经打开 示例数据项目，请在终端确认授权/);
     const opening = (await snapshot()).projectOpening;
     assert.equal(opening?.turnId, "open-natural");
     assert.equal(opening?.project.cwd, naturalProject);
@@ -369,7 +508,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     const authorized = await snapshot();
     assert.equal(authorized.currentProjectId, opening.project.id);
     assert.equal(authorized.projects.find((item) => item.id === opening.project.id).fullAccessGranted, true);
-    assert.match(await (await description).json(), /^我的影分身已经去做「了解项目用途」了。\n\n「了解项目用途」的任务 ID 为 [a-f0-9-]{36}$/u);
+    assert.equal(await (await description).json(), "「了解项目用途」已交给分身处理。");
     await until(async () => (await snapshot()).questions.length === 1);
     const waitingQuestion = await snapshot();
     const question = waitingQuestion.questions[0];
@@ -387,16 +526,28 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     assert.deepEqual(afterAnswer.questions, []);
     assert.equal(await connection.call({ action: "answer-question", value: question.id, answer: { answer: "重复回答" } }), false);
     assert.deepEqual((await snapshot()).questions, []);
-    await until(async () => (await snapshot()).conversation.some((entry) =>
-      entry.content === "「了解项目用途」已完成。\n\n本项目负责清洗和核验公开气象记录。"));
-    const completed = await snapshot();
+    const reportSignal = AbortSignal.timeout(5000);
+    let reporting = await connection.snapshot(reportSignal);
+    while (reporting.taskReportDraft?.text !== "本项目负责清洗") {
+      reporting = await connection.snapshot(reportSignal, reporting.chatRevision);
+    }
+    assert.equal(reporting.taskReportDraft.id, question.taskId);
+    assert.equal(reporting.pending, null);
+    assert.ok(!reporting.conversation.some((entry) => entry.timelineLabel === "「了解项目用途」已完成。"));
+    assert.equal(await (await call("chat", "整理时我也可以继续聊天", "chat-during-report")).json(), "主控收到");
+    const reportCompleted = connection.snapshot(reportSignal, reporting.chatRevision);
+    reportGate.resolve();
+    let completed = await reportCompleted;
+    while (completed.taskReportDraft) completed = await connection.snapshot(reportSignal, completed.chatRevision);
+    assert.equal(completed.conversation.filter((entry) => entry.timelineLabel === "「了解项目用途」已完成。" &&
+      entry.content === "本项目负责清洗和核验公开气象记录。").length, 1);
     assert.equal(completed.pendingApprovals, 0);
     assert.equal(completed.tasks.filter((task) => task.title === "了解项目用途").length, 1);
     const projectUpdate = connection.snapshot(AbortSignal.timeout(5000), completed.chatRevision);
-    assert.equal(await (await call("chat", "切换到 ALPHA", "select-alpha")).json(), "现在在「alpha」了。");
+    assert.equal(await (await call("chat", "切换到 ALPHA", "select-alpha")).json(), "我们现在聊 alpha。");
     assert.ok((await projectUpdate).chatRevision! > completed.chatRevision);
     assert.equal((await snapshot()).currentProjectId, projectId);
-    assert.equal(await (await call("chat", "切换到 " + naturalProject, "select-path")).json(), "现在在「示例数据项目」了。");
+    assert.equal(await (await call("chat", "切换到 " + naturalProject, "select-path")).json(), "我们现在聊 示例数据项目。");
     assert.equal((await snapshot()).currentProjectId, opening.project.id);
     assert.equal(latestControllerModel, "mock-model-2");
     assert.equal(taskModel, "mock-model-2");
@@ -416,7 +567,8 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     });
 
     gate.resolve();
-    await until(async () => (await snapshot()).conversation.some((entry) => entry.content === "「整理文件」已完成。\n\n项目后台工作完成"));
+    await until(async () => (await snapshot()).conversation.some((entry) =>
+      entry.timelineLabel === "「整理文件」已完成。" && entry.content === "项目后台工作完成"));
     const third = launch(anotherDirectory, env, [], "");
     third.child.stdin.end();
     assert.equal((await once(third.child, "close"))[0], 0, third.output());
@@ -436,9 +588,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
       assert.equal((await call("register", cwd)).status, 200);
       await fs.rename(cwd, path.join(root, name + "-moved"));
     }
-    assert.equal(await (await call("chat", manageProjects, "manage-projects")).json(), [
-      "已取消注册「old-one」。", "已打开项目「示例数据项目」，授权已生效。", "已取消注册「old-two」。"
-    ].join("\n"));
+    assert.equal(await (await call("chat", manageProjects, "manage-projects")).json(), "两个旧项目已从列表移除，当前打开的是示例数据项目。");
     const afterManage = await connection.snapshot();
     assert.deepEqual(afterManage.projects?.map(({ id }) => id), [projectId, opening.project.id]);
     assert.equal(afterManage.currentProjectId, opening.project.id);
@@ -455,8 +605,8 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     assert.match(clarification, /有多个匹配的项目/);
     assert.ok(clarification.includes(project) && clarification.includes(other));
     assert.equal((await snapshot()).projects.length, 3);
-    assert.equal(await (await call("chat", other, "unregister-clarified")).json(), "已取消注册「other-stale」。");
-    assert.equal(await (await call("chat", unregisterUnavailable, "unregister-stale")).json(), "已取消注册「alpha」。");
+    assert.equal(await (await call("chat", other, "unregister-clarified")).json(), "注册列表里已移除 other-stale。");
+    assert.equal(await (await call("chat", unregisterUnavailable, "unregister-stale")).json(), "注册列表里已移除 alpha。");
     assert.ok(!(await command("/projects")).includes(projectId));
     const afterRemoval = await connection.snapshot();
     assert.equal(afterRemoval.currentProjectId, opening.project.id);
@@ -489,6 +639,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     steerGate.resolve();
     gate.resolve();
     mainGate.resolve();
+    reportGate.resolve();
     if (first && first.exitCode === null && first.signalCode === null) first.kill();
     const endpoint = await readEndpoint().catch(() => null);
     if (endpoint) {

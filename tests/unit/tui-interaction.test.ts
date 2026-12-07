@@ -104,7 +104,7 @@ test("mouse sequence detector catches non-wheel mouse reports", () => {
   assert.equal(hasMouseSequence("plain text"), false);
 });
 
-test("mouse click parser returns primary button press coordinates", () => {
+test("mouse click parser distinguishes primary and secondary buttons", () => {
   assert.deepEqual(mousePointerEvents("\u001b[<0;40;12M"), [{
     kind: "press",
     button: 0,
@@ -129,6 +129,10 @@ test("mouse click parser returns primary button press coordinates", () => {
   assert.deepEqual(mousePointerEvents("\u001b[<35;40;12M"), [{
     kind: "move", button: 3, x: 40, y: 12, encoding: "sgr"
   }]);
+  assert.deepEqual(mousePointerEvents("\u001b[<2;40;12M\u001b[<2;40;12m"), [
+    { kind: "press", button: 2, x: 40, y: 12, encoding: "sgr" },
+    { kind: "release", button: 2, x: 40, y: 12, encoding: "sgr" }
+  ]);
   assert.deepEqual(mousePointerEvents("\u001b[<64;40;12M"), []);
 });
 
