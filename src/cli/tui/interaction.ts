@@ -380,7 +380,7 @@ function mouseButtonKind(code: number, finalByte: string) {
   if ((code & 32) !== 0 && finalByte === "M") {
     return button === 0 ? "drag" : button === 3 ? "move" : null;
   }
-  return button === 0 ? (finalByte === "m" ? "release" : "press") : null;
+  return button === 0 || button === 2 ? (finalByte === "m" ? "release" : "press") : null;
 }
 
 function trailingIncompleteScrollInput(value: unknown) {

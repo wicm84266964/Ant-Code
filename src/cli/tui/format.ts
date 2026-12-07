@@ -38,8 +38,9 @@ export type SidebarAction = {
     | "controller-clone-run" | "controller-clone-schedule" | "controller-clone-clear-schedule"
     | "controller-clone-pause" | "controller-clone-resume" | "controller-clone-retire" | "controller-clone-confirm"
     | "controller-clone-stop" | "controller-clone-task"
+    | "controller-task-history" | "controller-task-page"
     | "detail-return" | "transcript-toggle" | "controller-question" | "question-choice" | "question-submit"
-    | "timeline" | "transcript-jump" | "rich-action";
+    | "timeline" | "timeline-page" | "transcript-jump" | "rich-action";
   value: string;
   title?: string;
   text?: string;

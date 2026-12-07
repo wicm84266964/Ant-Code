@@ -121,6 +121,30 @@ test("controller uses the original slash palette and displays pending reply text
   }
 });
 
+test("the controller renders task report drafts and gives the user's active chat priority", async () => {
+  const state: LocalSnapshot = {
+    conversation: [], pending: null,
+    taskReportDraft: { id: "report", text: "「核对任务」已完成。\n\n汇报首段" },
+    notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false
+  };
+  const terminal = renderController(state);
+  try {
+    await until(() => terminal.frame.includes("汇报首段") && terminal.frame.includes("主控汇报中"));
+    state.pending = { id: "chat", prompt: "看一下另一件事", text: "正在回答新消息" };
+    await until(() => terminal.frame.includes("正在回答新消息"));
+    assert.doesNotMatch(terminal.frame, /汇报首段/);
+    state.pending = null;
+    state.taskReportDraft = { id: "report", text: "「核对任务」已完成。\n\n汇报后续段" };
+    await until(() => terminal.frame.includes("汇报后续段"));
+    state.taskReportDraft = undefined;
+    state.conversation = [{ id: 1, role: "assistant", content: "「核对任务」已完成。\n\n汇报最终段", timelineLabel: "「核对任务」已完成。" }];
+    await until(() => terminal.frame.includes("汇报最终段") && terminal.frame.includes("主控就绪"));
+    assert.doesNotMatch(terminal.frame, /汇报后续段/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("a new long reply opens at its first line and the transcript scrollbar can drag both ways", async () => {
   const oldText = "之前的消息";
   const state: LocalSnapshot = {
@@ -394,6 +418,8 @@ test("empty controller keeps the composer at the bottom when the terminal narrow
     terminal.click("文件");
     await until(() => terminal.frame.includes("[文件]") && terminal.frame.includes("暂无文件"));
     assert.equal(terminal.point(">").y, 17);
+    terminal.rightClick("暂无文件");
+    await until(() => terminal.frame.includes("[总览]") && terminal.frame.includes("暂无在途任务"));
     terminal.click("[返回主控]");
     await until(() => terminal.frame.includes("会话") && !terminal.frame.includes("[总览]"));
   } finally {
@@ -480,6 +506,89 @@ test("the timeline jumps to a task result and returns to the latest reply", asyn
     await until(() => terminal.frame.includes("[最新]"));
     terminal.click("[最新]");
     await until(() => terminal.frame.includes("后续回复 12") && !terminal.frame.includes("会话时间轴"));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("the timeline pages through stored history and returns from an older message", async () => {
+  const conversationId = "paged-timeline";
+  const messages = Array.from({ length: 54 }, (_, index) => ({
+    id: index + 1, role: "assistant" as const,
+    content: `历史消息 ${index + 1}\n\n正文第 ${index + 1} 条`
+  }));
+  const calls: LocalCall[] = [];
+  const terminal = renderController({
+    conversationId, historyBefore: 29, conversation: messages.slice(-25),
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false
+  }, async (call) => {
+    calls.push(call);
+    assert.equal(call.action, "history-page");
+    const end = Number(call.value);
+    const start = Math.max(0, end - (call.historyLimit ?? 0));
+    return { conversationId, before: start || null, messages: messages.slice(start, end) };
+  });
+  try {
+    await until(() => terminal.frame.includes("[时间轴]"));
+    terminal.click("[时间轴]");
+    await until(() => terminal.frame.includes("第 1 页") && terminal.frame.includes("1-19/25"));
+    assert.deepEqual(calls, []);
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("第 2 页") && terminal.frame.includes("历史消息 5"));
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("第 3 页") && terminal.frame.includes("历史消息 1"));
+    assert.doesNotMatch(terminal.frame, /\[更早\]/u);
+    terminal.click("历史消息 1");
+    await until(() => !terminal.frame.includes("会话时间轴") && terminal.frame.includes("正文第 1 条"));
+    terminal.rightClick("正文第 1 条");
+    await until(() => terminal.frame.includes("第 3 页"));
+    terminal.click("[较新]");
+    await until(() => terminal.frame.includes("第 2 页"));
+    terminal.click("[较新]");
+    await until(() => terminal.frame.includes("第 1 页"));
+    assert.doesNotMatch(terminal.frame, /\[较新\]/u);
+    terminal.click("[最新]");
+    await until(() => !terminal.frame.includes("会话时间轴") && terminal.frame.includes("正文第 54 条"));
+    assert.deepEqual(calls, [29, 4, 29, 54].map((before) => ({ action: "history-page", value: String(before), historyLimit: 25 })));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("overview task history loads older pages only on click and restores a page after reading a task", async () => {
+  const archived = { id: "archived", title: "最早的任务", status: "completed", mode: "quick", modeLabel: "快速",
+    reason: "历史任务", projectId: "project", project: "项目甲", createdAt: "2026-12-01" } as const;
+  const recent = { ...archived, id: "recent", title: "最近的任务" };
+  const active = { ...archived, id: "running", title: "仍在执行", status: "running" as const };
+  const calls: LocalCall[] = [];
+  const terminal = renderController({
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false,
+    tasks: [recent, active], tasksBefore: recent.id,
+  }, async (call) => {
+    calls.push(call);
+    if (call.action === "task") return { task: archived, output: "旧任务正文" };
+    assert.equal(call.action, "task-history-page");
+    if (call.value === recent.id) return { tasks: [{ ...archived, id: "middle", title: "较早的任务" }], before: "middle" };
+    assert.equal(call.value, "middle");
+    return { tasks: [archived], before: null };
+  });
+  try {
+    await until(() => terminal.frame.includes("仍在执行") && terminal.frame.includes("[更早]"));
+    assert.deepEqual(calls, []);
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("第 2 页") && terminal.frame.includes("较早的任务"));
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("第 3 页") && terminal.frame.includes("最早的任务"));
+    assert.doesNotMatch(terminal.frame, /\[更早\]/u);
+    terminal.click("最早的任务");
+    await until(() => terminal.frame.includes("旧任务正文"));
+    terminal.rightClick("旧任务正文");
+    await until(() => terminal.frame.includes("第 3 页"));
+    terminal.click("[较新]");
+    await until(() => terminal.frame.includes("第 2 页") && terminal.frame.includes("较早的任务"));
+    terminal.click("[较新]");
+    await until(() => terminal.frame.includes("仍在执行") && !terminal.frame.includes("分身任务历史"));
+    assert.deepEqual(calls.filter((call) => call.action === "task-history-page").map(({ value }) => value), ["recent", "middle", "recent"]);
   } finally {
     terminal.app.unmount();
   }
@@ -769,6 +878,89 @@ test("task and child details support dragging the scrollbar and jumping on its t
   }
 });
 
+test("right-click returns from task detail to activity and restores the scrolled overview", async () => {
+  const task = { id: "task-a", projectId: "alpha", project: "alpha", title: "列表后的分身任务",
+    mode: "quick", modeLabel: "快速", status: "completed", reason: "核对任务结果", createdAt: "2026-12-01" } as const;
+  const tasks = [...Array.from({ length: 18 }, (_, index) => ({ ...task, id: `other-${index}`, title: `其他任务 ${index}` })), task];
+  const terminal = renderController({
+    conversation: [{ role: "assistant", content: "左侧主控消息" }], pending: null, notices: [],
+    pendingApprovals: 0, activeTasks: 0, stopping: false, tasks
+  }, async () => ({ task, output: "分身任务的输出" }));
+  try {
+    await until(() => terminal.frame.includes("[下页]"));
+    terminal.click("[下页]");
+    await until(() => terminal.frame.includes(task.title));
+    assert.match(terminal.frame, /\[上页\]/);
+    const position = terminal.point(task.title);
+    terminal.click(task.title);
+    await until(() => terminal.frame.includes("[查看分身详情]"));
+    terminal.rightClick("左侧主控消息");
+    terminal.click("[查看分身详情]");
+    await until(() => terminal.frame.includes("分身任务的输出"));
+    terminal.rightClick("分身任务的输出");
+    await until(() => terminal.frame.includes("[查看分身详情]"));
+    terminal.rightClick("[查看分身详情]");
+    await until(() => terminal.frame.includes("[上页]") && !terminal.frame.includes("[查看分身详情]"));
+    assert.deepEqual(terminal.point(task.title), position);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("right-click from a clone run restores the clone detail and its scroll position", async () => {
+  const project = { id: "alpha", name: "克隆体项目", cwd: process.cwd(), fullAccessGranted: true };
+  const clone: CloneSummary = { id: "clone-a", projectId: project.id, name: "定期维护", status: "active", running: 0, queued: 0,
+    duty: Array.from({ length: 24 }, (_, index) => `维护内容 ${index + 1}`).join("\n") };
+  const task = { id: "clone-run", projectId: project.id, project: project.name, cloneId: clone.id, title: "历史任务甲",
+    mode: "quick", modeLabel: "快速", status: "completed", reason: "历史任务", createdAt: "2026-12-01" } as const;
+  const older = { ...task, id: "older-clone-run", title: "更早的克隆体任务" };
+  const pages: LocalCall[] = [];
+  const terminal = renderController({
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+    projects: [project], currentProjectId: project.id, clones: [clone], tasks: [task]
+  }, async (call) => {
+    if (call.action === "clone-detail") return { clone, tasks: [task], tasksBefore: task.id };
+    if (call.action === "task-history-page") {
+      pages.push(call);
+      return { tasks: [older], before: null };
+    }
+    return { task, output: "历史运行输出" };
+  });
+  try {
+    await until(() => terminal.frame.includes("[总览]"));
+    terminal.click("项目");
+    await until(() => terminal.frame.includes("[克隆体]"));
+    terminal.click("[克隆体]");
+    await until(() => terminal.frame.includes(clone.name));
+    terminal.click(clone.name);
+    await until(() => terminal.frame.includes("维护内容 1") && terminal.frame.includes("█"));
+    const thumb = terminal.point("█");
+    const lowerTrack = { x: thumb.x, y: terminal.point("1-19/").y - 1 };
+    terminal.pointer(0, lowerTrack);
+    terminal.pointer(0, lowerTrack, "m");
+    await until(() => terminal.frame.includes("[历史任务甲]"));
+    const position = terminal.point("[历史任务甲]");
+    terminal.click("[历史任务甲]");
+    await until(() => terminal.frame.includes("历史运行输出"));
+    terminal.rightClick("历史运行输出");
+    await until(() => terminal.frame.includes("[历史任务甲]"));
+    assert.deepEqual(terminal.point("[历史任务甲]"), position);
+    assert.deepEqual(pages, []);
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("更早的克隆体任务"));
+    assert.deepEqual(pages, [{ action: "task-history-page", value: task.id, id: clone.id }]);
+    terminal.click("[较新]");
+    await until(() => terminal.frame.includes("[历史任务甲]"));
+    assert.deepEqual(terminal.point("[历史任务甲]"), position);
+    terminal.rightClick("[历史任务甲]");
+    await until(() => terminal.frame.includes("[＋ 新建克隆体]"));
+    terminal.rightClick("定期维护");
+    await until(() => terminal.frame.includes("[克隆体]"));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("terminal selects a project task, copies only dragged text, and confirms shutdown", { timeout: 10000 }, async (t) => {
   enableTestColor(t, 3);
   let copied = "";
@@ -828,6 +1020,7 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
     const approval = point("审批详情");
     assert.ok(approval.x > 20 && approval.y > 6);
     assert.ok(point("[拒绝]").y > point("审批参数详情").y);
+    terminal.rightClick("[拒绝]");
     click("[拒绝]");
     await until(() => terminal.frame.includes("已拒绝，决定已返回任务"));
     assert.deepEqual(calls.shift(), { action: "deny", value: "1" });
@@ -851,8 +1044,8 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
     const file = point("文件路径");
     assert.ok(file.x > 20 && file.y > 6);
     assert.ok(point("[返回]").y > point("/projects/task-1/report.pdf").y);
-    click("[返回]");
-    await until(() => terminal.frame.includes("[关闭后台]"));
+    terminal.rightClick("/projects/task-1/report.pdf");
+    await until(() => terminal.frame.includes("[关闭后台]") && terminal.frame.includes("task-1-report.pdf"));
     click("总览");
     await until(() => /beta +排队中/.test(terminal.frame));
     click("beta");
@@ -884,8 +1077,8 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
     await until(() => copied === "独立输出");
     output += "\n新输出";
     await until(() => terminal.frame.includes("新输出"));
-    click("[返回]");
-    await until(() => terminal.frame.includes("上次的对话"));
+    terminal.rightClick("独立输出");
+    await until(() => terminal.frame.includes("上次的对话") && /资料核查 +运行中/.test(terminal.frame));
     assert.match(terminal.frame, /保留草稿/);
     click("[关闭后台]");
     await until(() => terminal.frame.includes("[确认关闭]") && calls[0]?.action === "confirm-stop");
@@ -946,6 +1139,11 @@ function renderController(initial: LocalSnapshot = {
     mouse(label, 0);
     mouse(label, 0, "m");
   }
+  function rightClick(label: string) {
+    const pointInFrame = point(label);
+    pointer(2, pointInFrame);
+    pointer(2, pointInFrame, "m");
+  }
   function mouse(label: string, code: number, final = "M") {
     pointer(code, point(label), final);
   }
@@ -960,7 +1158,7 @@ function renderController(initial: LocalSnapshot = {
     Object.assign(stdout, { columns, rows });
     stdout.emit("resize");
   }
-  return { app, stdin, get frame() { return frame; }, point, click, mouse, pointer, styled, resize };
+  return { app, stdin, get frame() { return frame; }, point, click, rightClick, mouse, pointer, styled, resize };
 }
 
 function enableTestColor(t: TestContext, level: 2 | 3 = 2) {

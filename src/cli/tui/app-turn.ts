@@ -416,6 +416,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     addEntry,
     updateEntryById,
     openCommandPanel,
+    closeCommandPanel,
     clearTransientEntrySelection,
     openLogsPanel,
     cyclePermissionMode,
@@ -1079,15 +1080,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       return true;
     }
     if (popover.kind === "command") {
-      const waitingTurn = current.commandPanel?.projectAuthorizationTurnId;
-      if (waitingTurn) s.controller?.cancelProjectAuthorization(waitingTurn);
-      setCommandPanel(null);
-      setCommandPanelOffset(0);
-      s.transcriptDragRef.current = null;
-      s.setTranscriptSelection(null);
-      setSelectedEntryId(null);
-      setSelectedEntryHighlightUntil(0);
-      setMessageActionIndex(0);
+      closeCommandPanel(current);
       return true;
     }
     if (popover.kind === "file") {
@@ -1099,7 +1092,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       return true;
     }
     return false;
-  }, [addEntry, replaceQuestionDraft, s.controller, stdout]);
+  }, [addEntry, closeCommandPanel, replaceQuestionDraft]);
 
   const requestTurnInterrupt = useCallback((reason: string) => {
     setInterruptConfirmUntilValue(0);

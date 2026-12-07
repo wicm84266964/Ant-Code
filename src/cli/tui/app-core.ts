@@ -280,6 +280,14 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [inspectorFilter, setInspectorFilter] = useState("all");
   const [inspectorPatchFileIndex, setInspectorPatchFileIndex] = useState(0);
   const [sidePanelOffset, setSidePanelOffset] = useState(0);
+  const sidePanelOffsetRef = useRef(0);
+  const setSideOffset = useCallback((valueOrUpdater: number | ((current: number) => number)) => {
+    const next = typeof valueOrUpdater === "function"
+      ? valueOrUpdater(sidePanelOffsetRef.current)
+      : valueOrUpdater;
+    sidePanelOffsetRef.current = Math.max(0, Number(next) || 0);
+    setSidePanelOffset(sidePanelOffsetRef.current);
+  }, []);
   const [permissionMode, setPermissionMode] = useState(() => initialPermissionMode(props.session));
   const [slashPaletteDismissed, setSlashPaletteDismissed] = useState(false);
   const [slashPaletteIndex, setSlashPaletteIndex] = useState(0);
@@ -299,14 +307,17 @@ export function useTuiAppCore(props: TuiAppProps) {
     const project = props.superagent?.openingProject;
     return project && !project.fullAccessGranted && !props.superagent?.permissions.readonly ? projectAuthorizationPanel(project) : null;
   });
-  const controller = useSuperagentState(props.superagent, props.cwd, commandPanel?.controllerReader, setCommandPanel, exit);
+  const controller = useSuperagentState(props.superagent, props.cwd, commandPanel?.controllerReader, setCommandPanel, exit, {
+    offset: sidePanelOffsetRef, setOffset: setSideOffset
+  });
   const controllerSnapshot = controller?.transcriptSnapshot;
   useEffect(() => {
     if (!controllerSnapshot) return;
-    const pending = controllerSnapshot.pending;
-    const text = stripVTControlCharacters(pending?.text ?? "");
-    setStream(pending ? initialStream({ active: true, messageId: pending.id,
-      phase: text ? "answering" : "starting", text, guidance: pending.guidance?.map(stripVTControlCharacters) }) : initialStream());
+    const { pending, taskReportDraft } = controllerSnapshot;
+    const active = pending ?? taskReportDraft;
+    const text = stripVTControlCharacters(active?.text ?? "");
+    setStream(active ? initialStream({ active: true, messageId: pending?.id ?? `task-report:${active.id}`,
+      phase: text ? "answering" : "starting", text, guidance: pending?.guidance?.map(stripVTControlCharacters) }) : initialStream());
     setEntries((previous) => limitTranscriptEntries(mergeSuperagentEntries(previous, controllerSnapshot), MAX_ENTRIES));
   }, [controllerSnapshot]);
   const [commandPanelOffset, setCommandPanelOffset] = useState(0);
@@ -373,7 +384,6 @@ export function useTuiAppCore(props: TuiAppProps) {
   const transcriptScrollOffsetRef = useRef(0);
   const transcriptAnchorRef = useRef(transcriptAnchorId);
   const streamScrollOffsetRef = useRef<number | null>(null);
-  const sidePanelOffsetRef = useRef(0);
   const backgroundControllersRef = useRef(new Map<string, AbortController>());
   const backgroundExitPendingRef = useRef(false);
   const taskRecordsLoaderRef = useRef<ReturnType<typeof createCoalescedAsyncRunner> | null>(null);
@@ -522,14 +532,6 @@ export function useTuiAppCore(props: TuiAppProps) {
   const setStreamOffset = useCallback((value: number | null) => {
     streamScrollOffsetRef.current = value;
     setStreamScrollOffset(streamScrollOffsetRef.current);
-  }, []);
-
-  const setSideOffset = useCallback((valueOrUpdater: number | ((current: number) => number)) => {
-    const next = typeof valueOrUpdater === "function"
-      ? valueOrUpdater(sidePanelOffsetRef.current)
-      : valueOrUpdater;
-    sidePanelOffsetRef.current = Math.max(0, Number(next) || 0);
-    setSidePanelOffset(sidePanelOffsetRef.current);
   }, []);
 
   const scrollTranscriptBy = useCallback((rows: number, current: TuiUiState = stateRef.current) => {

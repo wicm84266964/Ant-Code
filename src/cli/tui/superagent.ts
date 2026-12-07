@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { redactText } from "../../core/events.ts";
 import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type CloneDetail, type CloneSummary, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskDetail, type TaskFile, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -27,15 +27,19 @@ function cloneScheduleText(clone: CloneSummary) {
   return (weekday === undefined ? "每天" : "每周" + "日一二三四五六"[weekday]) + " " + time;
 }
 
+export function superagentChatEntries(messages: ChatMessage[], conversationId?: string): TuiEntry[] {
+  return messages.map((message, index) => ({
+    id: `controller-chat-${conversationId ? conversationId + "-" : ""}${message.id ?? index}`,
+    kind: message.role, title: message.role === "user" ? "你" : "主控",
+    body: stripVTControlCharacters(message.content),
+    ...(message.timelineLabel ? { timelineLabel: stripVTControlCharacters(message.timelineLabel) } : {}),
+  }));
+}
+
 export function superagentEntries(snapshot: LocalSnapshot): TuiEntry[] {
   const pending = snapshot.pending;
   return [
-    ...snapshot.conversation.map((message, index) => ({
-      id: `controller-chat-${snapshot.conversationId ? snapshot.conversationId + "-" : ""}${message.id ?? index}`,
-      kind: message.role, title: message.role === "user" ? "你" : "主控",
-      body: stripVTControlCharacters(message.content),
-      ...(message.timelineLabel ? { timelineLabel: stripVTControlCharacters(message.timelineLabel) } : {}),
-    })),
+    ...superagentChatEntries(snapshot.conversation, snapshot.conversationId),
     ...(pending ? [pending.prompt, ...(pending.additionalPrompts ?? [])].map((prompt, index) =>
       ({ id: `controller-chat-pending-${pending.id}-${index}`, kind: "user", title: "你", body: stripVTControlCharacters(prompt) })) : []),
     ...snapshot.notices.slice(-5).map((notice, index) => ({
@@ -93,13 +97,15 @@ function controllerReaderPanel(reader: Reader): Pick<TuiCommandPanel, "controlle
 }
 
 export function useSuperagentState(options: TuiSuperagentOptions | undefined, cwd: string, reader: Reader | undefined,
-  updatePanel: Dispatch<SetStateAction<TuiCommandPanel | null>>, exit: () => void) {
+  updatePanel: Dispatch<SetStateAction<TuiCommandPanel | null>>, exit: () => void,
+  sidebarScroll: { offset: { current: number }; setOffset: (offset: number) => void }) {
   const connection = options?.connection;
   const [snapshot, setSnapshot] = useState(options?.initial);
   const [browsed, setBrowsed] = useState<ChatHistoryPage>();
   const browsing = useRef(false);
   const [modelCatalog, setModelCatalog] = useState<ControllerModelCatalog>();
   const [tab, setTab] = useState<Tab>("overview");
+  const listOffsets = useRef<Partial<Record<Tab, number>>>({});
   const [cloneProjectId, setCloneProjectId] = useState("");
   const [cloneDetail, setCloneDetail] = useState<CloneDetail>();
   const [taskId, setTaskId] = useState("");
@@ -131,19 +137,22 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const loaded = browsed?.conversationId === snapshot?.conversationId ? browsed : undefined;
   const transcriptSnapshot = useMemo(() => loaded && snapshot ? { ...snapshot, conversation: loaded.messages } : snapshot, [loaded, snapshot]);
   const historyBefore = loaded ? loaded.before : snapshot?.historyBefore;
+  const readHistoryPage = useCallback((before: number) => connection?.call<ChatHistoryPage>({
+    action: "history-page", value: String(before), historyLimit: TUI_CHAT_PAGE_SIZE
+  }, AbortSignal.timeout(5000)), [connection]);
   const loadOlder = useCallback(async () => {
     if (!connection || !snapshot?.conversationId || historyBefore == null || browsing.current) return;
     browsing.current = true;
     try {
-      const page = await connection.call<ChatHistoryPage>({ action: "history-page", value: String(historyBefore), historyLimit: TUI_CHAT_PAGE_SIZE }, AbortSignal.timeout(5000));
-      if (page.conversationId !== snapshot.conversationId) return;
+      const page = await readHistoryPage(historyBefore);
+      if (page?.conversationId !== snapshot.conversationId) return;
       setBrowsed((current) => ({ ...page, messages: [...page.messages, ...(current?.messages ?? snapshot.conversation)] }));
     } catch (error) {
       report(error);
     } finally {
       browsing.current = false;
     }
-  }, [connection, historyBefore, snapshot]);
+  }, [connection, historyBefore, readHistoryPage, snapshot]);
 
   useEffect(() => {
     if (!connection) return;
@@ -232,7 +241,8 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     const output = reader.kind === "child" ? child?.output : reader.kind === "task" ? taskDetail?.output : undefined;
     const status = reader.kind === "child" ? child?.status : taskDetail?.task.status;
     const operations = reader.kind === "child" ? child?.operations : reader.kind === "task" ? taskDetail?.operations : undefined;
-    updatePanel({
+    updatePanel((previous) => previous?.controllerReader === reader ? {
+      ...previous,
       ...controllerReaderPanel(reader),
       title,
       lines: [
@@ -257,7 +267,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
         { label: "[拒绝]", kind: "controller-decision", value: "deny" },
         { label: "[允许]", kind: "controller-decision", value: "approve" }
       ] : undefined
-    });
+    } : previous);
   }, [reader, detail, detailError, detailTaskId, files, snapshot, updatePanel, readingExecution]);
 
   const cloneReaderId = reader?.kind === "clone" ? reader.id : "";
@@ -281,6 +291,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     const actions: TuiCommandPanel["actions"] = [];
     if (clone.status === "active") actions.push({ label: "[立即运行]", kind: "controller-clone-run", value: clone.id });
     if (writable && clone.status !== "retired") actions.push({ label: "[管理]", kind: "controller-clone-manage", value: clone.id });
+    if (loaded?.tasksBefore) actions.push({ label: "[更早]", kind: "controller-task-history", value: loaded.tasksBefore });
     const schedule = cloneScheduleText(clone);
     updatePanel((previous) => previous?.controllerReader?.kind === "clone" && previous.controllerReader.id === cloneReaderId ? {
       ...previous, title: clone.name, actions,
@@ -304,6 +315,9 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const clones = snapshot.clones ?? [];
   const currentProject = projects.find((item) => item.id === snapshot.currentProjectId);
   const selectedTask = tasks.find((item) => item.id === taskId);
+  const showingChildTask = tab === "children" && selectedTask && (viewingChildren || childParents?.includes(taskId));
+  const showingFileTask = tab === "files" && selectedTask && Boolean(files?.length);
+  const showingTask = showingChildTask || showingFileTask;
   const active = tasks.filter((item) => item.status === "running" || item.status === "queued");
   const recent = tasks.filter((item) => item.status !== "running" && item.status !== "queued");
   const questions = snapshot.questions ?? [];
@@ -328,8 +342,11 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const rows = title ? [line(title, false, undefined, { bold: true })] : [];
   const section = (label: string) => line(label, true, undefined, { bold: true, sidebarDivider: true });
   const cloneProject = projects.find((item) => item.id === cloneProjectId);
-  const pinned = tab === "overview" && currentProject
-    ? [line("当前项目  " + currentProject.name, false, undefined, { ...target("controller-tab", "projects"), bold: true })]
+  const pinned = tab === "overview"
+    ? [
+      ...(currentProject ? [line("当前项目  " + currentProject.name, false, undefined, { ...target("controller-tab", "projects"), bold: true })] : []),
+      ...(snapshot.tasksBefore ? [line("[更早]  任务历史", false, "cyan", target("controller-task-history", snapshot.tasksBefore))] : []),
+    ]
     : tab === "clones" && cloneProject ? [
       line("[项目] " + cloneProject.name, false, undefined, target("controller-tab", "projects")),
       ...(!options.permissions.readonly ? [line("[＋ 新建克隆体]", false, "cyan", target("controller-clone-new", cloneProject.id))] : [])
@@ -382,7 +399,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (detail?.children?.length) rows.push(section("子智能体"));
     appendChildren();
   } else if (tab === "children") {
-    if (selectedTask && (viewingChildren || childParents?.includes(selectedTask.id))) {
+    if (showingChildTask && selectedTask) {
       rows.push(line("[切换任务]", false, undefined, target("controller-task", "")), line(selectedTask.title ?? selectedTask.project ?? selectedTask.id));
       appendChildren();
     } else {
@@ -404,6 +421,36 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     }
   }
   for (const row of [...pinned, ...rows]) row.text = stripVTControlCharacters(row.text).replace(/[\r\n\t]/g, " ");
+
+  function changeTab(next: Tab, restore = false) {
+    if (next === tab) return;
+    if (!showingTask) listOffsets.current[tab] = sidebarScroll.offset.current;
+    setTab(next);
+    sidebarScroll.setOffset(restore ? listOffsets.current[next] ?? 0 : 0);
+  }
+
+  function selectTask(id: string) {
+    if (tab === "children" || tab === "files") {
+      if (id === taskId) return;
+      if (id && !showingTask) listOffsets.current[tab] = sidebarScroll.offset.current;
+      sidebarScroll.setOffset(id ? 0 : listOffsets.current[tab] ?? 0);
+    } else {
+      changeTab("activity");
+    }
+    if (taskId !== id) {
+      setTaskId(id);
+      setDetail(undefined);
+      setFiles(undefined);
+    }
+  }
+
+  function backSidebar() {
+    if (showingTask) selectTask("");
+    else if (tab === "clones") changeTab("projects", true);
+    else if (tab !== "overview") changeTab("overview", true);
+    else return false;
+    return true;
+  }
 
   async function submit(prompt: string) {
     if (!options || !connection) return;
@@ -454,7 +501,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     } catch (error) { report(error); }
   }
 
-  async function select(kind: SidebarAction["kind"], id: string) {
+  async function select(kind: SidebarAction["kind"], id: string, returnTo?: TuiCommandPanel["returnTo"]) {
     if (!connection) return;
     const progress = PROJECT_ACTION_STATUS[kind];
     const actionKey = kind + ":" + id;
@@ -466,17 +513,15 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     }
     try {
       if (kind === "controller-sidebar") setSidebarOpen((value) => !value);
-      else if (kind === "controller-tab") setTab(id as Tab);
+      else if (kind === "controller-tab") changeTab(id as Tab);
       else if (kind === "controller-clones") {
         setCloneProjectId(id);
-        setTab("clones");
+        changeTab("clones");
       } else if (kind === "controller-clone-detail") {
         const clone = clones.find((item) => item.id === id);
         if (clone) showClone(clone);
       } else if (kind === "controller-clone-task") {
-        setTaskId(id);
-        setDetail(undefined);
-        updatePanel({ ...controllerReaderPanel({ kind: "task", id }), title: "正在读取…", lines: [] });
+        updatePanel({ ...controllerReaderPanel({ kind: "task", id }), returnTo, title: "正在读取…", lines: [] });
       } else if (kind === "controller-clone-manage") {
         const clone = clones.find((item) => item.id === id);
         if (!clone || clone.status === "retired") return;
@@ -520,12 +565,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
         const next = await connection.snapshot(AbortSignal.timeout(2000)).catch(() => null);
         if (next) acceptSnapshot(next);
       } else if (kind === "controller-task") {
-        if (taskId !== id) {
-          setTaskId(id);
-          setDetail(undefined);
-          setFiles(undefined);
-        }
-        if (tab !== "files" && tab !== "children") setTab("activity");
+        selectTask(id);
       } else if (kind === "controller-close") {
         const confirmation = await connection.call<ShutdownConfirmation>({ action: "confirm-stop" }, AbortSignal.timeout(5000));
         updatePanel({ kind: "side-detail", dialog: "confirm", title: "关闭 SuperAgent 后台？",
@@ -568,8 +608,11 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
 
   return {
     snapshot, transcriptSnapshot,
-    loadOlder, modelCatalog, failure, pendingActionStatus, sidebarOpen,
-    sidebar: { view: tab === "clones" ? "projects" : tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select,
+    loadOlder, readHistoryPage, modelCatalog, failure, pendingActionStatus, sidebarOpen,
+    readTaskHistoryPage(before: string, cloneId?: string) {
+      return connection.call<TaskHistoryPage>({ action: "task-history-page", value: before, id: cloneId }, AbortSignal.timeout(5000));
+    },
+    sidebar: { view: tab === "clones" ? "projects" : tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select, backSidebar,
     mutateClone, runClone,
     async loadModels() {
       const catalog = await connection.call<ControllerModelCatalog>({ action: "models" }, AbortSignal.timeout(5000));

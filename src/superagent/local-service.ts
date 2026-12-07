@@ -6,6 +6,7 @@ import { redactText } from "../core/events.ts";
 import { atomicWriteFile, withFileMutationLock } from "../storage/durable-file.ts";
 import { createSuperagent } from "./controller.ts";
 import { CHAT_HISTORY_PAGE_SIZE, SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalSnapshot } from "./local-protocol.ts";
+import { startServiceDiagnostics } from "./service-diagnostics.ts";
 
 type ChatRequest = {
   id: string;
@@ -17,6 +18,7 @@ type ChatRequest = {
 
 export async function runSuperagentService(env: NodeJS.ProcessEnv) {
   const directory = superagentDirectory(env);
+  const record = startServiceDiagnostics(directory);
   const endpointFile = path.join(directory, "endpoint.json");
   await withFileMutationLock(path.join(directory, "controller"), async () => {
     const token = randomBytes(32).toString("hex");
@@ -55,10 +57,13 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
     const confirmations = new Map<string, number>();
     let requestStop!: () => void;
     const stopRequested = new Promise<void>((resolve) => { requestStop = resolve; });
-    const stop = () => {
+    const stop = (signal: "SIGINT" | "SIGTERM") => {
+      if (!stopping) record(`stop-requested signal=${signal}`);
       stopping = true;
       requestStop();
     };
+    const onSigint = () => stop("SIGINT");
+    const onSigterm = () => stop("SIGTERM");
     const snapshot = (): LocalSnapshot => ({
       chatRevision,
       conversation: controller.conversation,
@@ -66,6 +71,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       historyBefore: controller.historyBefore,
       pending: active ? { id: active.id, prompt: active.prompt, text: active.text,
         additionalPrompts: active.followups, steering: guidance.length > 0, guidance: guidance.map(({ prompt }) => prompt) } : null,
+      taskReportDraft: controller.taskReportDraft,
       projectOpening,
       model: controller.model,
       modelProviderId: controller.modelProviderId,
@@ -79,6 +85,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       projects: controller.projects,
       currentProjectId: controller.currentProjectId,
       tasks: controller.listOverviewTasks(),
+      tasksBefore: controller.tasksBefore,
       clones: controller.listClones(),
       stopping
     });
@@ -178,6 +185,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         const expiry = confirmations.get(call.value ?? "");
         if (!expiry || expiry <= Date.now()) throw new Error("关闭确认已失效，请重新打开确认弹窗。");
         confirmations.clear();
+        record("stop-requested source=user");
         stopping = true;
         response.once("finish", requestStop);
         response.once("close", requestStop);
@@ -225,6 +233,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
           return controller.selectModel(value, call.id);
         case "select-project": return controller.selectProject(value);
         case "tasks": return controller.listTasks();
+        case "task-history-page": return controller.taskHistoryPage(value || undefined, call.id);
         case "clone-action": return controller.cloneAction(call.clone ?? {}, call.permissions ?? {});
         case "clone-detail": return controller.cloneDetail(value);
         case "clone-run": return controller.runClone(value, call.id ?? "", call.permissions ?? {}, true);
@@ -284,8 +293,8 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         default: throw new Error("未知操作。");
       }
     }
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -294,6 +303,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("SuperAgent 后台监听失败。");
       await atomicWriteFile(endpointFile, JSON.stringify({ version: SERVICE_VERSION, port: address.port, token, pid: process.pid }));
+      record("ready");
       await stopRequested;
     } finally {
       stopping = true;
@@ -306,11 +316,12 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
           server.closeAllConnections();
         });
         await fs.rm(endpointFile, { force: true });
-        process.off("SIGINT", stop);
-        process.off("SIGTERM", stop);
+        process.off("SIGINT", onSigint);
+        process.off("SIGTERM", onSigterm);
       }
     }
   }, { timeoutMs: 3000, staleMs: 500 });
+  record("stopped");
 }
 
 async function readCall(request: IncomingMessage): Promise<LocalCall> {
