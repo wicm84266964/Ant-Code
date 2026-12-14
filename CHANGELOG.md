@@ -4,6 +4,10 @@
 
 ## 2.1.8 - 2026-12-14
 
+北京时间 18:16:54 发布稳定版 [v2.1.8](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.8)。[PR #120](https://github.com/wicm84266964/Ant-Code/pull/120) 合并后，标签指向 `d6edbe57af0deac4c1f962e538717056ed8c69f1`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49261867441)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49262564399) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49263208748) 均通过。
+
+Windows 单元与集成测试 1,696 项全部通过，Linux 主分支 CI 同套件 1,687 项通过、9 项跳过。两端 Dashboard 浏览器测试均为 47 项全部通过。
+
 - SuperAgent 克隆体任务可多次接收子智能体回传，复查后能在原会话继续修改，定时维护进度独立保留。
 - 主控支持按需查看任务树、操作记录和输出。可直接引导、暂停、继续或终止任务，也能单独停止后台子智能体。
 - 终端详情展示模型与任务层级，支持双击过程行。关闭后台后重新启动时展示可跳过的欢迎动效。
