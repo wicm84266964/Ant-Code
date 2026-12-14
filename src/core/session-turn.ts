@@ -222,6 +222,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     parentSessionId: session.id,
     backgroundParentSessionId: session.id,
     hooksTrusted: options.hooksTrusted,
+    collectBackgroundResults: options.collectBackgroundResults,
     onBackgroundAgentEvent: (event: Record<string, unknown>) => emitEvent(eventOptions, event),
     onBackgroundTerminalEvent: (event: Record<string, unknown>) => emitEvent(eventOptions, event),
     policy: {

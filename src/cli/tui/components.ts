@@ -295,6 +295,7 @@ type TuiViewProps = {
   models?: ControllerModelOption[];
   controllerModel?: string;
   superagent?: boolean;
+  welcomeBack?: boolean;
   effortPicker?: boolean;
   currentModel?: string;
   currentModelProviderId?: string;
@@ -393,7 +394,27 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
   );
 }
 
-export function LogPane({ entries, width = 100, height, stream, pulse = 0, detailMode = "compact", thinkingVisible = false, scrollOffset = 0, transcriptAnchorId, streamScrollOffset = null, scrollbackMode = false, selectedEntryId = null, transcriptSelection = null, selectionSurfacesRef, pointerFeedback, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
+function SuperagentWelcome({ width, height, warning, returning, theme }: { width: number; height: number; warning?: string; returning?: boolean; theme: typeof DEFAULT_TUI_THEME }) {
+  const [step, setStep] = React.useState(0);
+  const expanded = width >= 40 && height >= 10;
+  React.useEffect(() => {
+    if (!expanded) return;
+    const timer = setInterval(() => setStep(value => (value + 1) % 20), 160);
+    return () => clearInterval(timer);
+  }, [expanded]);
+  const distance = Math.abs(step - 10);
+  const rail = Array.from({ length: 21 }, (_, i) => Math.abs(i - 10) === distance ? "●" : i === 10 ? "◆" : i % 5 ? "─" : "○").join("");
+  return h(Box, { height: Math.max(1, height - 3), flexDirection: "column", justifyContent: "center", alignItems: "center" },
+    expanded && h(Text, { color: themeColor(theme, "accent", "yellow") }, rail),
+    h(Text, { bold: true, wrap: "truncate" }, width >= 28 ? "Ant Code  /  SuperAgent" : "SuperAgent"),
+    expanded && h(Text, { dimColor: true }, " "),
+    expanded && h(Text, null, returning ? "欢迎回来" : "想让哪个项目先做什么？"),
+    warning ? h(Text, { color: "yellow", wrap: "truncate" }, warning)
+      : expanded && h(Text, { dimColor: true }, returning ? "即将回到上次对话 · 输入即可跳过" : "直接描述任务，或输入 / 查看命令")
+  );
+}
+
+export function LogPane({ welcomeBack, entries, width = 100, height, stream, pulse = 0, detailMode = "compact", thinkingVisible = false, scrollOffset = 0, transcriptAnchorId, streamScrollOffset = null, scrollbackMode = false, selectedEntryId = null, transcriptSelection = null, selectionSurfacesRef, pointerFeedback, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
   const initialLayout = resolveLogPaneLayout({
     height,
     streamActive: Boolean(stream?.active),
@@ -452,8 +473,10 @@ export function LogPane({ entries, width = 100, height, stream, pulse = 0, detai
       h(Text, { color: themeColor(theme, "conversation", "white"), bold: superagent }, "会话"),
       !superagent || viewport.offset > 0 ? h(Text, secondaryTextStyle(theme, superagent), counter) : null
     ),
-    viewport.totalRows === 0
-      ? h(Text, secondaryTextStyle(theme, superagent), superagent ? "暂无会话" : "暂无会话内容。输入 /help 或直接输入提示开始。")
+    superagent && !stream?.active && (!entries?.length || (entries.length === 1 && entries[0].kind === "gateway"))
+      ? h(SuperagentWelcome, { theme, returning: welcomeBack, width, height: height ?? 10, warning: entries?.[0]?.body })
+      : viewport.totalRows === 0
+        ? superagent ? null : h(Text, secondaryTextStyle(theme, superagent), "暂无会话内容。输入 /help 或直接输入提示开始。")
       : h(Box, { flexDirection: "row", flexShrink: 0 },
         h(Box, { flexDirection: "column", width: Math.max(1, (width ?? 100) - 6), flexShrink: 1 },
           paddedLines.map((item, index) => {

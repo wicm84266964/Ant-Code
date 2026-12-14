@@ -1,4 +1,5 @@
 const DELIVERY_ROUTES = {
+  coordinated: { mode: "high", label: "协作", reason: "多阶段协作与汇总" },
   code: { mode: "high", label: "代码", reason: "交付代码改动，需要验证" },
   public_content: { mode: "high", label: "对外成稿", reason: "交付论文或其他对外发布的成稿" },
   subagent_test: { mode: "high", label: "子智能体测试", reason: "需要实际启动并验证子智能体" },
@@ -24,5 +25,5 @@ export function resolveDeliveryRoute(delivery: unknown, objective = "") {
 }
 
 export function executionModeLabel(mode: "quick" | "high") {
-  return mode === "high" ? "高性能" : "快速";
+  return mode === "high" ? "克隆体任务" : "快速";
 }

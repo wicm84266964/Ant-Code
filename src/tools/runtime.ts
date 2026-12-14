@@ -203,6 +203,7 @@ export type ToolRuntimeOptions = {
   }) => boolean | Promise<boolean>;
   askUser?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   projectWorkSummary?: string;
+  collectBackgroundResults?: boolean;
   onBackgroundAgentEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   onBackgroundTerminalEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   visualEvidence?: import("../core/visual-evidence.ts").VisualEvidenceStore | null;
@@ -1443,6 +1444,12 @@ async function startBackgroundAgentTool(
       wakeParent,
       wakeReason
     }))
+    .catch((error: unknown) => {
+      if (!options.collectBackgroundResults) throw error;
+      return notifyBackgroundAgentEvent(options, {
+        type: "subagent_delivery_failed", taskId, message: String(error)
+      });
+    })
     .finally(() => {
       unregister();
     });
@@ -1485,6 +1492,7 @@ async function finalizeBackgroundAgentTool(options: ToolRuntimeOptions, state: {
     value && typeof value === "object" ? value as GroupUpdateResult : {}
   );
   let groupResult = asGroupUpdate(await groupStore.readGroup(state.groupId));
+  if (options.collectBackgroundResults && !groupResult.group) throw new Error("找不到后台任务组");
   if (!groupResult.ok) {
     return;
   }
@@ -1502,6 +1510,7 @@ async function finalizeBackgroundAgentTool(options: ToolRuntimeOptions, state: {
     summary: summary.summary
   };
   groupResult = asGroupUpdate(await groupStore.updateGroup(state.groupId, patch));
+  if (!groupResult.ok && options.collectBackgroundResults) throw new Error("无法更新后台任务组");
   if (!groupResult.ok) {
     return;
   }
@@ -1534,6 +1543,18 @@ async function finalizeBackgroundAgentTool(options: ToolRuntimeOptions, state: {
     completed: summary.completed,
     summary: summary.summary
   });
+  // A managed session consumes each member exactly once, including late siblings of an "any" group.
+  if (options.collectBackgroundResults) {
+    const child = tasks.find((task) => task.id === state.taskId);
+    if (!child) throw new Error("找不到子智能体回传记录");
+    await notifyBackgroundAgentEvent(options, {
+      type: "subagent_delivery", taskId: state.taskId, status: child.status,
+      title: child.title, summary: child.outputSummary || child.output || child.latestProgress,
+      wakePrompt: buildSubagentGroupWakePrompt({ group: { id: group.id, parentSessionId: group.parentSessionId, wakeReason: group.wakeReason }, tasks: [child],
+        maxBytes: options.config?.agents?.backgroundWakeup?.maxWakeSummaryBytes })
+    });
+    return;
+  }
   if (!group || !shouldQueueWakePrompt(group, summary)) {
     return;
   }

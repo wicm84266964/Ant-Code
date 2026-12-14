@@ -27,6 +27,9 @@ export type ProjectTask = {
   createdAt: string;
   sessionId?: string;
   verification?: string;
+  control?: "pausing" | "paused" | "resuming" | "guiding" | "stopping";
+  cloneTask?: boolean;
+  worker?: import("./preferences.ts").Target;
   cloneId?: string;
   queuedCloneInput?: string;
 };
@@ -72,7 +75,7 @@ export async function openSuperagentState(directory: string) {
   }
   const interrupted = (task: ProjectTask) => task.status === "running" ||
     (task.status === "queued" && !task.queuedCloneInput);
-  const usesOldCloneRoute = (task: ProjectTask) => task.status === "queued" && Boolean(task.cloneId) &&
+  const usesOldCloneRoute = (task: ProjectTask) => task.status === "queued" && Boolean(task.cloneId) && !task.cloneTask &&
     (task.mode !== "quick" || task.delivery !== "routine");
   if (state.tasks.some((task) => interrupted(task) || usesOldCloneRoute(task))) {
     await mutate((snapshot) => {
@@ -188,11 +191,11 @@ export async function openSuperagentState(directory: string) {
         if (clone?.schedule && clone.status === "active" && clone.nextRunAt === dueAt) clone.nextRunAt = nextCloneRun(clone.schedule);
       });
     },
-    async createTask(projectId: string, title: string, route: Pick<ProjectTask, "delivery" | "mode" | "reason">, taskId = randomUUID(),
-      cloneId?: string, dueAt?: string, queuedCloneInput?: string) {
+    async createTask(projectId: string, title: string, route: Pick<ProjectTask, "delivery" | "mode" | "reason">, taskId: string = randomUUID(),
+      cloneId?: string, dueAt?: string, queuedCloneInput?: string, worker?: ProjectTask["worker"]) {
       const task: ProjectTask = {
         id: taskId, projectId, title, delivery: route.delivery, mode: route.mode, reason: route.reason,
-        status: "queued", createdAt: new Date().toISOString(), cloneId, queuedCloneInput
+        status: "queued", createdAt: new Date().toISOString(), cloneId, queuedCloneInput, worker, cloneTask: route.mode === "high"
       };
       return mutate((snapshot) => {
         if (!snapshot.projects.some((project) => project.id === projectId)) throw new Error("项目已取消注册。");
@@ -205,6 +208,18 @@ export async function openSuperagentState(directory: string) {
           }
         }
         snapshot.tasks.push(task);
+        return { ...task };
+      });
+    },
+    async reopenTask(id: string, queuedCloneInput?: string) {
+      return mutate((snapshot) => {
+        const task = snapshot.tasks.find((item) => item.id === id);
+        if (!task?.sessionId || task.mode !== "high" || ["queued", "running"].includes(task.status)) {
+          throw new Error("只能续办已结束的克隆体任务。");
+        }
+        task.status = "queued";
+        task.queuedCloneInput = queuedCloneInput;
+        delete task.verification;
         return { ...task };
       });
     },

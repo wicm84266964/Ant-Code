@@ -59,7 +59,7 @@ export type TaskDetail = {
   children?: ExecutionChild[];
   archiveOnly?: boolean;
 };
-export type CloneSummary = ProjectClone & { running: number; queued: number };
+export type CloneSummary = ProjectClone & { model?: string; running: number; queued: number };
 export type CloneDetail = { clone: CloneSummary; progress: string; tasks: TaskSummary[]; tasksBefore?: string | null };
 export type LocalSnapshot = {
   chatRevision?: number;
@@ -87,7 +87,9 @@ export type LocalSnapshot = {
   clones?: CloneSummary[];
 };
 export type ShutdownConfirmation = { confirmation: string; activeTasks: number };
+export type TaskCommand = { action: "guide" | "pause" | "resume" | "stop" | "reopen"; taskId: string; childId?: string; guidance?: string };
 export type LocalCall = {
+  command?: TaskCommand;
   action: string;
   value?: string;
   historyLimit?: number;

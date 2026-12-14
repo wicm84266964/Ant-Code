@@ -311,6 +311,19 @@ export function useTuiAppCore(props: TuiAppProps) {
     offset: sidePanelOffsetRef, setOffset: setSideOffset
   });
   const controllerSnapshot = controller?.transcriptSnapshot;
+  const [welcome, setWelcome] = useState(() => Boolean(props.superagent?.connection.startedService &&
+    props.superagent.initial.conversation.length && !props.superagent.initial.pending));
+  const skipWelcome = Boolean(inputBuffer || busy || stream?.active || commandPanel || pendingQuestion || pendingApproval ||
+    controllerSnapshot?.pending || controllerSnapshot?.taskReportDraft);
+  useEffect(() => {
+    if (!welcome) return;
+    if (skipWelcome) {
+      setWelcome(false);
+      return;
+    }
+    const timer = setTimeout(() => setWelcome(false), 2400);
+    return () => clearTimeout(timer);
+  }, [welcome, skipWelcome]);
   useEffect(() => {
     if (!controllerSnapshot) return;
     const { pending, taskReportDraft } = controllerSnapshot;
@@ -939,6 +952,7 @@ export function useTuiAppCore(props: TuiAppProps) {
   return {
     props,
     controller,
+    showWelcome: welcome && !skipWelcome,
     headerTargetsRef,
     promptTargetsRef,
     pointerFeedback: { hovered: hoveredAction, pressed: pressedAction },

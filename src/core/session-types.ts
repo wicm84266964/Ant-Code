@@ -56,6 +56,7 @@ export type CreateSessionOptions = {
   fullAccess?: boolean;
   resume?: string | null;
   resumeFullContext?: boolean;
+  useCurrentPermissions?: boolean;
   hooksTrusted?: boolean;
 };
 
@@ -171,6 +172,7 @@ export type TurnChangeTracker = {
 };
 
 export type RunSessionTurnOptions = {
+  collectBackgroundResults?: boolean;
   prompt: string;
   projectWorkSummary?: string;
   quickMode?: boolean;

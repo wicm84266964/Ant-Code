@@ -109,19 +109,20 @@ export async function createSession(options: CreateSessionOptions): Promise<Agen
     contextWindow.lastFallbackReason = resumedWindow.lastFallbackReason ?? null;
     contextWindow.lastInternalAgent = resumedWindow.lastInternalAgent ?? null;
   }
+  const savedPermissions = options.useCurrentPermissions ? null : resumed;
   const permissionMode = normalizePermissionModeValue(
-    typeof resumed?.permissionMode === "string"
-      ? resumed.permissionMode
+    typeof savedPermissions?.permissionMode === "string"
+      ? savedPermissions.permissionMode
       : resolvePermissionModeFromFlags({
-    readonly: resumed?.readonly ?? options.readonly,
-    allowWrite: resumed?.allowWrite ?? options.allowWrite,
-    allowCommand: resumed?.allowCommand ?? options.allowCommand,
-    fullAccess: resumed?.fullAccess ?? options.fullAccess
+    readonly: savedPermissions?.readonly ?? options.readonly,
+    allowWrite: savedPermissions?.allowWrite ?? options.allowWrite,
+    allowCommand: savedPermissions?.allowCommand ?? options.allowCommand,
+    fullAccess: savedPermissions?.fullAccess ?? options.fullAccess
     })
   );
   const usage = normalizeProviderUsageAggregate(resumed?.usage);
   const fullAccess = permissionMode === "fullAccess";
-  const permissionReadonlyLocked = permissionMode === "plan" && Boolean(resumed?.permissionReadonlyLocked ?? options.readonly);
+  const permissionReadonlyLocked = permissionMode === "plan" && Boolean(savedPermissions?.permissionReadonlyLocked ?? options.readonly);
 
   const resumedMessages = Array.isArray(resumed?.messages) ? resumed.messages : [];
   const resumedTranscriptMessages = limitTranscriptMemory(

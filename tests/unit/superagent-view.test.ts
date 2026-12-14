@@ -421,6 +421,24 @@ test("an active reply shows project authorization and continues after one click"
   }
 });
 
+test("only a cold launch previews the welcome screen before restoring history", async () => {
+  const initial: LocalSnapshot = { conversation: [{ role: "assistant", content: "上次讨论的方案" }], pending: null,
+    notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false, tasks: [] };
+  for (const mode of ["timeout", "typing", "reconnect"]) {
+    const terminal = renderController(initial, undefined, undefined, mode !== "reconnect");
+    try {
+      if (mode !== "reconnect") {
+        await until(() => terminal.frame.includes("欢迎回来"));
+        assert.doesNotMatch(terminal.frame, /上次讨论的方案/);
+      }
+      if (mode === "typing") terminal.stdin.write("继续讨论");
+      await until(() => terminal.frame.includes("上次讨论的方案"));
+      assert.doesNotMatch(terminal.frame, /欢迎回来/);
+      if (mode === "typing") assert.match(terminal.frame, /继续讨论/);
+    } finally { terminal.app.unmount(); }
+  }
+});
+
 test("empty controller keeps the composer at the bottom when the terminal narrows", async () => {
   const terminal = renderController();
   try {
@@ -428,6 +446,10 @@ test("empty controller keeps the composer at the bottom when the terminal narrow
     assert.match(terminal.frame, /\[总览\] 子智能体 项目 文件/);
     assert.match(terminal.frame, /暂无在途任务/);
     assert.equal(terminal.point(">").y, 21);
+    assert.match(terminal.frame, /Ant Code  \/  SuperAgent/);
+    const firstRail = terminal.frame.split("\n").find(row => row.includes("─") && row.includes("●"));
+    assert.ok(firstRail);
+    await until(() => !terminal.frame.includes(firstRail));
 
     terminal.resize(64, 20);
     await until(() => terminal.frame.includes("[侧栏]") && !terminal.frame.includes("[总览]"));
@@ -846,7 +868,7 @@ test("files tab offers only tasks with files and omits empty file groups", async
 });
 
 test("task and child details support dragging the scrollbar and jumping on its track", async () => {
-  const task = { id: "long-task", projectId: "alpha", project: "alpha", title: "长任务",
+  const task = { id: "long-task", projectId: "alpha", project: "alpha", title: "长任务", worker: { model: "worker-model" },
     mode: "high", modeLabel: "高性能", status: "running", reason: "任务开头", createdAt: "2026-12-01" } as const;
   const sample = Array.from({ length: 60 }, (_, index) => "记录 " + (index + 1)).join("\n\n");
   let childOutput = sample + "\n\n子智能体结尾";
@@ -855,14 +877,16 @@ test("task and child details support dragging the scrollbar and jumping on its t
   }, async (call) => {
     assert.equal(call.action, "task");
     return { task, output: sample + "\n\n任务结尾",
-      children: [{ id: "child", title: "长输出子智能体", status: "running", output: childOutput }] };
+      children: [{ id: "child", title: "长输出子智能体", model: "child-model", status: "running", output: childOutput }] };
   });
   try {
     await until(() => terminal.frame.includes(task.title));
     terminal.click(task.title);
     await until(() => terminal.frame.includes("[查看分身详情]"));
-    terminal.click("[查看分身详情]");
-    await until(() => terminal.frame.includes("任务开头") && terminal.frame.includes("█"));
+    terminal.click(task.title);
+    terminal.click(task.title);
+    await until(() => terminal.frame.includes("worker-model") && terminal.frame.includes("任务开头") && terminal.frame.includes("█"));
+    assert.match(terminal.frame, /引导会话.*暂停.*停止任务/);
     const top = terminal.point("█");
     const bottom = { x: top.x, y: terminal.point("1-19/").y - 1 };
     terminal.pointer(0, bottom);
@@ -883,6 +907,7 @@ test("task and child details support dragging the scrollbar and jumping on its t
     terminal.click("长输出子智能体");
     terminal.click("长输出子智能体");
     await until(() => terminal.frame.includes("[返回]") && terminal.frame.includes("█"));
+    assert.match(terminal.frame, /child-model/);
     dragThumb({ ...bottom, x: bottom.x - 8 });
     await until(() => terminal.frame.includes("子智能体结尾"));
     childOutput += "\n\n新增输出";
@@ -1131,8 +1156,8 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
 
 function renderController(initial: LocalSnapshot = {
   conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false, tasks: []
-}, call: (call: LocalCall) => Promise<unknown> = async () => undefined, openingProject?: ProjectRegistration) {
-  const connection = { pid: 1, async snapshot() { return structuredClone(initial); }, async call<T>(request: LocalCall) { return await call(request) as T; } };
+}, call: (call: LocalCall) => Promise<unknown> = async () => undefined, openingProject?: ProjectRegistration, startedService = false) {
+  const connection = { startedService, pid: 1, async snapshot() { return structuredClone(initial); }, async call<T>(request: LocalCall) { return await call(request) as T; } };
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   let frame = "";
   let ansiFrame = "";
