@@ -268,6 +268,9 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
           if (!task) throw new Error("找不到任务。");
           return controller.getFiles(task);
         }
+        case "task-control":
+          if (!call.command) throw new Error("缺少任务指令。");
+          return controller.controlTask(call.command, call.permissions);
         case "cancel": return controller.cancel(value);
         case "approvals": return controller.listApprovals();
         case "approve": return controller.respondToApproval(value, true);

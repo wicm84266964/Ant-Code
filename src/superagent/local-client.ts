@@ -7,7 +7,7 @@ import { withFileMutationLock } from "../storage/durable-file.ts";
 import { SERVICE_FLAG, SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalEndpoint, type LocalSnapshot } from "./local-protocol.ts";
 import { openServiceLog, SERVICE_LOG } from "./service-diagnostics.ts";
 
-export type SuperagentConnection = ReturnType<typeof createConnection>;
+export type SuperagentConnection = ReturnType<typeof createConnection> & { startedService?: boolean };
 
 export async function connectSuperagent(env: NodeJS.ProcessEnv) {
   const directory = superagentDirectory(env);
@@ -37,7 +37,7 @@ export async function connectSuperagent(env: NodeJS.ProcessEnv) {
     while (Date.now() < deadline) {
       if (failure) throw failure;
       const candidate = await probe(endpointFile);
-      if (candidate && !candidate.stopping) return candidate.connection;
+      if (candidate && !candidate.stopping) return { ...candidate.connection, startedService: true };
       if (child.exitCode !== null) break;
       await delay(80);
     }

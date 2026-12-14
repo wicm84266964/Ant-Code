@@ -282,7 +282,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.ok(controller.conversation.every(({ content }) => !content.includes("核验细节")));
 
     const probeReply = await controller.chat("测试子智能体");
-    assert.match(probeReply, /^「验证子智能体」已交给分身处理。/u);
+    assert.match(probeReply, /^「验证子智能体」已交给项目默认克隆体处理。/u);
     await until(() => controller!.conversation.some((message) => message.content.startsWith("「验证子智能体」已完成。")));
     const completion = controller.conversation.find((message) => message.content.startsWith("「验证子智能体」已完成。"));
     assert.equal(completion?.content, "「验证子智能体」已完成。\n\n子智能体验证通过，1 个子智能体已完成。\n\n" + probeReport);
@@ -298,7 +298,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.match(modelContexts.get("child") ?? "", /使用已确认的新核验规则/);
 
     await controller.chat("检查漏跑子智能体");
-    await until(() => controller!.conversation.some((message) => message.content === "「检查漏跑」失败。\n\n分身未启动子智能体，测试未通过。"));
+    await until(() => controller!.conversation.some((message) => message.content === "「检查漏跑」失败。\n\n克隆体未启动子智能体，测试未通过。"));
     assert.doesNotMatch(controller.conversation.at(-1)!.content, /未经验证的通过结论/);
     assert.equal(controller.listTasks().find((item) => item.title === "检查漏跑")?.status, "failed");
     await controller.close();
@@ -306,7 +306,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.deepEqual((await controller.getActivity(probe, true)).operations, execution.operations);
     assert.deepEqual(await controller.listChildTaskParents(), [probe.id]);
     const failedProbe = controller.listTasks().find((item) => item.title === "检查漏跑")!;
-    assert.match(await controller.getResult(failedProbe) ?? "", /^分身未启动子智能体，测试未通过。/);
+    assert.match(await controller.getResult(failedProbe) ?? "", /^克隆体未启动子智能体，测试未通过。/);
 
     const routineOperations = (await controller.getActivity(task, true)).operations;
     await fs.rename(projectA, path.join(root, "moved-alpha"));

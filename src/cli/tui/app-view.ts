@@ -614,7 +614,8 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
     h(Box, { flexDirection: wide ? "row" : "column", height: bodyRows, minHeight: bodyRows, flexShrink: 0 },
       controllerSidebarOpen ? null : h(LogPane, {
-        entries,
+        welcomeBack: s.showWelcome,
+        entries: s.showWelcome ? [] : entries,
         width: mainWidth,
         height: bodyRows,
         stream,

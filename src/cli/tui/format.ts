@@ -31,12 +31,13 @@ export type TuiLine = RichLine & {
 
 export type SidebarAction = {
   kind: "view" | "workflow-filter" | "task-filter" | "task" | "group" | "detail" | "scroll"
-    | "controller-sidebar" | "controller-tab" | "controller-project" | "controller-task" | "controller-child" | "controller-reader"
+    | "controller-sidebar" | "controller-tab" | "controller-project" | "controller-activity" | "controller-task" | "controller-child" | "controller-reader"
     | "controller-file" | "controller-approval" | "controller-decision" | "controller-close" | "controller-stop" | "controller-authorize"
     | "controller-remove-project" | "controller-unregister-project"
     | "controller-clones" | "controller-clone-new" | "controller-clone-detail" | "controller-clone-manage"
     | "controller-clone-run" | "controller-clone-schedule" | "controller-clone-clear-schedule"
     | "controller-clone-pause" | "controller-clone-resume" | "controller-clone-retire" | "controller-clone-confirm"
+    | "controller-guide" | "controller-reopen" | "controller-pause" | "controller-resume" | "controller-halt" | "controller-child-halt"
     | "controller-clone-stop" | "controller-clone-task"
     | "controller-task-history" | "controller-task-page"
     | "detail-return" | "transcript-toggle" | "controller-question" | "question-choice" | "question-submit"

@@ -1111,7 +1111,11 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         if (!result.cancelled) accept(result.answer);
       } });
     };
-    if (action === "controller-clone-new") {
+    if (action === "controller-guide" || action === "controller-reopen") {
+      const reopen = action === "controller-reopen";
+      ask(reopen ? "接续原任务" : "引导会话", reopen ? "需要补充或修正什么？" : "接下来要怎样调整？", "发送",
+        guidance => void controller.control({ action: reopen ? "reopen" : "guide", taskId: id, guidance }));
+    } else if (action === "controller-clone-new") {
       const project = controller.snapshot.projects?.find((project) => project.id === id);
       if (!project) return;
       const nameStep = (error = "") => ask("新建克隆体 · " + project.name, error || "名称", "下一步", (name) => {
@@ -1452,11 +1456,11 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         return true;
       }
       if (s.controller && action.startsWith("controller-")) {
-        if (action === "controller-clone-new" || action === "controller-clone-run" || action === "controller-clone-schedule") {
+        if (action === "controller-guide" || action === "controller-reopen" || action === "controller-clone-new" || action === "controller-clone-run" || action === "controller-clone-schedule") {
           openCloneInput(value, action);
           return true;
         }
-        if (action === "controller-child") {
+        if (action === "controller-child" || action === "controller-activity") {
           const last = s.lastSideTaskClickRef.current;
           const now = Date.now();
           s.setSelectedSideTaskId(value);
@@ -1470,7 +1474,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
           (current.commandPanel.controllerReader?.kind === "clone" || current.commandPanel.taskHistory)
           ? { panel: current.commandPanel, offset: current.commandPanelOffset } : undefined;
         if (!detail || returnTo) setCommandPanelOffset(0);
-        void s.controller.select(action, value, returnTo);
+        void s.controller.select(action === "controller-activity" ? "controller-reader" : action, value, returnTo);
         return true;
       }
       if (action !== "task") {

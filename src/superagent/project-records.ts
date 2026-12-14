@@ -113,6 +113,7 @@ export function projectRecords(directory: string, projectId: string, transcript:
       if (!operations.length) return;
       return {
         operations,
+        workSummary: typeof saved.workSummary === "string" ? saved.workSummary : undefined,
         output: typeof saved.output === "string" ? saved.output : undefined,
         children: Array.isArray(saved.children) ? saved.children as ExecutionChild[] : undefined
       };
@@ -136,6 +137,8 @@ export type ExecutionOperation = {
 };
 
 export type ExecutionChild = {
+  model?: string | null;
+  stoppable?: boolean;
   id: string;
   title: string;
   profile: string;
@@ -145,7 +148,7 @@ export type ExecutionChild = {
   operations?: ExecutionOperation[];
 };
 
-type TaskExecutionRecord = { operations: ExecutionOperation[]; output?: string; children?: ExecutionChild[] };
+type TaskExecutionRecord = { workSummary?: string; operations: ExecutionOperation[]; output?: string; children?: ExecutionChild[] };
 
 export function recordText(value: unknown, limit = 2400): string {
   const text = redactPersistedText(stripVTControlCharacters(String(value ?? ""))).trim();
