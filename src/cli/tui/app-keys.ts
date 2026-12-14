@@ -889,7 +889,8 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       if (key.return) {
         const selected = current.modelOptions[current.modelPickerIndex];
         if (selected) {
-          if (s.controller) void submitInput(selected.provider
+          if (s.controller?.modelCatalog?.effortPicker) void submitInput("/effort " + selected.id);
+          else if (s.controller) void submitInput(selected.provider
             ? `/model use --channel ${selected.provider.id} ${selected.id}`
             : "/model use " + selected.id);
           else switchModel(selected);

@@ -75,6 +75,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       projectOpening,
       model: controller.model,
       modelProviderId: controller.modelProviderId,
+      reasoningEffort: controller.reasoningEffort,
       controllerUsage: controller.usage,
       notices: notices.slice(),
       pendingApprovals: controller.listApprovals().length,
@@ -191,10 +192,12 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         response.once("close", requestStop);
         reply(response, 200, true);
       } else {
-        reply(response, 200, await execute(call));
+        const abort = new AbortController();
+        response.once("close", () => abort.abort());
+        reply(response, 200, await execute(call, abort.signal));
       }
     }
-    async function execute(call: LocalCall): Promise<unknown> {
+    async function execute(call: LocalCall, signal: AbortSignal): Promise<unknown> {
       const value = call.value ?? "";
       switch (call.action) {
         case "register":
@@ -226,6 +229,18 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         }
         case "history-search": return controller.searchHistory(value);
         case "history-clear": return controller.clearHistory();
+        case "context": case "startup": case "default-effort": case "role":
+          return controller.preference(call.action, value, call.permissions?.readonly);
+        case "usage": return controller.usageReport();
+        case "compact": return controller.compact(value, signal);
+        case "efforts": return controller.efforts();
+        case "select-effort": return controller.selectEffort(value);
+        case "detect-efforts":
+          if (call.permissions?.readonly) throw new Error("只读模式无法保存检测结果。");
+          return controller.detectEfforts();
+        case "refresh-models":
+          if (call.permissions?.readonly) throw new Error("只读模式无法保存模型。请用 /model 查看已配置的模型。");
+          return controller.refreshModels();
         case "models": return controller.modelCatalog();
         case "select-model": return controller.selectModel(value);
         case "select-provider-model":

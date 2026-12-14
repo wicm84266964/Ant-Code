@@ -56,9 +56,10 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     if (body.messages[0].content.includes("现在是任务完成回执")) {
       const event = JSON.parse(prompt);
       assert.equal(event.event, "project_task_completed");
-      assert.equal(request.headers["x-session-affinity"], chatAffinity);
+      assert.notEqual(request.headers["x-session-affinity"], chatAffinity);
+      assert.equal(request.headers["x-session-affinity"], "report-" + event.taskId);
       assert.deepEqual(toolNames, []);
-      assert.ok(body.messages.some((entry) => entry.role === "user" && entry.content === "你好"));
+      assert.equal(body.messages.length, 2);
       assert.equal(event.partial, false);
       completionReports += 1;
       if (event.title === longTitle) {
@@ -68,10 +69,10 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
         assert.equal(event.output, routineReport);
         message.content = routineConclusion;
       }
-    } else if (body.messages[0].content.includes("本轮操作已告一段落")) {
-      assert.deepEqual(toolNames, []);
+    } else if (body.tool_choice === "none") {
+      assert.ok(toolNames.includes("dispatch_project_task"));
       assert.equal(body.stream, true);
-      const result = JSON.parse(body.messages.at(-1).content);
+      const result = JSON.parse(body.messages.at(-2).content);
       message.content = result.error ?? `「${result.title}」可以开始了。编号 ${result.taskId}`;
     } else if (toolNames.includes("dispatch_project_task")) {
       chatAffinity = String(request.headers["x-session-affinity"]);
@@ -281,7 +282,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.ok(controller.conversation.every(({ content }) => !content.includes("核验细节")));
 
     const probeReply = await controller.chat("测试子智能体");
-    assert.match(probeReply, /^「验证子智能体」可以开始了。/u);
+    assert.match(probeReply, /^「验证子智能体」已交给分身处理。/u);
     await until(() => controller!.conversation.some((message) => message.content.startsWith("「验证子智能体」已完成。")));
     const completion = controller.conversation.find((message) => message.content.startsWith("「验证子智能体」已完成。"));
     assert.equal(completion?.content, "「验证子智能体」已完成。\n\n子智能体验证通过，1 个子智能体已完成。\n\n" + probeReport);
@@ -352,9 +353,10 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
-    const prompt = body.messages.at(-1)?.content;
-    if (body.messages[0].content.includes("本轮操作已告一段落")) {
-      assert.deepEqual(body.tools ?? [], []);
+    const retry = body.messages.at(-1)?.content?.includes?.("本轮没有创建任务");
+    const prompt = body.messages.at(retry || body.tool_choice === "none" ? -2 : -1)?.content;
+    if (body.tool_choice === "none") {
+      assert.ok(body.tools.length);
       assert.equal(body.stream, true);
       const receipt = JSON.parse(prompt);
       assert.equal(receipt.status, "starting");
@@ -374,7 +376,7 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
       const count = (attempts.get(prompt) ?? 0) + 1;
       attempts.set(prompt, count);
-      if (prompt === replyFailure || (prompt === recovered && body.messages[0].content.includes("本轮没有创建任务"))) {
+      if (prompt === replyFailure || (prompt === recovered && retry)) {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
           role: "assistant", content: null, tool_calls: [dispatchTool("retry", projectId, prompt, "routine", prompt === replyFailure ? replyFailure : "核对 issue")]
@@ -615,7 +617,7 @@ async function testQuickImageTool(currentModel: string) {
     const agent = controller = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {} });
     projectId = (await agent.register(cwd)).id;
 
-    assert.equal(await agent.chat(objective), "我已经安排查看截图。");
+    assert.match(await agent.chat(objective), /「查看截图」已交给分身处理。 · 任务/);
     await until(() => agent.conversation.some(({ content }) => content.includes(analysis)));
     const task = agent.listTasks()[0];
     assert.equal(task.mode, "quick");
@@ -654,7 +656,7 @@ async function testQuickImageTool(currentModel: string) {
 }
 
 function dispatchTool(id: string, projectId: string | undefined, objective: string, delivery: string, title?: string) {
-  return { id, type: "function", function: { name: "dispatch_project_task", arguments: JSON.stringify({ projectId, objective, delivery, title }) } };
+  return { id, type: "function", function: { name: "dispatch_project_task", arguments: JSON.stringify({ projectId, objective, delivery, title, needsReply: id === "retry" }) } };
 }
 
 async function until(check: () => boolean) {

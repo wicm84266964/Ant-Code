@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createFileRepository, ConfigRevisionConflictError } from "../config-v2/file-repository.ts";
-import { importProviderCatalog, saveAgentRouting, saveModelContextWindow, saveProviderAgentModels, type ImportProviderCatalogInput } from "../config-v2/import-provider-catalog.ts";
+import { appendProviderModels, importProviderCatalog, saveAgentRouting, saveModelContextWindow, saveProviderAgentModels, type ImportProviderCatalogInput } from "../config-v2/import-provider-catalog.ts";
 import {
   defaultSelection,
   applyModelProbe,
@@ -439,7 +439,18 @@ export function dashboardV2ErrorResult(error: unknown) {
   throw error;
 }
 
-/** @param {{ cwd: string; env?: NodeJS.ProcessEnv; scope: unknown; expectedRevision: unknown }} options */
+export async function appendV2ProviderModels(options: {
+  cwd: string; env: NodeJS.ProcessEnv; scope: "global" | "project"; expectedRevision: unknown;
+  expectedCredentialsRevision: unknown; providerId: string; models: ImportProviderCatalogInput["models"];
+}) {
+  return withModelSettingsMutationLock(options, async () => {
+    const context = await mutationContext(options);
+    const { document, added } = appendProviderModels(context.snapshot.data, options.providerId, options.models);
+    if (added) await writeSettingsWithCredential({ ...context, document, expectedCredentialsRevision: options.expectedCredentialsRevision });
+    return added;
+  });
+}
+
 async function mutationContext(options: { cwd: string; env?: NodeJS.ProcessEnv; scope: unknown; expectedRevision: unknown }) {
   const scope = explicitScope(options.scope);
   const expectedRevision = requiredRevision(options.expectedRevision, "expectedRevision");

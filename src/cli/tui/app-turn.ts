@@ -465,10 +465,12 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   [highPerformanceSessions, sessionRef]);
   const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string; quickMode?: boolean } = {}) => {
     const controllerCommand = s.controller ? parseSlashCommand(prompt) : null;
-    if (s.controller && controllerCommand?.name.toLowerCase() === "model" && controllerCommand.args.length === 0) {
-      const { current, currentProvider, models } = await s.controller.loadModels();
+    if (s.controller && controllerCommand && /^(model|effort)$/i.test(controllerCommand.name) && controllerCommand.args.length === 0) {
+      const effort = controllerCommand.name.toLowerCase() === "effort";
+      const { current, currentProvider, models } = await s.controller.loadModels(effort);
       if (!models.length) {
-        addEntry("output", "/model", "后台没有可选模型。");
+        if (effort) addEntry("output", "/effort", "当前模型没有可选的思考档位。");
+        else addEntry("output", "/model", "后台没有可选模型。");
         return;
       }
       setModelPickerIndex(Math.max(0, models.findIndex((model) =>

@@ -90,7 +90,7 @@ export function createLabModelGateway(config: import("../config/load-config.ts")
     /**
      * @param {{ messages: Array<Record<string, any>>; tools?: Array<Record<string, any>>; toolResults?: Array<Record<string, any>>; sessionId?: string; stream?: boolean; signal?: AbortSignal; onEvent?: (event: Record<string, any>) => void | Promise<void> }} request
      */
-    async sendChat(request: { messages: Array<Record<string, unknown>>; tools?: Array<Record<string, unknown>>; toolResults?: Array<Record<string, unknown>>; sessionId?: string; sessionAffinity?: string; stream?: boolean; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void | Promise<void> }): Promise<GatewayChatResult> {
+    async sendChat(request: { disableTools?: boolean; messages: Array<Record<string, unknown>>; tools?: Array<Record<string, unknown>>; toolResults?: Array<Record<string, unknown>>; sessionId?: string; sessionAffinity?: string; stream?: boolean; signal?: AbortSignal; onEvent?: (event: Record<string, unknown>) => void | Promise<void> }): Promise<GatewayChatResult> {
       if (config.lab.sourceCredentialSelectionRequired) {
         throw new Error("请先在设置页为当前 URL 来源选择生效凭据；未发送模型请求。");
       }
@@ -141,6 +141,9 @@ export function createLabModelGateway(config: import("../config/load-config.ts")
           ? createAnthropicMessagesRequest(requestInput)
           : createGatewayRequest(requestInput);
 
+      if (request.disableTools && (protocol === "openai-chat" || protocol === "openai-responses")) {
+        Object.assign(gatewayRequest, { tool_choice: "none" });
+      }
       const maxRetries = resolveGatewayMaxRetries(config);
       const maxAttempts = maxRetries + 1;
       const timeoutMs = resolveGatewayTimeoutMs(config);
@@ -1038,7 +1041,7 @@ function resolveOpenAIExtraBody(config: import("../config/load-config.ts").LabAg
 /**
  * @param {import("../config/load-config.ts").LabAgentConfig | undefined} config
  */
-function resolveReasoningEffort(config: import("../config/load-config.ts").LabAgentConfig | undefined) {
+export function resolveReasoningEffort(config: import("../config/load-config.ts").LabAgentConfig | undefined) {
   if (!config) {
     return null;
   }

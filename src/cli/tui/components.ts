@@ -295,6 +295,7 @@ type TuiViewProps = {
   models?: ControllerModelOption[];
   controllerModel?: string;
   superagent?: boolean;
+  effortPicker?: boolean;
   currentModel?: string;
   currentModelProviderId?: string;
   panel?: TuiCommandPanel | null;
@@ -912,7 +913,7 @@ export function QueuedPromptLine({ queuedPrompts, theme = DEFAULT_TUI_THEME }: T
   );
 }
 
-export function ModelPicker({ models, currentModel, currentModelProviderId, index = 0, width, height, visibleRows, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
+export function ModelPicker({ effortPicker, models, currentModel, currentModelProviderId, index = 0, width, height, visibleRows, theme = DEFAULT_TUI_THEME, superagent = false }: TuiViewProps) {
   const list = models ?? [];
   if (list.length === 0) {
     return null;
@@ -923,7 +924,7 @@ export function ModelPicker({ models, currentModel, currentModelProviderId, inde
   const visible = list.slice(start, start + itemBudget);
   return h(Box, { flexDirection: "column", width, height: rowBudget, flexShrink: 0, borderStyle: "round", borderColor: themeColor(theme, "model", "green"), paddingX: 1 },
     h(Box, { justifyContent: "space-between" },
-      h(Text, { color: themeColor(theme, "model", "green"), wrap: "truncate" }, "选择模型"),
+      h(Text, { color: themeColor(theme, "model", "green"), wrap: "truncate" }, effortPicker ? "选择思考强度" : "选择模型"),
       h(Text, { ...secondaryTextStyle(theme, superagent), wrap: "truncate" }, "Enter 切换 | Esc 关闭")
     ),
     ...visible.map((model, itemIndex) => {
@@ -938,7 +939,7 @@ export function ModelPicker({ models, currentModel, currentModelProviderId, inde
         wrap: "truncate",
         ...(focused || active ? { color: themeColor(theme, focused ? "selection" : "identity", focused ? "green" : "cyan") }
           : secondaryTextStyle(theme, superagent))
-      }, `${marker} ${model.provider ? model.provider.label + " · " : ""}${model.id}${thinking}${context} - ${model.description}`);
+      }, effortPicker ? marker + " " + model.id : `${marker} ${model.provider ? model.provider.label + " · " : ""}${model.id}${thinking}${context} - ${model.description}`);
     }),
     !superagent && h(Text, { dimColor: true }, "  模型是本地网关别名；原始 thinking 默认隐藏，可用 /thinking 展开，随本地 transcript 保存。")
   );

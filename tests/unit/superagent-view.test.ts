@@ -50,6 +50,27 @@ test("the model picker jumps channels and submits the channel of a shared model"
   }
 });
 
+test("effort picker shows the active level and submits the selected effort", async () => {
+  const terminal = renderController({
+    model: "example", reasoningEffort: "high", conversation: [], pending: null,
+    notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false
+  }, async (call) => {
+    if (call.action === "efforts") return { current: "high", levels: ["low", "medium", "high", "xhigh"] };
+    if (call.action === "select-effort") return "思考强度已切换为 " + call.value;
+  });
+  try {
+    await until(() => terminal.frame.includes("example · high"));
+    terminal.stdin.write("/effort\r");
+    await until(() => terminal.frame.includes("选择思考强度") && terminal.frame.includes("> high"));
+    terminal.stdin.write("\x1b[B");
+    await until(() => terminal.frame.includes("> xhigh"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("思考强度已切换为 xhigh"));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("scrolling to the top loads the previous main-chat page", async () => {
   const calls: LocalCall[] = [];
   const state: LocalSnapshot = {

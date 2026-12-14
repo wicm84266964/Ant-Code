@@ -130,10 +130,21 @@ test("SuperAgent lists global Config V2 channels and routes a shared model to th
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-models-"));
   const env = { LAB_AGENT_HOME: root, LAB_AGENT_NETWORK_MODE: "offline" };
   const requests: Array<{ url?: string; model: string; reasoningEffort?: string }> = [];
+  let emptyCatalog = false;
   const gateway = http.createServer(async (request, response) => {
+    if (request.method === "GET") {
+      response.writeHead(request.url === "/second/v1/models" ? 200 : 404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: emptyCatalog ? [] : [{ id: "shared/model" }, { id: "fresh" }, { id: "fresh" }] }));
+      return;
+    }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (body.reasoning_effort === "antcode_invalid_effort_probe") {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Supported values are: 'low', 'high', 'max'" } }));
+      return;
+    }
     requests.push({ url: request.url, model: body.model, reasoningEffort: body.reasoning_effort });
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ id: "selection-test", model: body.model,
@@ -205,7 +216,58 @@ test("SuperAgent lists global Config V2 channels and routes a shared model to th
   assert.deepEqual(requests, [{ url: "/second/v1/chat/completions", model: "shared/model", reasoningEffort: "high" }]);
   assert.equal(await command("/model use first-only"), "主控模型已切换为 first-only");
   assert.equal((await connected.snapshot()).modelProviderId, "first");
-  assert.equal(await fs.readFile(path.join(root, "settings.json"), "utf8"), settings);
+  const file = path.join(root, "settings.json");
+  assert.equal(await fs.readFile(file, "utf8"), settings);
+  const updated = JSON.parse(settings);
+  updated.namespaces["model-providers"].providers.first.models.push({ id: "dashboard-added" });
+  await fs.writeFile(file, JSON.stringify(updated));
+  assert.match(await command("/model list"), /dashboard-added/);
+  updated.namespaces["model-providers"].providers.first.models[1].contextWindow = 48000;
+  await fs.writeFile(file, JSON.stringify(updated));
+  await command("/model use first-only");
+  assert.equal((await connected.snapshot()).controllerUsage?.contextTokens, 48000);
+  assert.match(await command("/context 32k"), /有效窗口 32000/);
+  assert.match(await command("/context threshold 85%"), /提前压缩 85%/);
+  assert.match(await command("/context auto"), /有效窗口 48000/);
+  assert.match(await command("/model default current"), /first-only/);
+  assert.match(await command("/effort default medium"), /medium/);
+  assert.match(await command("/model role worker --channel second shared/model --effort high"), /second · shared\/model · high/);
+  assert.match(await command("/model role worker auto"), /继承/);
+  assert.match(await command("/usage"), /分身/);
+  await command("/model use dashboard-added");
+  await command("/model use --channel second shared/model");
+  await assert.rejects(sendSuperagentInput(connected, "/model refresh", {
+    cwd: root, id: "readonly", permissions: { readonly: true }
+  }), /只读/);
+  assert.match(await command("/model refresh"), /第二渠道.*新增 1/);
+  assert.equal((await catalog()).currentProvider?.id, "second");
+  assert.equal((await catalog()).current, "shared/model");
+  assert.match(await command("/model list"), /fresh/);
+  const saved = await fs.readFile(file, "utf8");
+  const stored = JSON.parse(saved);
+  const added = stored.namespaces["model-providers"].providers.second.models.pop();
+  assert.equal(added.id, "fresh");
+  assert.deepEqual(stored, updated);
+  assert.match(await command("/model refresh"), /新增 0/);
+  emptyCatalog = true;
+  await assert.rejects(command("/model refresh"), /目录为空/);
+  assert.equal(await fs.readFile(file, "utf8"), saved);
+  await command("/model use fresh");
+  assert.match(await command("/effort"), /low、medium、high、xhigh/);
+  assert.match(await command("/effort xhigh"), /切换为 xhigh/);
+  assert.equal((await connected.snapshot()).reasoningEffort, "xhigh");
+  assert.equal(await command("验证新模型"), "收到。");
+  assert.equal(requests.at(-1)?.reasoningEffort, "xhigh");
+  assert.match(await command("/effort detect"), /low、high、max/);
+  assert.match(await command("/effort"), /low、high、max/);
+  await assert.rejects(command("/effort xhigh"), /可选思考强度/);
+  await command("/effort max");
+  assert.equal(await command("检测后切换"), "收到。");
+  assert.equal(requests.at(-1)?.reasoningEffort, "max");
+  const probed = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.equal(probed.namespaces["model-providers"].providers.second.models.at(-1).compat.reasoningDiscovery.source, "active-probe");
+  assert.equal(requests.at(-1)?.model, "fresh");
+  assert.equal(requests.at(-1)?.url, "/second/v1/chat/completions");
 });
 
 test("a detached SuperAgent survives closing its first terminal and only stops after confirmation", { timeout: 30000 }, async () => {
@@ -236,11 +298,16 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     const system = body.messages[0].content;
-    const prompt = [...body.messages].reverse().find((item) => item.role === "user")?.content;
+    const projectState = body.messages.findLast(item => item.content?.startsWith?.("【项目状态资料】"))?.content;
+    const prompt = [...body.messages].reverse().find((item) => item.role === "user" &&
+      !item.content?.startsWith?.("【项目状态资料】") && !item.content?.startsWith?.("上一条回复声称"))?.content;
+    body.messages = body.messages.filter(item => !item.content?.startsWith?.("【项目状态资料】"));
     let message = { role: "assistant", content: "主控收到", tool_calls: undefined };
     if (system.includes("现在是任务完成回执")) {
       const event = JSON.parse(prompt);
       assert.equal(event.event, "project_task_completed");
+      assert.equal(body.messages.length, 2);
+      assert.equal(request.headers["x-session-affinity"], "report-" + event.taskId);
       if (event.title === "了解项目用途") {
         assert.equal(body.stream, true);
         assert.deepEqual(body.tools ?? [], []);
@@ -257,9 +324,10 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
         return;
       }
       message.content = "";
-    } else if (system.includes("本轮操作已告一段落")) {
-      assert.deepEqual(body.tools ?? [], []);
-      const result = JSON.parse(body.messages.at(-1).content);
+    } else if (body.messages.at(-1).content?.startsWith?.("本轮操作已告一段落")) {
+      assert.equal(body.tool_choice, "none");
+      assert.ok(body.tools.some(tool => tool.function.name === "dispatch_project_task"));
+      const result = JSON.parse(body.messages.at(-2).content);
       if (result.status === "starting") message.content = `「${result.title}」已交给分身处理。`;
       else if (result.status === "selection_required") {
         message.content = "有多个匹配的项目。你要移除哪一个？\n" + result.candidates.map(({ cwd }) => cwd).join("\n");
@@ -330,7 +398,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
       } else if (body.messages.at(-1)?.role === "tool" && prompt !== openAndDescribe) {
         message.content = body.messages.at(-1).content;
       } else if (prompt === "派发文件整理") {
-        const projects = JSON.parse(system.split("\n已注册项目：").at(-1));
+        const projects = JSON.parse(projectState.split("\n已注册项目：").at(-1));
         message.tool_calls = [{
           id: "dispatch", type: "function", function: {
             name: "dispatch_project_task",
@@ -351,10 +419,10 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
         response.end("data: [DONE]\n\n");
         return;
       } else if (prompt === openAndDescribe) {
-        const projects = JSON.parse(system.split("\n已注册项目：").at(-1));
+        const projects = JSON.parse(projectState.split("\n已注册项目：").at(-1));
         const current = projects.find((item) => item.name === "示例数据项目");
         const opened = JSON.parse(body.messages.at(-1).content);
-        message.content = current?.fullAccessGranted !== true || !system.includes("当前项目 ID：" + current.id)
+        message.content = current?.fullAccessGranted !== true || !projectState.includes("当前项目 ID：" + current.id)
           || opened.fullAccessGranted !== true || opened.authorizationRequired
           ? "无法确认当前项目授权" : null;
         if (message.content === null) message.tool_calls = [{
@@ -508,7 +576,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
     const authorized = await snapshot();
     assert.equal(authorized.currentProjectId, opening.project.id);
     assert.equal(authorized.projects.find((item) => item.id === opening.project.id).fullAccessGranted, true);
-    assert.equal(await (await description).json(), "「了解项目用途」已交给分身处理。");
+    assert.match(await (await description).json(), /^「了解项目用途」已交给分身处理。 · 任务 /);
     await until(async () => (await snapshot()).questions.length === 1);
     const waitingQuestion = await snapshot();
     const question = waitingQuestion.questions[0];
