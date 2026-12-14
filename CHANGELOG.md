@@ -4,6 +4,10 @@
 
 ## 2.1.7 - 2026-12-14
 
+北京时间 11:44:15 发布稳定版 [v2.1.7](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.7)。版本经 [PR #118](https://github.com/wicm84266964/Ant-Code/pull/118) 合并，标签指向 `2bfab33e8f77fcb7cc3bf4c454d326b2ee24388f`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49206428840)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49206900388) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49207360068) 均通过。
+
+正式仓 Windows 单元与集成测试 1,689 项全部通过。主分支 Linux CI 同套件 1,680 项通过、9 项跳过。两端 Dashboard 浏览器测试均为 47 项全部通过。
+
 - SuperAgent 可刷新模型、检测思考档位并分别保存启动模型、分身、克隆体、汇报和压缩模型。
 - 主控按轮更新窗口预算，支持 `/context` 设置上限、`/compact` 主动整理长对话及 `/usage` 分项查看用量。
 - 普通派发直接返回任务回执，快速任务独立整理汇报，减少主控历史的重复传输。
