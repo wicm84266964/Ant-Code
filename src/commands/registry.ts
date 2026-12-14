@@ -101,9 +101,13 @@ export function listSuperagentCommands({ tui = false } = {}) {
     command("memory", "项目", "共同记忆", "查看当前项目的工作记忆。用法 /memory [history | add | correct | remove]。"),
     command("history", "会话", "主控历史", "查看或搜索主控历史。用法 /history [关键词] 或 /history before <位置>。"),
     command("status", "入门", "主控状态", "查看后台状态和任务数量。"),
+    command("context", "配置", "上下文", "查看主控预算，/context 128k 设置上限，/context threshold 85% 提前压缩。"),
+    command("compact", "会话", "压缩", "整理历史并保留原文，可附加压缩重点。"),
+    command("usage", "会话", "用量", "查看主控、分身、汇报与压缩用量。"),
+    command("effort", "配置", "思考强度", "/effort default 设置默认档位。/effort high 直接切换，/effort detect 检测并保存档位。"),
     command("model", "配置", "主控模型", tui
-      ? "打开模型选择器。/model list 列出模型，/model use <模型名> 切换。"
-      : "查看或切换主控模型。用法 /model list 或 /model use <模型名>。"),
+      ? "/model default 启动模型，/model role 角色模型。/model refresh 刷新当前渠道，/model list 列出模型，/model use <模型名> 切换。"
+      : "/model list 列出模型，/model refresh 刷新当前渠道，/model use <模型名> 切换。"),
     command("tasks", "任务", "分身任务", "查看项目分身的运行和完成状态。"),
     command("task", "任务", "任务详情", "查看指定任务。用法 /task <ID>。"),
     command("cancel", "任务", "取消任务", "取消指定任务。用法 /cancel <ID>。"),

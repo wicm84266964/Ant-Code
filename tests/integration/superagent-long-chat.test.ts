@@ -17,7 +17,7 @@ test("long main chat restores its tail, compacts to a smaller budget and searche
   const policy = { enabled: true };
   const saved = await openControllerConversation(directory, policy, env);
   for (let turn = 1; turn <= 31; turn++) {
-    await saved.begin({ role: "user", content: turn === 1 ? "已确认：北斗校验项目使用三组数据。" : "第 " + turn + " 轮 " + "x".repeat(750) });
+    await saved.begin({ role: "user", content: turn === 1 ? "已确认：北斗校验项目使用三组数据。" : "第 " + turn + " 轮 " + "x".repeat(750) + "尾部决定" + turn });
     await saved.finish({ role: "assistant", content: "记录完毕 " + turn });
   }
   const restored = await openControllerConversation(directory, policy, env);
@@ -76,7 +76,10 @@ test("long main chat restores its tail, compacts to a smaller budget and searche
   assert.ok(budget.fits([system, ...context, ...turn]));
   assert.ok(context.length < 24);
   assert.match(restored.summary?.text ?? "", /三组数据/);
-  assert.equal(requests.length, 1);
+  const batches = requests.length;
+  assert.ok(batches > 1);
+  assert.ok(requests.every(body => budget.fits(body.messages as Record<string, unknown>[], [])));
+  assert.match(JSON.stringify(requests), /尾部决定2/);
   const through = restored.summary?.through ?? 0;
   assert.ok(through > 0);
   assert.equal(restored.contextMessages[0].id, through + 1);
@@ -87,7 +90,7 @@ test("long main chat restores its tail, compacts to a smaller budget and searche
   const afterRestart = await prepareControllerHistory({ history: reopened, gateway: createLabModelGateway(small), budget, system, turn,
     onCompactionSaveError: () => assert.fail("compaction should be saved") });
   assert.deepEqual(afterRestart, context);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, batches);
 
   const controller = await createSuperagent({ directory, env: configured, notify() {} });
   assert.match(await controller.chat("还记得我们怎么决定的吗"), /三组数据/);

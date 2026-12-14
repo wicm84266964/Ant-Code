@@ -85,6 +85,19 @@ export function importProviderCatalog(document: unknown, input: ImportProviderCa
   };
 }
 
+export function appendProviderModels(document: unknown, providerId: string, models: ImportedCatalogModel[]) {
+  const current = cloneDocument(document);
+  const provider = providerMap(current)[providerId];
+  if (!provider || !Array.isArray(provider.models) || !isRecord(provider.transport)) {
+    throw new Error("找不到已保存的渠道，请重新打开 /model。");
+  }
+  const known = existingModelById(provider.models);
+  const additions = preferPrefixedCatalog(uniqueModels(models)).filter(model => !known.has(model.id.toLowerCase()));
+  const protocol = String(provider.transport.protocol);
+  provider.models.push(...additions.map(model => catalogModelRecord(model, protocol)));
+  return { document: validateSettingsDocument(current), added: additions.length };
+}
+
 export function saveProviderAgentModels(document: unknown, input: {
   providerId: string;
   cheap: string;

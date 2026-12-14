@@ -3,7 +3,7 @@ import { listSuperagentCommands } from "../commands/registry.ts";
 import { parseSlashCommand } from "../commands/parser.ts";
 import { taskStatusLabel } from "../superagent/controller.ts";
 import type { SuperagentConnection } from "../superagent/local-client.ts";
-import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type ControllerModelCatalog, type SuperagentPermissions } from "../superagent/local-protocol.ts";
+import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type ControllerEfforts, type ControllerModelCatalog, type SuperagentPermissions } from "../superagent/local-protocol.ts";
 import { executionModeLabel } from "../superagent/routing.ts";
 import type { ProjectRegistration, ProjectTask } from "../superagent/state.ts";
 import { normalizeQuestionPrompt } from "./tui/format.ts";
@@ -21,12 +21,30 @@ export async function sendSuperagentInput(
 ) {
   const token = input.match(/^\/[^\s]+/u)?.[0]?.toLowerCase();
   const argument = token ? input.slice(token.length).trim() : "";
+  const setting = (action: string, value: string) => connection.call<string>(
+    { action, value, permissions: options.permissions }, action === "compact" ? undefined : AbortSignal.timeout(5000));
+  if (token === "/model" && /^(default|role)(\s|$)/i.test(argument)) {
+    return setting(/^role/i.test(argument) ? "role" : "startup", argument.replace(/^\S+\s*/, ""));
+  }
+  if (token === "/effort" && /^default(\s|$)/i.test(argument)) return setting("default-effort", argument.slice(7).trim());
   switch (token) {
+    case "/context": case "/usage": case "/compact": return setting(token.slice(1), argument);
     case "/help":
       return listSuperagentCommands({ tui: Boolean(options.onProjectOpened) }).map(({ name, description }) => `/${name}  ${description}`).join("\n");
     case "/status": {
       const state = await connection.snapshot(AbortSignal.timeout(2000));
       return `主控${state.stopping ? "正在关闭" : state.pending ? "回复中" : "就绪"} · 项目 ${state.projectCount ?? (await connection.call<ProjectRegistration[]>({ action: "projects" })).length} · 在途任务 ${state.activeTasks} · 待审批 ${state.pendingApprovals}`;
+    }
+    case "/effort": {
+      const value = argument.toLowerCase();
+      if (!value) {
+        const { current, levels } = await connection.call<ControllerEfforts>({ action: "efforts" }, AbortSignal.timeout(5000));
+        return levels.length ? "当前思考强度 " + (current || "默认") + " · 可选 " + levels.join("、") : "当前模型没有可选的思考档位。";
+      }
+      if (value === "detect") {
+        return connection.call<string>({ action: "detect-efforts", permissions: options.permissions }, AbortSignal.timeout(40000));
+      }
+      return connection.call<string>({ action: "select-effort", value }, AbortSignal.timeout(5000));
     }
     case "/model": {
       const [qualified, channel, model] = /^use\s+--channel(?:\s+(\S+)(?:\s+([\s\S]+))?)?$/iu.exec(argument) ?? [];
@@ -38,6 +56,10 @@ export async function sendSuperagentInput(
       }
       const args = parseSlashCommand(input)?.args ?? [];
       const verb = args[0]?.toLowerCase();
+      if (verb === "refresh") {
+        if (args.length !== 1) throw new Error("用法 /model refresh。");
+        return connection.call<string>({ action: "refresh-models", permissions: options.permissions }, AbortSignal.timeout(30000));
+      }
       if (verb === "use" && args.length === 1) throw new Error("用法 /model use <模型名>。");
       if (args.length && !(verb === "list" && args.length === 1)) {
         const name = (verb === "use" ? args.slice(1) : args).join(" ");

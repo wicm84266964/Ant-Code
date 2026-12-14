@@ -10,7 +10,7 @@ const SESSION_KEY = "superagent-main";
 type Archive = Awaited<ReturnType<ReturnType<typeof createSessionStore>["writeTranscriptChunks"]>>;
 type Pending = { user: ChatMessage; followups?: ChatMessage[]; operations: ChatOperation[] };
 export type ChatOperation = { tool: string; projectId?: string; taskId?: string; target?: string; result?: string };
-type Summary = { through: number; text: string };
+type Summary = { details?: string; taskIds?: string[]; through: number; text: string };
 type ConversationMetadata = { conversationId?: string; transcript?: { archive?: Archive }; pendingTurn?: Pending | null; summary?: Summary };
 
 export async function openControllerConversation(directory: string, transcript: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv) {
@@ -111,6 +111,9 @@ export async function openControllerConversation(directory: string, transcript: 
       return serial(() => commit([], { user: cleanMessage(user),
         ...(followups.length ? { followups: followups.map(cleanMessage) } : {}), operations: [] }));
     },
+    bindState(projectState: string) {
+      if (pending) pending.user.projectState = projectState;
+    },
     checkpoint(operation: ChatOperation, replace = false) {
       return serial(async () => {
         if (!pending) return;
@@ -130,7 +133,7 @@ export async function openControllerConversation(directory: string, transcript: 
       return serial(() => commit([cleanMessage(message)]));
     },
     saveSummary(next: Summary) {
-      return serial(() => commit([], pending, { through: next.through, text: recordText(next.text, 16_000) }));
+      return serial(() => commit([], pending, { ...next, text: recordText(next.text, 16_000) }));
     },
     page(before?: number, limit?: number) {
       return serial(() => readPage(before, limit));

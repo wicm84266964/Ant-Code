@@ -15,9 +15,10 @@ export type ControllerModelProvider = { id: string; label: string };
 export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens"> & {
   provider?: ControllerModelProvider;
 };
-export type ControllerModelCatalog = { current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[] };
+export type ControllerEfforts = { current: string | null; levels: string[] };
+export type ControllerModelCatalog = { effortPicker?: boolean; current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[] };
 export type LocalEndpoint = { version: number; port: number; token: string; pid: number };
-export type ChatMessage = { role: "user" | "assistant"; content: string; timelineLabel?: string; id?: number; at?: string; projectId?: string };
+export type ChatMessage = { projectState?: string; taskId?: string; role: "user" | "assistant"; content: string; timelineLabel?: string; id?: number; at?: string; projectId?: string };
 export type ControllerTaskReportDraft = { id: string; text: string };
 export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[]; before: number | null };
 export type TaskSummary = ProjectTask & { project?: string; modeLabel: string };
@@ -35,6 +36,9 @@ export type ControllerUsage = {
   contextTokens: number;
   promptTokens?: number;
   cachePercent?: number;
+  cumulativePercent?: number;
+  requesting?: boolean;
+  compaction?: string;
   cachedPromptTokens?: number;
   providerInputTokens?: number;
 };
@@ -67,6 +71,7 @@ export type LocalSnapshot = {
   projectOpening?: { turnId: string; project: ProjectRegistration };
   model?: string;
   modelProviderId?: string;
+  reasoningEffort?: string | null;
   controllerUsage?: ControllerUsage;
   notices: string[];
   pendingApprovals: number;

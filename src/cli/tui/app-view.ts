@@ -540,8 +540,9 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       : activePanel === "file"
         ? h(FileMentionPalette, { state: fileMention, candidates: fileMentionCandidates, index: fileMentionIndex, width: panelWidth, height: panelRows, visibleRows: panelRows, theme })
         : activePanel === "model"
-          ? h(ModelPicker, { models: modelOptions, currentModel: controller?.snapshot.model ?? activeModel,
-            currentModelProviderId: controller?.snapshot.modelProviderId, index: modelPickerIndex,
+          ? h(ModelPicker, { models: modelOptions, effortPicker: controller?.modelCatalog?.effortPicker,
+            currentModel: controller?.modelCatalog?.effortPicker ? controller.modelCatalog.current : controller?.snapshot.model ?? activeModel,
+            currentModelProviderId: controller?.modelCatalog?.effortPicker ? undefined : controller?.snapshot.modelProviderId, index: modelPickerIndex,
             width: panelWidth, height: panelRows, visibleRows: panelRows, theme, superagent: Boolean(controller) })
           : activePanel === "command"
             ? h(CommandPanel, { panel: commandPanel, offset: commandPanelOffset, visibleRows: layout.commandPanelVisibleRows, width: panelWidth, height: panelRows, theme, superagent: Boolean(controller) })
@@ -658,9 +659,9 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       superagent: Boolean(controller),
       theme
     }),
-    controller ? h(FooterBar, { controllerFooter: `上下文 ${usedContext}/${contextLimit} · 缓存命中 ${cacheText}    任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`
+    controller ? h(FooterBar, { controllerFooter: `上下文 ${usedContext}/${contextLimit} · 缓存命中 ${cacheText}${usage?.cumulativePercent == null ? "" : " · 累计 " + usage.cumulativePercent.toFixed(1) + "%"}${usage?.requesting ? " · 请求中" : ""}    任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`
       + (wide ? "    /help 命令" : ""), theme })
       : h(PermissionFooter, { session: sessionRef.current, width, theme }),
-    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? s.clipboardFeedback || controllerStatus : undefined, theme })
+    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? s.clipboardFeedback || [controllerStatus, controller.snapshot.model, controller.snapshot.reasoningEffort ?? (controller.snapshot.model ? '默认' : ''), usage?.compaction].filter(Boolean).join(' · ') : undefined, theme })
   );
 }

@@ -22,6 +22,7 @@ test("project clones keep their progress and queue, run a due schedule, and reti
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const { messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (messages.at(-1)?.content?.startsWith?.("【项目状态资料】")) messages.pop();
     const prompt = messages.filter(({ role }) => role === "user").at(-1)?.content;
     const main = tools?.some(({ function: tool }) => tool.name === "manage_project_clone");
     let message: Record<string, unknown> = { role: "assistant", content: "已核验条目，接续位置是 catalog-7。" };
@@ -173,7 +174,8 @@ test("immediate requests use free slots and each confirmed excess start is bound
     for await (const chunk of request) chunks.push(chunk);
     const { messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const main = tools?.some(({ function: tool }) => tool.name === "start_queued_task");
-    const receiptRound = messages[0].content.includes("本轮操作已告一段落");
+    const receiptRound = messages.at(-1).content?.startsWith?.("本轮操作已告一段落");
+    if (receiptRound) messages.pop();
     const prompt = messages.filter(({ role }) => role === "user").at(-1)?.content;
     const previous = messages.at(-1);
     const task = (title: string, startImmediately = false) => ["dispatch_project_task", { projectId, title,
@@ -188,12 +190,12 @@ test("immediate requests use free slots and each confirmed excess start is bound
         : prompt === "两项紧急检查都立即并行" ? [task("紧急四", true), task("紧急五", true)]
           : prompt === "取消排队的普通检查" ? [["cancel_queued_task", { taskId: queuedTaskId }]] : namedCancellation;
     if (!main && !receiptRound && !messages[0].content.includes("现在是任务完成回执")) await gate.promise;
-    const dispatch = main && calls.length > 0;
+    const dispatch = main && !receiptRound && calls.length > 0;
     const message = dispatch ? { role: "assistant", content: null, tool_calls: calls.map(([name, input], index) => ({
       id: "dispatch-" + index, type: "function", function: { name, arguments: JSON.stringify(input) }
     })) } : { role: "assistant", content: "检查完成。" };
     if (receiptRound) {
-      assert.deepEqual(tools ?? [], []);
+      assert.ok(main);
       const receipt = JSON.parse(previous.content);
       if (receipt.status === "confirmation_required") {
         const results = messages.slice(-2).map(({ content }) => JSON.parse(content));
@@ -241,7 +243,7 @@ test("immediate requests use free slots and each confirmed excess start is bound
     await until(() => status(first.taskId) === "running" && status(second.taskId) === "running");
     assert.deepEqual(controller.usage, { contextTokens: 160000 });
 
-    assert.equal(await controller.chat("普通检查"), "普通检查先等一个空位。");
+    assert.match(await controller.chat("普通检查"), /「普通检查」已排队.*任务/);
     queuedTaskId = controller.listTasks().find((task) => task.title === "普通检查")!.id;
     assert.equal(status(queuedTaskId), "queued");
     assert.equal(controller.usage.cachePercent, 25);
@@ -255,7 +257,7 @@ test("immediate requests use free slots and each confirmed excess start is bound
     assert.equal(await controller.chat("取消排队的普通检查"), "该任务当前不在队列中。");
     assert.equal(status(queuedTaskId), "running");
 
-    assert.equal(await controller.chat("两项紧急检查都立即并行"), "紧急四和紧急五都需要你在终端确认。");
+    assert.match(await controller.chat("两项紧急检查都立即并行"), /紧急四」待确认并发.*任务.*\n.*紧急五」待确认并发.*任务/);
     const [fourth, fifth] = controller.questionSummaries();
     assert.equal(fourth.title, "紧急四");
     assert.equal(fifth.title, "紧急五");

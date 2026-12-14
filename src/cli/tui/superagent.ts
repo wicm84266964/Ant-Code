@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { redactText } from "../../core/events.ts";
 import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerEfforts, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -614,7 +614,16 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     },
     sidebar: { view: tab === "clones" ? "projects" : tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select, backSidebar,
     mutateClone, runClone,
-    async loadModels() {
+    async loadModels(effortPicker = false) {
+      if (effortPicker) {
+        const { current, levels } = await connection.call<ControllerEfforts>({ action: "efforts" }, AbortSignal.timeout(5000));
+        const catalog: ControllerModelCatalog = {
+          effortPicker, current: current ?? "",
+          models: levels.map(id => ({ id, label: id, description: "", thinking: false, contextTokens: null }))
+        };
+        setModelCatalog(catalog);
+        return catalog;
+      }
       const catalog = await connection.call<ControllerModelCatalog>({ action: "models" }, AbortSignal.timeout(5000));
       setModelCatalog(catalog);
       return catalog;
