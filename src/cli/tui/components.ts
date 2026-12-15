@@ -255,6 +255,9 @@ type TuiViewProps = {
   promptTargetsRef?: React.RefObject<SidebarTarget[]>;
   promptTop?: number;
   controllerFooter?: string;
+  footerRight?: string;
+  footerStatus?: "accent" | "warning" | "danger";
+  contextFraction?: number;
   session?: AgentSession;
   theme?: TuiTheme;
   cwd?: string;
@@ -374,7 +377,11 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
     controlLeft = right + 2;
     return { row: 1, left, right, action };
   });
-  const identity = `Ant Code · ${executionMode}`;
+  const mark = controllerControls && width >= 80 ? "◆  " : "";
+  const compact = controllerControls && width < 80;
+  const brand = compact ? "SuperAgent" : mark + "Ant Code";
+  const suffix = compact ? "" : " · " + executionMode;
+  const identity = brand + suffix;
   const statusWidth = targets ? Math.max(0, width - displayWidth(controlText) - displayWidth(identity) - 3)
     : Math.max(12, width - cwdWidth - 15 - executionMode.length * 2);
   const model = controllerModel ?? "模型未确认";
@@ -384,12 +391,15 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
   return h(Box, { paddingX: 1, justifyContent: "space-between" },
     controllerTargetsRef && targets ? h(TrackSidebarTargets, { target: controllerTargetsRef, targets }) : null,
     h(Text, { wrap: controllerControls ? "truncate" : undefined },
-      h(Text, { color: themeColor(theme, "identity", "cyan"), bold: true }, "Ant Code"),
-      h(Text, { bold: true }, " · " + executionMode),
+      h(Text, { color: themeColor(theme, "identity", "cyan"), bold: true }, brand),
+      h(Text, { bold: true }, suffix),
       h(Text, secondaryTextStyle(theme, Boolean(controllerControls)), statusText)
     ),
-    controllerControls ? h(Box, { flexShrink: 0 }, h(Text, { color: themeColor(theme, "accent", "cyan") },
-      ...renderPointerLabels(controllerControls, theme, pointerFeedback)))
+    controllerControls ? h(Box, { flexShrink: 0 }, h(Text, null,
+      controllerControls.map(({ label, ...action }, index) => h(React.Fragment, { key: action.kind },
+        index ? " " : null,
+        h(Text, { color: themeColor(theme, action.kind === "controller-close" ? "dim" : "accent"),
+          bold: action.kind === "controller-question", ...pointerStyle(action, theme, pointerFeedback) }, label)))))
       : h(Text, { dimColor: true }, truncateMiddle(cwd, cwdWidth))
   );
 }
@@ -397,6 +407,8 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
 function SuperagentWelcome({ width, height, warning, returning, theme }: { width: number; height: number; warning?: string; returning?: boolean; theme: typeof DEFAULT_TUI_THEME }) {
   const [step, setStep] = React.useState(0);
   const expanded = width >= 40 && height >= 10;
+  const accent = themeColor(theme, "accent", "yellow");
+  const muted = themeColor(theme, "dim");
   React.useEffect(() => {
     if (!expanded) return;
     const timer = setInterval(() => setStep(value => (value + 1) % 20), 160);
@@ -405,12 +417,17 @@ function SuperagentWelcome({ width, height, warning, returning, theme }: { width
   const distance = Math.abs(step - 10);
   const rail = Array.from({ length: 21 }, (_, i) => Math.abs(i - 10) === distance ? "●" : i === 10 ? "◆" : i % 5 ? "─" : "○").join("");
   return h(Box, { height: Math.max(1, height - 3), flexDirection: "column", justifyContent: "center", alignItems: "center" },
-    expanded && h(Text, { color: themeColor(theme, "accent", "yellow") }, rail),
+    expanded && height >= 14 && h(Box, { flexDirection: "column", marginBottom: 1 },
+      h(Text, { color: accent }, "  ▀▄   ▄▀  "),
+      h(Text, { color: accent }, " ▄███████▄ "),
+      h(Text, { color: accent }, " ██ ▀ ▀ ██ "),
+      h(Text, { color: accent }, "  ▀█████▀  ")),
+    expanded && h(Text, { color: accent }, rail),
     h(Text, { bold: true, wrap: "truncate" }, width >= 28 ? "Ant Code  /  SuperAgent" : "SuperAgent"),
     expanded && h(Text, { dimColor: true }, " "),
-    expanded && h(Text, null, returning ? "欢迎回来" : "想让哪个项目先做什么？"),
-    warning ? h(Text, { color: "yellow", wrap: "truncate" }, warning)
-      : expanded && h(Text, { dimColor: true }, returning ? "即将回到上次对话 · 输入即可跳过" : "直接描述任务，或输入 / 查看命令")
+    expanded && h(Text, { color: muted }, returning ? "欢迎回来" : "想让哪个项目先做什么？"),
+    warning ? h(Text, { color: themeColor(theme, "warning"), wrap: "truncate" }, warning)
+      : expanded && returning && h(Text, { color: muted }, "即将回到上次对话 · 输入即可跳过")
   );
 }
 
@@ -464,13 +481,15 @@ export function LogPane({ welcomeBack, entries, width = 100, height, stream, pul
   return h(Box, {
     flexDirection: "column",
     width,
-    borderStyle: "round",
-    borderColor: themeColor(theme, "border", "gray"),
-    paddingX: 1,
+    // Keep the text origin at column 3, row 4 for selection and scrolling.
+    ...(superagent ? { paddingX: 2, paddingY: 1 }
+      : { borderStyle: "round" as const, borderColor: themeColor(theme, "border", "gray"), paddingX: 1 }),
     ...(scrollbackMode ? {} : { height })
   },
     h(Box, { justifyContent: "space-between" },
-      h(Text, { color: themeColor(theme, "conversation", "white"), bold: superagent }, "会话"),
+      h(Text, { color: themeColor(theme, "conversation", "white"), bold: superagent },
+        superagent && h(Text, { color: themeColor(theme, "accent") }, "▌"),
+        "会话"),
       !superagent || viewport.offset > 0 ? h(Text, secondaryTextStyle(theme, superagent), counter) : null
     ),
     superagent && !stream?.active && (!entries?.length || (entries.length === 1 && entries[0].kind === "gateway"))
@@ -637,8 +656,8 @@ export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRe
       const { label: status, color: statusColor } = item.sidebarStatus ?? {};
       const titleWidth = Math.max(0, contentWidth - (status ? displayWidth(status) + 2 : 0));
       const label = fitTerminalText(item.text, titleWidth);
-      const space = status ? " ".repeat(titleWidth - displayWidth(label) + 2) : "";
-      const color = selected ? themeColor(theme, "selection", "cyan") : themedLineColor(theme, item.color);
+      const space = status || action ? " ".repeat(titleWidth - displayWidth(label) + (status ? 2 : 0)) : "";
+      const color = selected || item.sidebarDivider ? themeColor(theme, "selection", "cyan") : themedLineColor(theme, item.color);
       return h(Text, { key: index, wrap: "truncate", bold: item.bold,
         ...(item.dim && !selected ? secondaryTextStyle(theme, true, color) : { color }),
         ...pointerStyle(action ?? null, theme, pointerFeedback, selected) }, label || " ", space,
@@ -658,15 +677,17 @@ export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRe
     height,
     minHeight: Math.min(8, Math.max(1, Number(height) || 8)),
     flexShrink: 0,
-    borderStyle: "round",
-    borderColor: controllerSidebar ? themeColor(theme, "border", "gray") : themedSideColor(theme, view),
-    paddingX: 1,
+    ...(controllerSidebar ? {
+      borderStyle: "single" as const, borderLeft: sidebarLeft !== 3, borderRight: false,
+      borderTop: false, borderBottom: false, borderColor: themeColor(theme, "pointerPressed", "gray"),
+      paddingY: 1, paddingLeft: sidebarLeft === 3 ? 2 : 1, paddingRight: 2
+    } : { borderStyle: "round" as const, borderColor: themedSideColor(theme, view), paddingX: 1 }),
     marginLeft: sidebarLeft === 3 && controllerSidebar ? 0 : 1
   },
     sidebarTargetsRef ? h(TrackSidebarTargets, { target: sidebarTargetsRef, targets, pageRef: sidebarPageRef,
       page: { rows: viewport.visible.length, maxOffset: viewport.maxOffset } }) : null,
     h(Text, { color: controllerSidebar ? themeColor(theme, "conversation", "white") : themedSideColor(theme, view), bold: true, wrap: "truncate" },
-      ...renderPointerLabels(tabs.map((tab) => ({ ...tab, kind: tabAction })), theme, pointerFeedback)),
+      ...renderPointerLabels(tabs.map((tab) => ({ ...tab, kind: tabAction })), theme, pointerFeedback, Boolean(controllerSidebar))),
     subtabs.length ? h(Text, { color: themedSideColor(theme, view), wrap: "truncate" },
       ...renderPointerLabels(subtabs.map((tab) => ({ ...tab, kind: subtabAction })), theme, pointerFeedback)) : null,
     ...bodyRows,
@@ -693,10 +714,11 @@ function pointerStyle(action: SidebarAction | null, theme: TuiTheme, feedback?: 
   return backgroundColor ? { backgroundColor } : { inverse: true };
 }
 
-function renderPointerLabels(items: Array<SidebarAction & { label: string; selected?: boolean }>, theme: TuiTheme, feedback?: TuiPointerFeedback) {
+function renderPointerLabels(items: Array<SidebarAction & { label: string; selected?: boolean }>, theme: TuiTheme, feedback?: TuiPointerFeedback, highlight = false) {
   return items.map(({ label, selected, ...action }, index) => h(React.Fragment, { key: index },
     index > 0 ? " " : null,
-    h(Text, pointerStyle(action, theme, feedback, selected), label)
+    h(Text, { ...(highlight ? { color: themeColor(theme, selected ? "accent" : "dim"), bold: selected } : {}),
+      ...pointerStyle(action, theme, feedback, selected) }, label)
   ));
 }
 
@@ -1097,7 +1119,7 @@ function compactDialogWidth(width = 100) {
 export function PromptBox({ mode = "input", busy, inputBuffer, inputCursor, inputVisibleStart, questionBuffer, questionCursor, questionVisibleStart, queuedPrompts, pendingApproval, pendingQuestion, pulse = 0, width, height, theme = DEFAULT_TUI_THEME, promptTargetsRef, promptTop = 1, pointerFeedback, superagent = false }: TuiViewProps) {
   const colorToken = promptColor(mode, busy);
   const color = superagent && mode === "input" && !busy ? themeColor(theme, "conversation", "white") : themedPromptColor(theme, colorToken);
-  const borderColor = superagent && mode === "input" ? themeColor(theme, "border", "gray") : color;
+  const borderColor = superagent && mode === "input" ? themeColor(theme, "accent", "cyan") : color;
   const showCursor = Math.floor(pulse / 2) % 2 === 0;
   const draftColumns = Math.max(8, Number(width) - 4);
   const maxPromptLines = Math.max(1, Number(height) - 2);
@@ -1126,7 +1148,9 @@ export function PromptBox({ mode = "input", busy, inputBuffer, inputCursor, inpu
       return h(Text, { key: index, wrap: "truncate",
         ...(index > 0 && item.dim ? secondaryTextStyle(theme, superagent, foreground) : { color: foreground }),
         ...pointerStyle(item.sidebarAction ?? null, theme, pointerFeedback),
-      }, item.segments ? renderSegments(item.segments, theme, color) : item.text);
+      }, item.segments ? renderSegments(item.segments, theme, color) : item.text,
+      superagent && mode === "input" && !busy && !inputBuffer && index === 0 && (width ?? 0) >= 60
+        ? h(Text, { color: themeColor(theme, "dim"), dimColor: true }, " 描述任务，或输入 / 查看命令") : null);
     })
   );
 }
@@ -1192,9 +1216,16 @@ export function InterruptConfirmNotice({ active, theme = DEFAULT_TUI_THEME }: Tu
   );
 }
 
-export function FooterBar({ sideView, wide, detailMode = "compact", thinkingVisible = false, controllerFooter, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
-  return h(Box, { paddingX: 1, height: 1, flexShrink: 0 },
-    h(Text, { ...secondaryTextStyle(theme, controllerFooter !== undefined), wrap: "truncate" }, controllerFooter ?? footerHintText({ sideView, wide, detailMode, thinkingVisible }))
+export function FooterBar({ sideView, wide, detailMode = "compact", thinkingVisible = false, controllerFooter, footerRight, footerStatus, contextFraction, theme = DEFAULT_TUI_THEME }: TuiViewProps) {
+  const used = contextFraction === undefined ? null : Math.round(Math.max(0, Math.min(1, contextFraction)) * 10);
+  return h(Box, { paddingX: 1, height: 1, flexShrink: 0, justifyContent: "space-between" },
+    h(Text, { ...secondaryTextStyle(theme, controllerFooter !== undefined), wrap: "truncate" },
+      footerStatus && h(Text, { color: themeColor(theme, footerStatus) }, "● "),
+      used !== null && h(Text, { color: themeColor(theme, "accent") }, "━".repeat(used),
+        h(Text, { color: themeColor(theme, "pointerPressed", "gray") }, "─".repeat(10 - used)), "  "),
+      controllerFooter ?? footerHintText({ sideView, wide, detailMode, thinkingVisible })),
+    footerRight && h(Box, { flexShrink: 0, marginLeft: 1 },
+      h(Text, { color: themeColor(theme, "dim") }, footerRight))
   );
 }
 

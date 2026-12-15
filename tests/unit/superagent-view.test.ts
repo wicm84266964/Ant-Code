@@ -203,6 +203,8 @@ test("a new long reply opens at its first line and the transcript scrollbar can 
     await until(() => /查看历史 1-\d+\/\d+/.test(terminal.frame) && !terminal.frame.includes(previousCounter));
     assert.equal(terminal.point(oldText).y, historyRow);
     assert.doesNotMatch(terminal.frame, /新回复结尾|另一条新回复/);
+    terminal.click("[最新]");
+    await until(() => terminal.frame.includes("另一条新回复") && !terminal.frame.includes("[最新]"));
   } finally {
     terminal.app.unmount();
   }
@@ -446,6 +448,8 @@ test("empty controller keeps the composer at the bottom when the terminal narrow
     assert.match(terminal.frame, /\[总览\] 子智能体 项目 文件/);
     assert.match(terminal.frame, /暂无在途任务/);
     assert.equal(terminal.point(">").y, 21);
+    assert.equal(terminal.frame.match(/╭/g)?.length, 1);
+    assert.match(terminal.frame, /Tab 切换侧栏/);
     assert.match(terminal.frame, /Ant Code  \/  SuperAgent/);
     const firstRail = terminal.frame.split("\n").find(row => row.includes("─") && row.includes("●"));
     assert.ok(firstRail);
@@ -456,6 +460,11 @@ test("empty controller keeps the composer at the bottom when the terminal narrow
     assert.equal(terminal.point(">").y, 17);
     terminal.stdin.write("\t");
     await until(() => terminal.frame.includes("暂无在途任务"));
+    assert.match(terminal.frame, /Esc 返回/);
+    terminal.stdin.write("\x1b");
+    await until(() => terminal.frame.includes("[侧栏]") && terminal.frame.includes("会话"));
+    terminal.stdin.write("\t");
+    await until(() => terminal.frame.includes("[总览]"));
     terminal.stdin.write("\t");
     await until(() => terminal.frame.includes("[子智能体]") && terminal.frame.includes("暂无子智能体"));
     terminal.click("文件");
@@ -650,7 +659,8 @@ test("the controller shows its usage below the input and opens each concurrency 
     terminal.resize(64, 20);
     await until(() => terminal.frame.includes("上下文 —/131.072k · 缓存命中 —"));
     assert.ok(terminal.point("上下文").y > terminal.point(">").y);
-    assert.equal(terminal.point("main-v1").y, 1);
+    assert.equal(terminal.point("main-v1 · 默认").y, 1);
+    assert.equal(terminal.frame.match(/main-v1/g)?.length, 1);
     assert.ok(terminal.point("主控就绪").y > terminal.point("上下文").y);
     state.controllerUsage = { promptTokens: 12500, contextTokens: 131072, cachePercent: 0,
       cachedPromptTokens: 0, providerInputTokens: 12768 };

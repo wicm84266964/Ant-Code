@@ -526,6 +526,11 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       if (closeTopPopover(current, key.escape ? "Closed with Esc." : "Closed with Ctrl+G.")) {
         return;
       }
+      if (key.escape && current.controllerSidebarOpen && current.terminalSize.columns < 108
+        && !current.pendingApproval && !current.pendingQuestion && !current.commandPanel) {
+        void s.controller?.select("controller-sidebar", "");
+        return;
+      }
       if (current.busy || s.controller?.snapshot.pending) {
         if (key.escape) {
           handleEscInterrupt();
