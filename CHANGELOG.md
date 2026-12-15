@@ -4,6 +4,10 @@
 
 ## 2.1.9 - 2026-12-15
 
+北京时间 11:58:57 发布稳定版 [v2.1.9](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.9)。[PR #122](https://github.com/wicm84266964/Ant-Code/pull/122) 合并后，标签指向 `754442ac65b0092efe4f576a148ec72664b64276`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49457786060)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49458790212) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49459306318) 最终均通过。
+
+Windows 单元与集成测试 1,696 项通过，Linux 主分支同套件 1,687 项通过、9 项跳过，两端浏览器测试均为 47 项通过。Windows 首轮派单状态断言失败，降低并发后完整复验通过。Linux 候选首次清理测试目录失败，同一提交重跑通过。
+
 - SuperAgent 阅读历史时可点「最新」回到末尾，窄屏侧栏按 Esc 返回会话。顶部集中显示模型与思考强度，底部显示上下文、任务和审批状态。
 - Dashboard 对齐网关地址和协议选择框，精简来源列表，突出保存范围。聊天页调整输入焦点和气泡样式，手机端将权限与运行模式分行显示。
 - 配置与会话无需迁移。等任务结束后重启旧后台，刷新 Dashboard 页面。
