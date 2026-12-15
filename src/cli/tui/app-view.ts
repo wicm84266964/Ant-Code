@@ -521,6 +521,8 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       label: (width < 64 ? "[待确认 " : "[需求确认 ") + controller.snapshot.questions.length + "]",
     }] : []),
     ...(!wide ? [{ kind: "controller-sidebar" as const, value: "", label: controllerSidebarOpen ? "[返回主控]" : "[侧栏]" }] : []),
+    ...(transcriptScrollOffset > 0 && !controllerSidebarOpen && !commandPanel
+      ? [{ kind: "transcript-jump" as const, value: "", label: "[最新]" }] : []),
     { kind: "timeline" as const, value: "", label: "[时间轴]" },
     { kind: "controller-close" as const, value: "", label: "[关闭后台]" }
   ] : undefined;
@@ -609,7 +611,8 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     ? ` (${usage.cachedPromptTokens / 1000}k/${usage.providerInputTokens / 1000}k)` : "";
   const cacheText = usage?.cachePercent === undefined ? "—" : `${usage.cachePercent.toFixed(1)}%${cacheCounts}`;
   return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
-    h(StatusBar, { session: sessionRef.current, cwd: props.cwd, controllerControls, controllerModel: controller?.snapshot.model, controllerTargetsRef: headerTargetsRef, pointerFeedback,
+    h(StatusBar, { session: sessionRef.current, cwd: props.cwd, controllerControls, controllerModel: controller?.snapshot.model
+      ? [controller.snapshot.model, controller.snapshot.reasoningEffort ?? "默认"].join(" · ") : undefined, controllerTargetsRef: headerTargetsRef, pointerFeedback,
       activity: s.clipboardFeedback ? { ...activity, status: s.clipboardFeedback } : activity,
       pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
     h(Box, { flexDirection: wide ? "row" : "column", height: bodyRows, minHeight: bodyRows, flexShrink: 0 },
@@ -660,9 +663,16 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       superagent: Boolean(controller),
       theme
     }),
-    controller ? h(FooterBar, { controllerFooter: `上下文 ${usedContext}/${contextLimit} · 缓存命中 ${cacheText}${usage?.cumulativePercent == null ? "" : " · 累计 " + usage.cumulativePercent.toFixed(1) + "%"}${usage?.requesting ? " · 请求中" : ""}    任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`
-      + (wide ? "    /help 命令" : ""), theme })
+    controller ? h(FooterBar, { controllerFooter: `上下文 ${usedContext}/${contextLimit} · 缓存命中 ${cacheText}${usage?.cumulativePercent == null ? "" : " · 累计 " + usage.cumulativePercent.toFixed(1) + "%"}${usage?.requesting ? " · 请求中" : ""}`,
+      contextFraction: wide && usage?.contextTokens && usage.promptTokens !== undefined
+        ? usage.promptTokens / usage.contextTokens : undefined,
+      footerRight: `任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`, theme })
       : h(PermissionFooter, { session: sessionRef.current, width, theme }),
-    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, controllerFooter: controller ? s.clipboardFeedback || [controllerStatus, controller.snapshot.model, controller.snapshot.reasoningEffort ?? (controller.snapshot.model ? '默认' : ''), usage?.compaction].filter(Boolean).join(' · ') : undefined, theme })
+    h(FooterBar, { sideView, wide, detailMode, thinkingVisible, theme,
+      controllerFooter: controller ? s.clipboardFeedback || [controllerStatus, usage?.compaction].filter(Boolean).join(" · ") : undefined,
+      footerStatus: controller ? controller.failure ? "danger" : controller.snapshot.pendingApprovals ? "warning" : "accent" : undefined,
+      footerRight: controller && !activePanelElement && !pendingQuestion && !pendingApproval && !controller.failure && !s.clipboardFeedback
+        ? controllerSidebarOpen ? "Tab 切换  Esc 返回" : wide ? "Tab 切换侧栏  ·  /help 帮助" : "Tab 侧栏"
+        : undefined })
   );
 }

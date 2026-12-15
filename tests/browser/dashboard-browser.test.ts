@@ -509,6 +509,12 @@ test("settings adds a named source and reads its catalog instead of registering 
     const sourceForm = page.locator("#model-config-form");
     await sourceForm.waitFor();
     assert.equal(await sourceForm.locator("#model-config-title").textContent(), "添加模型来源");
+    for (const [left, right] of [["gatewayUrl", "gatewayProtocol"], ["gatewayApiKey", "gatewayHealthUrl"]]) {
+      const a = await sourceForm.locator(`[name="${left}"]`).boundingBox();
+      const b = await sourceForm.locator(`[name="${right}"]`).boundingBox();
+      assert.equal(a.y, b.y, `${left} and ${right} should align`);
+      assert.equal(a.height, b.height);
+    }
     const sourceFormTypography = await sourceForm.evaluate((form) => {
       const protocol = form.querySelector("select[name='gatewayProtocol']");
       const agentModel = form.querySelector("select[data-agent-model-select]");

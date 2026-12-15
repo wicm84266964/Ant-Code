@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.1.9 - 2026-12-15
+
+- SuperAgent 阅读历史时可点「最新」回到末尾，窄屏侧栏按 Esc 返回会话。顶部集中显示模型与思考强度，底部显示上下文、任务和审批状态。
+- Dashboard 对齐网关地址和协议选择框，精简来源列表，突出保存范围。聊天页调整输入焦点和气泡样式，手机端将权限与运行模式分行显示。
+- 配置与会话无需迁移。等任务结束后重启旧后台，刷新 Dashboard 页面。
+
+[2.1.9 中文说明](docs/releases/2.1.9-superagent-dashboard-layout_zh.md)
+
 ## 2.1.8 - 2026-12-14
 
 北京时间 18:16:54 发布稳定版 [v2.1.8](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.8)。[PR #120](https://github.com/wicm84266964/Ant-Code/pull/120) 合并后，标签指向 `d6edbe57af0deac4c1f962e538717056ed8c69f1`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49261867441)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49262564399) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49263208748) 均通过。

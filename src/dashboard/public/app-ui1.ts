@@ -763,7 +763,7 @@ export function applyGoalSnapshot(goal: Record<string, unknown> | null | undefin
   syncPromptPlaceholder();
 }
 
-const DEFAULT_PROMPT_PLACEHOLDER = "输入任务需求，例如：整理这批实验数据并生成一份简洁报告";
+const DEFAULT_PROMPT_PLACEHOLDER = "输入任务，例如整理实验数据并生成报告";
 
 function syncPromptPlaceholder() {
   if (!els.promptInput) return;

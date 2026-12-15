@@ -4826,7 +4826,7 @@ function applyGoalSnapshot(goal, options = {}) {
   renderGoalControls2();
   syncPromptPlaceholder();
 }
-var DEFAULT_PROMPT_PLACEHOLDER = "输入任务需求，例如：整理这批实验数据并生成一份简洁报告";
+var DEFAULT_PROMPT_PLACEHOLDER = "输入任务，例如整理实验数据并生成报告";
 function syncPromptPlaceholder() {
   if (!els.promptInput) return;
   els.promptInput.placeholder = DEFAULT_PROMPT_PLACEHOLDER;
@@ -7465,7 +7465,7 @@ function modelSettingsHtml6() {
       </div>
       ${settingsFeedbackHtml6()}
       <div class="settings-profile-list">
-        ${providerRouteGroups(profiles).map((group) => `<div class="settings-source-group"><h3>${escapeHtml(group.label)}</h3>${group.profiles.map((profile) => settingsGatewayProfileHtml6(profile)).join("")}</div>`).join("") || `<div class="settings-empty">尚未保存模型来源</div>`}
+        ${profiles.map(settingsGatewayProfileHtml6).join("") || `<div class="settings-empty">尚未保存模型来源</div>`}
       </div>
     </section>
     <section class="settings-section" aria-labelledby="settings-models-title">
