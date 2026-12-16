@@ -488,7 +488,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     setSelectedEntryId(null);
     setSelectedEntryHighlightUntil(0);
     setMessageActionIndex(0);
-    s.setClipboardFeedback("");
+    s.setClipboardFeedback(undefined);
   }, [s]);
 
   const clearTransientEntrySelection = useCallback(() => {
@@ -1269,7 +1269,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       if (!text) return;
       s.clipboardWriteRef.current = s.clipboardWriteRef.current.then(async () => {
         const ok = await writeSelectionToClipboard(text, props.env).catch(() => false);
-        s.setClipboardFeedback(ok ? "已复制" : "复制失败：系统剪贴板不可用");
+        s.setClipboardFeedback(ok ? { text: "已复制", tone: "dim" } : { text: "复制失败：系统剪贴板不可用", tone: "danger" });
       });
     };
     if (kind === "press") {
@@ -1316,9 +1316,9 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
             if (rich.kind === "copy-diagram-path") copyText(filename);
             else {
               await openDiagramPreview(filename);
-              s.setClipboardFeedback("已打开图表预览");
+              s.setClipboardFeedback({ text: "已打开图表预览", tone: "dim" });
             }
-          }).catch((error: unknown) => s.setClipboardFeedback("图表预览失败：" + (error instanceof Error ? error.message : String(error))));
+          }).catch((error: unknown) => s.setClipboardFeedback({ tone: "danger", text: "图表预览失败：" + (error instanceof Error ? error.message : String(error)) }));
         }
         return true;
       }

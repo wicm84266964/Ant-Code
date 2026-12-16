@@ -867,6 +867,7 @@ export function bootstrapFailurePresentation(error: unknown, online: boolean = t
 }
 
 export function clearBootstrapStatus() {
+  if (els.runStatus.textContent === "连接中") applyIdleRunStatus();
   if (state.connectionState === "connecting" && !state.currentSessionId) {
     setConnectionState("idle");
   }

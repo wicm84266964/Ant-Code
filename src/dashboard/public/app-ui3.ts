@@ -221,23 +221,20 @@ export function setConnectionState(next: string) {
   state.connectionState = next;
   if (!els.connectionStatus) return;
   const labels: Record<string, string> = {
-    idle: "本地网关未连接",
-    connecting: "本地网关连接中",
-    connected: "本地网关已连接",
+    idle: "本地服务就绪",
+    connecting: "本地服务连接中",
+    connected: "本地服务已连接",
     reconnecting: state.eventReconnectAttempt >= EVENT_RECONNECT_MAX_ATTEMPTS
-      ? "本地网关持续重连中"
-      : `本地网关重连 ${Math.max(1, state.eventReconnectAttempt)}/${EVENT_RECONNECT_MAX_ATTEMPTS}`,
+      ? "本地服务持续重连中"
+      : `本地服务重连 ${Math.max(1, state.eventReconnectAttempt)}/${EVENT_RECONNECT_MAX_ATTEMPTS}`,
     offline: "Dashboard 连接中断",
-    unavailable: "本地网关未连接",
-    error: "本地网关异常",
-    stale: "本地网关连接过期"
+    unavailable: "本地服务不可用",
+    error: "本地服务异常",
+    stale: "本地连接过期"
   };
-  const configured = state.gatewayConfig?.apiKeyConfigured === true
-    || (state.gatewayProfiles ?? []).some((profile) => profile.apiKeyConfigured === true && profile.credentialSelectionRequired !== true);
-  const displayState = next === "idle" && configured ? "connected" : next;
-  const label = labels[displayState] ?? labels.idle;
-  els.connectionStatus.dataset.state = displayState;
-  els.connectionStatus.title = `仅此电脑可打开，文件访问按当前权限执行。${label}。${next === "idle" && configured ? "凭据已配置，尚未验证上游请求。" : ""}点击重新连接`;
+  const label = labels[next] ?? labels.unavailable;
+  els.connectionStatus.dataset.state = next;
+  els.connectionStatus.title = `${label}。仅表示本机 Dashboard 状态，模型可用性请在设置中测试。点击重新连接`;
   els.connectionStatus.setAttribute("aria-label", `${label}，点击重新连接`);
   const text = els.connectionStatus.querySelector(".connection-label");
   if (text) text.textContent = label;
@@ -247,7 +244,7 @@ export function setConnectionState(next: string) {
     if (state.running) els.runStatus.textContent = "连接中断 · 任务状态未知";
     announceStatus(uncertain);
   } else if (next === "connected" && ["offline", "unavailable", "error", "reconnecting", "stale"].includes(previous)) {
-    announceStatus("本地网关已重新连接");
+    announceStatus("本地服务已重新连接");
   }
 }
 

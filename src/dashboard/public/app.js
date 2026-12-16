@@ -3835,6 +3835,7 @@ function bootstrapFailurePresentation2(error, online = true) {
   };
 }
 function clearBootstrapStatus2() {
+  if (els.runStatus.textContent === "连接中") applyIdleRunStatus();
   if (state.connectionState === "connecting" && !state.currentSessionId) {
     setConnectionState2("idle");
   }
@@ -5349,20 +5350,18 @@ function setConnectionState2(next) {
   state.connectionState = next;
   if (!els.connectionStatus) return;
   const labels = {
-    idle: "本地网关未连接",
-    connecting: "本地网关连接中",
-    connected: "本地网关已连接",
-    reconnecting: state.eventReconnectAttempt >= EVENT_RECONNECT_MAX_ATTEMPTS ? "本地网关持续重连中" : `本地网关重连 ${Math.max(1, state.eventReconnectAttempt)}/${EVENT_RECONNECT_MAX_ATTEMPTS}`,
+    idle: "本地服务就绪",
+    connecting: "本地服务连接中",
+    connected: "本地服务已连接",
+    reconnecting: state.eventReconnectAttempt >= EVENT_RECONNECT_MAX_ATTEMPTS ? "本地服务持续重连中" : `本地服务重连 ${Math.max(1, state.eventReconnectAttempt)}/${EVENT_RECONNECT_MAX_ATTEMPTS}`,
     offline: "Dashboard 连接中断",
-    unavailable: "本地网关未连接",
-    error: "本地网关异常",
-    stale: "本地网关连接过期"
+    unavailable: "本地服务不可用",
+    error: "本地服务异常",
+    stale: "本地连接过期"
   };
-  const configured = state.gatewayConfig?.apiKeyConfigured === true || (state.gatewayProfiles ?? []).some((profile) => profile.apiKeyConfigured === true && profile.credentialSelectionRequired !== true);
-  const displayState = next === "idle" && configured ? "connected" : next;
-  const label = labels[displayState] ?? labels.idle;
-  els.connectionStatus.dataset.state = displayState;
-  els.connectionStatus.title = `仅此电脑可打开，文件访问按当前权限执行。${label}。${next === "idle" && configured ? "凭据已配置，尚未验证上游请求。" : ""}点击重新连接`;
+  const label = labels[next] ?? labels.unavailable;
+  els.connectionStatus.dataset.state = next;
+  els.connectionStatus.title = `${label}。仅表示本机 Dashboard 状态，模型可用性请在设置中测试。点击重新连接`;
   els.connectionStatus.setAttribute("aria-label", `${label}，点击重新连接`);
   const text = els.connectionStatus.querySelector(".connection-label");
   if (text) text.textContent = label;
@@ -5372,7 +5371,7 @@ function setConnectionState2(next) {
     if (state.running) els.runStatus.textContent = "连接中断 · 任务状态未知";
     announceStatus(uncertain);
   } else if (next === "connected" && ["offline", "unavailable", "error", "reconnecting", "stale"].includes(previous)) {
-    announceStatus("本地网关已重新连接");
+    announceStatus("本地服务已重新连接");
   }
 }
 function resetEventReplayState() {
@@ -7717,7 +7716,7 @@ function settingsGatewayProfileHtml6(profile) {
   const count = Number.isFinite(profile.modelCount) ? profile.modelCount : profile.models?.length ?? 0;
   return `
     <div class="settings-profile-row${inspected ? " active" : ""}${confirmingDelete ? " confirming-delete" : ""}">
-      <span class="settings-source-indicator" aria-hidden="true"></span>
+      <span class="settings-source-indicator" aria-hidden="true">${inspected ? "›" : ""}</span>
       <div class="settings-row-main">
         <strong>${escapeHtml(providerRouteLabel(profile))}</strong>
         <span>${escapeHtml(profile.gatewayUrl || profile.id)}</span>
@@ -7778,7 +7777,7 @@ function settingsModelHtml6(model, profile, modelCount) {
           <span>上下文</span>
           <input name="contextTokens" inputmode="numeric" pattern="[0-9]*" data-action="save-model-context" data-model-id="${escapeAttribute(model.id)}" data-profile-id="${escapeAttribute(profile?.id || "")}" data-save-target="${escapeAttribute(contextScope)}" data-saved-value="${escapeAttribute(contextValue)}" value="${escapeAttribute(contextValue)}" placeholder="例如 400000" aria-label="${escapeAttribute(`${model.label || model.id} 的上下文窗口`)}" title="${escapeAttribute(contextTitle)}"${contextLocked ? " disabled" : ""} />
         </label>
-        ${testResult?.message ? `<small class="settings-model-test ${escapeAttribute(testResult.tone)}">${escapeHtml(testResult.message)}</small>` : ""}
+        <small class="settings-model-test ${escapeAttribute(testResult?.tone || "")}">${escapeHtml(testResult?.message || "未测试")}</small>
       </div>
       <div class="settings-row-actions">
         <button type="button" data-action="test-model" data-model-id="${escapeAttribute(model.id)}" data-profile-id="${escapeAttribute(profile?.id || "")}" title="发送一张程序内小图，并探测这条路线接受的思考档位。确认的能力将保存到模型配置，未确认的能力保持原配置。可能产生少量用量。" ${testBusy || state.settingsRefreshing || state.running ? "disabled" : ""}>${testing ? "测试中" : "测试"}</button>

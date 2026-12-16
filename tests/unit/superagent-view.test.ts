@@ -8,6 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { render } from "ink";
 import chalk from "chalk";
+import { dispatchTimelineLabel } from "../../src/superagent/controller.ts";
 import { TuiApp } from "../../src/cli/tui/app.ts";
 import { createSession } from "../../src/core/session.ts";
 import { displayWidth } from "../../src/cli/tui/input-editor.ts";
@@ -17,6 +18,47 @@ import type { ProjectRegistration } from "../../src/superagent/state.ts";
 const session = await createSession({
   cwd: fileURLToPath(new URL("../fixtures/", import.meta.url)), env: {},
   mode: "interactive", hooksTrusted: false
+});
+
+test("mixed dispatch includes every receipt status", () => {
+  const task = { taskId: "1", title: "核对", project: "样本", mode: "quick", reason: "" };
+  assert.equal(dispatchTimelineLabel([{ ...task, status: "starting" }, { ...task, status: "queued" },
+    { ...task, status: "confirmation_required" }]), "批量派发 · 已启动 1 · 排队 1 · 待确认 1");
+});
+
+test("footer distinguishes dispatch receipts, waiting and errors, including recovery", async (t) => {
+  enableTestColor(t, 3);
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false };
+  const terminal = renderController(state, async (call) => {
+    if (call.action !== "chat") return;
+    if (call.value === "失败") throw new Error("派发请求失败");
+    state.conversation.push({ role: "user", content: call.value! },
+      { role: "assistant", content: "收到", timelineLabel: call.value });
+    return "收到";
+  });
+  try {
+    const green = "38;2;120;216;139";
+    const yellow = "38;2;246;200;111";
+    await until(() => terminal.frame.includes("主控就绪") && terminal.styled("● ", green));
+    for (const [label, color] of [["派发 数据整理", green], ["「核对」已排队", yellow],
+      ["「汇总」待确认并发", yellow], ["失败", "38;2;255;133;133"], ["派发 重试", green]]) {
+      terminal.stdin.write(label);
+      await until(() => terminal.frame.includes(label));
+      terminal.stdin.write("\r");
+      await until(() => terminal.frame.trimEnd().split("\n").at(-1)!.includes(label) && terminal.styled("● ", color));
+    }
+    state.pendingApprovals = 1;
+    await until(() => terminal.frame.includes("等待审批") && terminal.styled("● ", yellow));
+    state.pendingApprovals = 0;
+    state.stopping = true;
+    await until(() => terminal.frame.includes("后台正在关闭") && terminal.styled("● ", yellow));
+    state.stopping = false;
+    await until(() => terminal.frame.includes("主控就绪"));
+    terminal.setDisconnected(true);
+    await until(() => terminal.frame.includes("后台连接已断开") && terminal.styled("● ", "38;2;255;133;133"));
+    terminal.setDisconnected(false);
+    await until(() => !terminal.frame.includes("后台连接已断开") && terminal.styled("● ", green));
+  } finally { terminal.app.unmount(); }
 });
 
 test("the model picker jumps channels and submits the channel of a shared model", async () => {
@@ -1066,7 +1108,7 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
     await until(() => terminal.frame.includes("[关闭后台]") && terminal.frame.includes("上次的对话"));
     assert.ok(point("待你处理").y < point("在途任务 2").y);
     assert.equal(point("待审批", "alpha").x, point("排队中").x);
-    assert.ok(terminal.styled("排队中", "38;2;200;200;200"));
+    assert.ok(terminal.styled("排队中", "38;2;246;200;111"));
     assert.equal(terminal.styled("排队中", "2"), false);
     assert.ok(terminal.styled("待审批", "38;2;246;200;111"));
     click("待审批 1");
@@ -1082,7 +1124,7 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
     assert.deepEqual(calls.shift(), { action: "deny", value: "1" });
     click("总览");
     await until(() => /alpha +运行中/.test(terminal.frame));
-    assert.ok(terminal.styled("运行中", "38;2;232;197;71"));
+    assert.ok(terminal.styled("运行中", "38;2;120;216;139"));
     click("alpha");
     await until(() => terminal.frame.includes("工具 · reader"));
     assert.match(terminal.frame, /\[总览\] 子智能体 项目 文件/);
@@ -1167,7 +1209,11 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
 function renderController(initial: LocalSnapshot = {
   conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false, tasks: []
 }, call: (call: LocalCall) => Promise<unknown> = async () => undefined, openingProject?: ProjectRegistration, startedService = false) {
-  const connection = { startedService, pid: 1, async snapshot() { return structuredClone(initial); }, async call<T>(request: LocalCall) { return await call(request) as T; } };
+  let disconnected = false;
+  const connection = { startedService, pid: 1, async snapshot() {
+    if (disconnected) throw new Error("offline");
+    return structuredClone(initial);
+  }, async call<T>(request: LocalCall) { return await call(request) as T; } };
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   let frame = "";
   let ansiFrame = "";
@@ -1214,7 +1260,7 @@ function renderController(initial: LocalSnapshot = {
     Object.assign(stdout, { columns, rows });
     stdout.emit("resize");
   }
-  return { app, stdin, get frame() { return frame; }, point, click, rightClick, mouse, pointer, styled, resize };
+  return { app, stdin, setDisconnected(value: boolean) { disconnected = value; }, get frame() { return frame; }, point, click, rightClick, mouse, pointer, styled, resize };
 }
 
 function enableTestColor(t: TestContext, level: 2 | 3 = 2) {

@@ -382,7 +382,7 @@ export function settingsGatewayProfileHtml(profile: DashboardGatewayProfile) {
   const count = Number.isFinite(profile.modelCount) ? profile.modelCount : profile.models?.length ?? 0;
   return `
     <div class="settings-profile-row${inspected ? " active" : ""}${confirmingDelete ? " confirming-delete" : ""}">
-      <span class="settings-source-indicator" aria-hidden="true"></span>
+      <span class="settings-source-indicator" aria-hidden="true">${inspected ? "›" : ""}</span>
       <div class="settings-row-main">
         <strong>${escapeHtml(providerRouteLabel(profile))}</strong>
         <span>${escapeHtml(profile.gatewayUrl || profile.id)}</span>
@@ -460,7 +460,7 @@ export function settingsModelHtml(model: DashboardModelOption, profile: Dashboar
           <span>上下文</span>
           <input name="contextTokens" inputmode="numeric" pattern="[0-9]*" data-action="save-model-context" data-model-id="${escapeAttribute(model.id)}" data-profile-id="${escapeAttribute(profile?.id || "")}" data-save-target="${escapeAttribute(contextScope)}" data-saved-value="${escapeAttribute(contextValue)}" value="${escapeAttribute(contextValue)}" placeholder="例如 400000" aria-label="${escapeAttribute(`${model.label || model.id} 的上下文窗口`)}" title="${escapeAttribute(contextTitle)}"${contextLocked ? " disabled" : ""} />
         </label>
-        ${testResult?.message ? `<small class="settings-model-test ${escapeAttribute(testResult.tone)}">${escapeHtml(testResult.message)}</small>` : ""}
+        <small class="settings-model-test ${escapeAttribute(testResult?.tone || "")}">${escapeHtml(testResult?.message || "未测试")}</small>
       </div>
       <div class="settings-row-actions">
         <button type="button" data-action="test-model" data-model-id="${escapeAttribute(model.id)}" data-profile-id="${escapeAttribute(profile?.id || "")}" title="发送一张程序内小图，并探测这条路线接受的思考档位。确认的能力将保存到模型配置，未确认的能力保持原配置。可能产生少量用量。" ${testBusy || state.settingsRefreshing || state.running ? "disabled" : ""}>${testing ? "测试中" : "测试"}</button>

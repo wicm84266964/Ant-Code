@@ -233,7 +233,8 @@ test("dashboard has no page overflow and keeps core navigation reachable from 32
         assert.equal(connection.hasLegacy, false, `legacy local identity still present at ${width}px`);
         assert.equal(connection.inHeader, true, `connection status missing from header at ${width}px`);
         assert.equal(connection.inActions, false, `connection status still in header actions at ${width}px`);
-        assert.match(connection.label, /本地网关/, `connection label missing local gateway copy at ${width}px`);
+        assert.equal(connection.label, "本地服务就绪");
+        assert.equal(await page.locator("#run-status").textContent(), "空闲");
       }
       await assertNoPageOverflow(page, `initial ${width}px`);
 
@@ -387,6 +388,11 @@ test("model controls keep switching compact while settings owns configuration", 
       changedFields: ["maxParallelReadonlyAgentRuns"]
     });
     await page.locator("#settings-rail button[data-settings-section='models']").click();
+    const incomplete = page.locator(".settings-profile-row").filter({ hasText: "Repair source" });
+    await incomplete.locator("[data-action='inspect-profile']").click();
+    assert.match(await incomplete.innerText(), /配置不完整/);
+    assert.equal(await incomplete.locator(".settings-source-indicator").textContent(), "›");
+    assert.equal(await incomplete.locator("[data-action='use-profile']").isDisabled(), true);
     await assertNoPageOverflow(page, "desktop settings");
 
     await page.keyboard.press("Escape");

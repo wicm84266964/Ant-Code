@@ -576,10 +576,11 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   }
 
   if (commandPanel && isSelectableDetail(commandPanel)) {
-    const detailFeedback = controller?.pendingActionStatus || s.clipboardFeedback
-      || (commandPanel.dialog === "confirm" ? controller?.failure : "");
+    const detailFeedback = controller?.pendingActionStatus || s.clipboardFeedback?.text
+      || (commandPanel.dialog === "confirm" ? controller?.feedback?.text : "");
     return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
       h(CommandPanel, {
+        footerStatus: !controller?.pendingActionStatus ? s.clipboardFeedback?.tone : undefined,
         panel: detailFeedback ? { ...commandPanel, footer: detailFeedback } : commandPanel,
         offset: commandPanelOffset,
         visibleRows: commandPanelVisibleRowsForSize({ columns: width, rows: height }, { commandPanel }),
@@ -600,10 +601,21 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     sidebarLeft: wide ? mainWidth + 4 : 3, visibleRows: controller ? Math.max(1, bodyRows - 2) : Math.max(6, bodyRows - 3),
     width: wide ? sidePanelWidth : width, height: bodyRows, controllerSidebar: controller?.sidebar, pointerFeedback, theme
   }) : controller ? null : h(CompactSideSummary, { session: sessionRef.current, activity });
-  const controllerStatus = controller?.pendingActionStatus
-    || (controller?.snapshot.pending?.steering ? "收到补充，等当前步骤结束" : controller?.failure)
-    || (controller?.snapshot.stopping ? "后台正在关闭" : controller?.snapshot.pending ? "主控回复中"
-      : controller?.snapshot.taskReportDraft ? "主控汇报中" : "主控就绪");
+  const controllerStatus = (() => {
+    if (!controller) return;
+    const { snapshot, feedback, disconnected, pendingActionStatus } = controller;
+    if (disconnected) return { text: "后台连接已断开", tone: "danger" } as const;
+    if (snapshot.stopping) return { text: "后台正在关闭", tone: "warning" } as const;
+    if (s.clipboardFeedback?.tone === "danger") return s.clipboardFeedback;
+    if (feedback?.tone === "danger") return feedback;
+    if (pendingActionStatus) return { text: pendingActionStatus, tone: "warning" } as const;
+    if (snapshot.pendingApprovals) return { text: "等待审批", tone: "warning" } as const;
+    if (snapshot.pending?.steering) return { text: "收到补充，等当前步骤结束", tone: "warning" } as const;
+    if (snapshot.pending || snapshot.taskReportDraft) {
+      return { text: snapshot.pending ? "主控回复中" : "主控汇报中", tone: "running" } as const;
+    }
+    return s.clipboardFeedback ?? feedback ?? { text: "主控就绪", tone: "success" } as const;
+  })();
   const usage = controller?.snapshot.controllerUsage;
   const usedContext = usage?.promptTokens === undefined ? "—" : `≈${usage.promptTokens / 1000}k`;
   const contextLimit = usage?.contextTokens === undefined ? "—" : `${usage.contextTokens / 1000}k`;
@@ -613,7 +625,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
   return h(Box, { flexDirection: "column", width, height, minHeight: Math.max(8, height) },
     h(StatusBar, { session: sessionRef.current, cwd: props.cwd, controllerControls, controllerModel: controller?.snapshot.model
       ? [controller.snapshot.model, controller.snapshot.reasoningEffort ?? "默认"].join(" · ") : undefined, controllerTargetsRef: headerTargetsRef, pointerFeedback,
-      activity: s.clipboardFeedback ? { ...activity, status: s.clipboardFeedback } : activity,
+      activity: s.clipboardFeedback ? { ...activity, status: s.clipboardFeedback.text } : activity,
       pulse, detailMode, highPerformanceMode: s.highPerformanceMode, antState, width, theme }),
     h(Box, { flexDirection: wide ? "row" : "column", height: bodyRows, minHeight: bodyRows, flexShrink: 0 },
       controllerSidebarOpen ? null : h(LogPane, {
@@ -669,9 +681,9 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
       footerRight: `任务 ${controller.snapshot.activeTasks} · 待审批 ${controller.snapshot.pendingApprovals}`, theme })
       : h(PermissionFooter, { session: sessionRef.current, width, theme }),
     h(FooterBar, { sideView, wide, detailMode, thinkingVisible, theme,
-      controllerFooter: controller ? s.clipboardFeedback || [controllerStatus, usage?.compaction].filter(Boolean).join(" · ") : undefined,
-      footerStatus: controller ? controller.failure ? "danger" : controller.snapshot.pendingApprovals ? "warning" : "accent" : undefined,
-      footerRight: controller && !activePanelElement && !pendingQuestion && !pendingApproval && !controller.failure && !s.clipboardFeedback
+      controllerFooter: controllerStatus ? [controllerStatus.text, usage?.compaction].filter(Boolean).join(" · ") : undefined,
+      footerStatus: controllerStatus?.tone,
+      footerRight: controller && !activePanelElement && !pendingQuestion && !pendingApproval && !controller.disconnected && !controller.feedback && !s.clipboardFeedback
         ? controllerSidebarOpen ? "Tab 切换  Esc 返回" : wide ? "Tab 切换侧栏  ·  /help 帮助" : "Tab 侧栏"
         : undefined })
   );

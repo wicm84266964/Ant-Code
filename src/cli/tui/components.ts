@@ -256,7 +256,7 @@ type TuiViewProps = {
   promptTop?: number;
   controllerFooter?: string;
   footerRight?: string;
-  footerStatus?: "accent" | "warning" | "danger";
+  footerStatus?: "running" | "success" | "dim" | "warning" | "danger";
   contextFraction?: number;
   session?: AgentSession;
   theme?: TuiTheme;
@@ -661,8 +661,8 @@ export function SidePanel({ view, session, activity, sidePanelOffset = 0, taskRe
       return h(Text, { key: index, wrap: "truncate", bold: item.bold,
         ...(item.dim && !selected ? secondaryTextStyle(theme, true, color) : { color }),
         ...pointerStyle(action ?? null, theme, pointerFeedback, selected) }, label || " ", space,
-      status ? h(Text, { ...secondaryTextStyle(theme, true, themedLineColor(theme, statusColor)),
-        bold: statusColor === "yellow" || statusColor === "red" }, status) : null,
+      status ? h(Text, { ...secondaryTextStyle(theme, true, statusColor ? controllerStatusColor(theme, statusColor) : undefined),
+        bold: statusColor === "warning" || statusColor === "danger" }, status) : null,
       item.sidebarDivider && titleWidth > displayWidth(label) + 1
         ? h(Text, { color: themeColor(theme, "border", "gray"), dimColor: true }, " " + "─".repeat(titleWidth - displayWidth(label) - 1)) : null);
     }
@@ -990,7 +990,7 @@ export function ModelPicker({ effortPicker, models, currentModel, currentModelPr
   );
 }
 
-export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, height, theme = DEFAULT_TUI_THEME, selectionSurfacesRef, transcriptSelection, pointerFeedback, superagent = false }: TuiViewProps) {
+export function CommandPanel({ panel, footerStatus, offset = 0, visibleRows = 12, width, height, theme = DEFAULT_TUI_THEME, selectionSurfacesRef, transcriptSelection, pointerFeedback, superagent = false }: TuiViewProps) {
   const { lines, visible, boundedOffset, firstRow, lastRow, totalRows, bodyWidth } = commandPanelViewport(panel, offset, visibleRows, width);
   if (!panel) {
     return null;
@@ -1037,7 +1037,7 @@ export function CommandPanel({ panel, offset = 0, visibleRows = 12, width, heigh
         })),
       scrollBar ? h(ScrollBar, { viewport: { firstRow, totalRows }, rows: visible.length, theme }) : null),
     centered ? toolbar : null,
-    h(Text, { ...secondaryTextStyle(theme, superagent), wrap: "truncate" }, centered && lines.length === visible.length
+    h(Text, { ...secondaryTextStyle(theme, superagent, footerStatus && themeColor(theme, footerStatus)), wrap: "truncate" }, centered && lines.length === visible.length
       ? panel.footer || " "
       : `${firstRow}-${lastRow}/${totalRows}  ${panel.footer ?? ""}`));
   }
@@ -1220,7 +1220,7 @@ export function FooterBar({ sideView, wide, detailMode = "compact", thinkingVisi
   const used = contextFraction === undefined ? null : Math.round(Math.max(0, Math.min(1, contextFraction)) * 10);
   return h(Box, { paddingX: 1, height: 1, flexShrink: 0, justifyContent: "space-between" },
     h(Text, { ...secondaryTextStyle(theme, controllerFooter !== undefined), wrap: "truncate" },
-      footerStatus && h(Text, { color: themeColor(theme, footerStatus) }, "● "),
+      footerStatus && h(Text, { color: controllerStatusColor(theme, footerStatus) }, "● "),
       used !== null && h(Text, { color: themeColor(theme, "accent") }, "━".repeat(used),
         h(Text, { color: themeColor(theme, "pointerPressed", "gray") }, "─".repeat(10 - used)), "  "),
       controllerFooter ?? footerHintText({ sideView, wide, detailMode, thinkingVisible })),
@@ -1834,6 +1834,12 @@ function themedKindColor(theme: TuiTheme, kind: string) {
     return themeColor(theme, "gateway", "magenta");
   }
   return colorForKind(kind);
+}
+
+function controllerStatusColor(theme: TuiTheme, tone: string) {
+  if (tone === "running") return themeColor(theme, "running", "#78d88b");
+  if (tone === "success" && theme.name === "gold-black") return "#78d88b";
+  return themeColor(theme, tone);
 }
 
 function themedLineColor(theme: TuiTheme, color: string | undefined) {
