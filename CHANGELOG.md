@@ -4,6 +4,10 @@
 
 ## 2.1.10 - 2026-12-16
 
+北京时间 16:41:45 发布稳定版 [v2.1.10](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.10)。[PR #124](https://github.com/wicm84266964/Ant-Code/pull/124) 合并后，标签指向 `37789ff24be7a456faa2f1ba4230d110ee9a8086`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49754570320)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49755167677) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49755842205) 均通过。
+
+Windows 单元与集成测试 1,698 项通过，Linux 主分支同套件 1,689 项通过、9 项跳过，两端浏览器测试均为 47 项通过。
+
 - SuperAgent 派发成功、运行中和完成使用绿色，排队与待确认使用黄色，暂停使用灰色，异常使用红色。旧回执自动消退，批量派发分别显示启动、排队和待确认数量。
 - Dashboard 顶部显示本地服务状态。模型来源用箭头标记当前选择，模型可用性请在设置中单独测试。
 - 现有配置与会话无需迁移。等在途任务结束后重启后台，刷新 Dashboard。
