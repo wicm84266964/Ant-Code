@@ -63,18 +63,21 @@ test("empty conversation copy changes on narrow viewports", async () => {
   assert.equal(module.emptyStateCopy(390), "过程折叠。结果展开。文件在「文件」页。");
 });
 
-test("configured idle gateway shows connected without masking event failures", async () => {
+test("local connection state is independent of credentials and preserves event failures", async () => {
   const app = await loadAppExports(["state", "els", "setConnectionState"]);
   const label = { textContent: "" };
   const node = { dataset: {}, title: "", querySelector: () => label, setAttribute() {} };
   app.els.connectionStatus = node;
   app.state.gatewayConfig = { apiKeyConfigured: true };
   app.setConnectionState("idle");
-  assert.equal(label.textContent, "本地网关已连接");
+  assert.equal(label.textContent, "本地服务就绪");
   assert.equal(app.state.connectionState, "idle");
+  assert.equal(node.dataset.state, "idle");
+  app.setConnectionState("connected");
+  assert.equal(label.textContent, "本地服务已连接");
   assert.equal(node.dataset.state, "connected");
   app.setConnectionState("error");
-  assert.equal(label.textContent, "本地网关异常");
+  assert.equal(label.textContent, "本地服务异常");
   app.state.running = true;
   app.els.runStatus = { textContent: "正在回答" };
   app.setConnectionState("offline");
@@ -86,7 +89,7 @@ test("configured idle gateway shows connected without masking event failures", a
   app.state.gatewayConfig = { apiKeyConfigured: false };
   app.state.gatewayProfiles = [];
   app.setConnectionState("idle");
-  assert.equal(label.textContent, "本地网关未连接");
+  assert.equal(label.textContent, "本地服务就绪");
 });
 
 test("dashboard keeps retrying long-running sessions after repeated connection failures", async () => {
@@ -1078,7 +1081,7 @@ test("dashboard exposes responsive navigation and accessible interaction semanti
   assert.doesNotMatch(header, /本地通用智能体|workspace-local|local-dot/);
   assert.ok(header.indexOf("connection-status") < header.indexOf("header-actions"));
   assert.doesNotMatch(header.slice(header.indexOf("header-actions")), /connection-status/);
-  assert.match(app, /本地网关已连接/);
+  assert.match(app, /本地服务已连接/);
   assert.match(html, /id="responsive-navigation"[\s\S]*data-dashboard-view="sessions"[\s\S]*data-dashboard-view="conversation"[\s\S]*data-dashboard-view="files"/);
   assert.match(html, /id="transcript" role="log" aria-live="off"/);
   assert.match(html, /id="dashboard-live-region" role="status" aria-live="polite"/);

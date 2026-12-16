@@ -15,6 +15,14 @@ export type TuiSuperagentOptions = { connection: SuperagentConnection; initial: 
 type Reader = NonNullable<TuiCommandPanel["controllerReader"]>;
 type Tab = "overview" | "children" | "projects" | "clones" | "files" | "approvals" | "activity";
 
+function taskTone(status: string, control?: string) {
+  if (control === "paused" || status === "partial") return "dim";
+  if (control || status === "queued" || status === "blocked") return "warning";
+  if (status === "running") return "running";
+  if (status === "completed") return "success";
+  return status === "failed" ? "danger" : "dim";
+}
+
 function executionStatus(task: TaskDetail["task"]) {
   return task.control ? { paused: "已暂停", pausing: "暂停中", resuming: "等待继续", guiding: "引导中", stopping: "停止中" }[task.control]
     : taskStatusLabel(task.status);
@@ -121,13 +129,21 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const [fileParents, setFileParents] = useState<string[]>();
   const [fileParentsError, setFileParentsError] = useState(false);
   const [files, setFiles] = useState<TaskFile[]>();
-  const [failure, setFailure] = useState("");
+  const [feedback, setFeedback] = useState<{ text: string; tone: "success" | "warning" | "danger" | "dim" }>();
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(undefined), feedback.tone === "danger" ? 5000 : 2200);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  const [disconnected, setDisconnected] = useState(false);
+  const notify = (text: string, tone: "success" | "warning" | "dim" = "dim") =>
+    setFeedback(text ? { text, tone } : undefined);
   const [pendingActionStatus, setPendingActionStatus] = useState("");
   const pendingActions = useRef(new Map<string, string>());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pendingId = useRef("");
   const seenProjectOpening = useRef("");
-  const report = (error: unknown) => setFailure(redactText(error instanceof Error ? error.message : String(error)));
+  const report = (error: unknown) => setFeedback({ text: redactText(error instanceof Error ? error.message : String(error)), tone: "danger" });
   const acceptSnapshot = useCallback((next: LocalSnapshot) => {
     setSnapshot((current) => (next.conversationId === current?.conversationId &&
       (next.chatRevision ?? 0) < (current?.chatRevision ?? 0)) || isDeepStrictEqual(current, next) ? current : next);
@@ -167,10 +183,10 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       revision = value.chatRevision;
       interval = revision === undefined ? (value.pending ? 150 : 550) : 0;
       acceptSnapshot(value);
-      setFailure((text) => text === "后台连接已断开" ? "" : text);
+      setDisconnected(false);
     }, () => {
       interval = 550;
-      setFailure("后台连接已断开");
+      setDisconnected(true);
     }, () => interval);
   }, [acceptSnapshot, connection, options?.initial.chatRevision]);
 
@@ -363,7 +379,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     const action = { ...target(tab === "activity" ? "controller-activity" : "controller-task", item.id), sidebarSelected: item.id === taskId };
     const waiting = questions.some((question) => question.taskId === item.id) ? "待确认"
       : snapshot.approvals?.some((approval) => approval.taskId === item.id) ? "待审批" : undefined;
-    const color = waiting ? "yellow" : item.status === "running" ? "green" : item.status === "failed" ? "red" : undefined;
+    const color = waiting ? "warning" : taskTone(item.status, item.control);
     return [line(item.title || item.project || "任务 " + item.id.slice(0, 8), !showProject, undefined, {
       ...action, sidebarStatus: { label: waiting ?? executionStatus(item), color }
     }), ...(showProject && item.title && item.project ? [line("  " + item.project, true, undefined, action)] : [])];
@@ -389,7 +405,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     for (const child of children) {
       const action = target("controller-child", child.id);
       rows.push(line(child.title || child.profile, false, undefined, { ...action,
-        sidebarStatus: { label: agentTaskStatusLabel(child.status), color: child.status === "running" ? "green" : child.status === "failed" ? "red" : undefined }
+        sidebarStatus: { label: agentTaskStatusLabel(child.status), color: taskTone(child.status) }
       }));
       if (child.progress) rows.push(line("  " + child.progress, true, undefined, action));
     }
@@ -399,7 +415,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (questions.length || snapshot.pendingApprovals) rows.push(section("待你处理"));
     if (snapshot.pendingApprovals) rows.push(line("待审批 " + snapshot.pendingApprovals, false, "yellow", target("controller-tab", "approvals")));
     rows.push(...questions.map((question) => line(question.title, false, undefined, {
-      ...target("controller-question", question.id), sidebarStatus: { label: "待确认", color: "yellow" }
+      ...target("controller-question", question.id), sidebarStatus: { label: "待确认", color: "warning" }
     })));
     if (active.length) rows.push(section("在途任务 " + active.length));
     rows.push(...(active.length ? taskRows(active) : [line("暂无在途任务", true)]));
@@ -419,7 +435,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     const projectClones = clones.filter((clone) => clone.projectId === cloneProjectId);
     for (const clone of projectClones.slice().sort((a, b) => Number(a.status === "retired") - Number(b.status === "retired"))) {
       rows.push(line(clone.name, false, undefined, { ...target("controller-clone-detail", clone.id),
-        sidebarStatus: { label: cloneStatus(clone), color: clone.running ? "green" : undefined } }));
+        sidebarStatus: { label: cloneStatus(clone), color: clone.status !== "active" ? "dim" : clone.running ? "running" : clone.queued ? "warning" : "dim" } }));
     }
     if (!projectClones.length) rows.push(line("暂无克隆体", true));
   } else if (tab === "approvals") {
@@ -489,6 +505,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!options || !connection) return;
     const id = randomUUID();
     const slash = prompt.startsWith("/");
+    setFeedback(undefined);
     if (!slash) pendingId.current = id;
     try {
       const result = await sendSuperagentInput(connection, prompt, {
@@ -502,9 +519,14 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       const newest = next?.conversation.slice().reverse() ?? [];
       const sent = newest.findIndex((message) => message.role === "user" && message.content === prompt);
       if (slash || pendingId.current === id) {
-        setFailure(!slash && sent > 0 ? newest[sent - 1]?.timelineLabel ?? "" : "");
+        const label = !slash && sent > 0 ? newest[sent - 1]?.timelineLabel : undefined;
+        if (label) notify(label, label.startsWith("批量派发") ? "warning" : label.startsWith("派发 ") ? "success"
+          : /」(?:已排队|待确认并发)(?: · |$)/u.test(label) ? "warning" : "dim");
       }
       return slash ? result : undefined;
+    } catch (error) {
+      if (!slash && pendingId.current === id) report(error);
+      throw error;
     } finally {
       if (pendingId.current === id) pendingId.current = "";
     }
@@ -515,7 +537,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     try {
       const result = await connection.call<{ message: string }>({ action: "clone-action", clone: input, permissions: options.permissions },
         AbortSignal.timeout(5000));
-      setFailure(result.message);
+      notify(result.message);
       const next = await connection.snapshot(AbortSignal.timeout(2000)).catch(() => null);
       if (next) acceptSnapshot(next);
       return true;
@@ -530,7 +552,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     try {
       const result = await connection.call<DispatchReceipt>({ action: "clone-run", value: id, id: objective, permissions: options.permissions },
         AbortSignal.timeout(5000));
-      setFailure(dispatchStatusText(result));
+      notify(dispatchStatusText(result), result.status === "starting" ? "success" : "warning");
     } catch (error) { report(error); }
   }
 
@@ -538,7 +560,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!connection || !options) return;
     try {
       const message = await connection.call<string>({ action: "task-control", command, permissions: options.permissions }, AbortSignal.timeout(10000));
-      setFailure(message);
+      notify(message);
     } catch (error) { report(error); }
   }
 
@@ -550,7 +572,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       if (pendingActions.current.has(actionKey)) return;
       pendingActions.current.set(actionKey, progress);
       setPendingActionStatus(progress);
-      setFailure("");
+      setFeedback(undefined);
     }
     try {
       if (kind === "controller-child-halt") await control({ action: "stop", taskId: detailTaskId, childId: id });
@@ -606,7 +628,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       } else if (kind === "controller-unregister-project") {
         const project = await connection.call<ProjectRegistration>({ action: "unregister", value: id }, AbortSignal.timeout(5000));
         updatePanel((panel) => panel?.actions?.some((item) => item.kind === kind && item.value === id) ? null : panel);
-        setFailure("已取消注册 " + project.name);
+        notify("已取消注册 " + project.name);
         const next = await connection.snapshot(AbortSignal.timeout(2000)).catch(() => null);
         if (next) acceptSnapshot(next);
       } else if (kind === "controller-task") {
@@ -627,12 +649,12 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
           projectOpening: current.projectOpening?.project.id === project.id ? undefined : current.projectOpening
         });
         updatePanel((panel) => panel?.actions?.some((item) => item.kind === kind && item.value === id) ? null : panel);
-        setFailure("已授权 " + project.name + " 完全访问");
+        notify("已授权 " + project.name + " 完全访问", "success");
       } else if (kind === "controller-decision" && reader?.kind === "approval") {
         const accepted = await connection.call<boolean>({ action: id, value: reader.id }, AbortSignal.timeout(5000));
         if (accepted) setSnapshot((current) => current && withResolvedApproval(current, reader.id));
         updatePanel((panel) => panel?.controllerReader?.id === reader.id && panel.controllerReader.kind === "approval" ? null : panel);
-        setFailure(accepted ? (id === "approve" ? "已批准，任务继续" : "已拒绝，决定已返回任务") : "该审批已处理或取消");
+        notify(accepted ? (id === "approve" ? "已批准，任务继续" : "已拒绝，决定已返回任务") : "该审批已处理或取消", accepted && id === "approve" ? "success" : "dim");
       } else {
         const readers = { "controller-reader": "task", "controller-child": "child", "controller-file": "file", "controller-approval": "approval" } as const;
         const readerKind = readers[kind as keyof typeof readers];
@@ -653,7 +675,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
 
   return {
     snapshot, transcriptSnapshot,
-    loadOlder, readHistoryPage, modelCatalog, failure, pendingActionStatus, sidebarOpen,
+    loadOlder, readHistoryPage, modelCatalog, feedback, disconnected, pendingActionStatus, sidebarOpen,
     readTaskHistoryPage(before: string, cloneId?: string) {
       return connection.call<TaskHistoryPage>({ action: "task-history-page", value: before, id: cloneId }, AbortSignal.timeout(5000));
     },
@@ -680,7 +702,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       try {
         const accepted = await connection.call<boolean>({ action: "answer-question", value: id, answer }, AbortSignal.timeout(5000));
         const concurrency = snapshot.questions?.some((question) => question.id === id && question.kind === "concurrency");
-        setFailure(!accepted ? "该问题已回答或取消" : concurrency
+        notify(!accepted ? "该问题已回答或取消" : concurrency
           ? answer.cancelled ? "已取消立即启动" : "已提交并发决定"
           : answer.cancelled ? "已取消回答，任务已收到" : "已提交回答，任务继续");
       } catch (error) {

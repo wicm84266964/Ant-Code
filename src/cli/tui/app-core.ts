@@ -349,11 +349,11 @@ export function useTuiAppCore(props: TuiAppProps) {
   const [selectedEntryHighlightUntil, setSelectedEntryHighlightUntil] = useState(0);
   const [transcriptSelection, setTranscriptSelection] = useState<TextSelection | null>(null);
   const [selectedSideTaskId, setSelectedSideTaskId] = useState<string | null>(null);
-  const [clipboardFeedback, setClipboardFeedback] = useState("");
+  const [clipboardFeedback, setClipboardFeedback] = useState<{ text: string; tone: "danger" | "dim" }>();
   const clipboardWriteRef = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
     if (!clipboardFeedback) return;
-    const timer = setTimeout(() => setClipboardFeedback(""), 2200);
+    const timer = setTimeout(() => setClipboardFeedback(undefined), 2200);
     return () => clearTimeout(timer);
   }, [clipboardFeedback]);
   const [messageActionIndex, setMessageActionIndex] = useState(0);

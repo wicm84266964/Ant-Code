@@ -6234,16 +6234,14 @@ textarea:focus {
 }
 
 .settings-source-indicator {
-  background: #686d69;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 50%;
-  height: 9px;
+  color: var(--accent);
+  font-size: 18px;
+  line-height: 1;
   width: 9px;
 }
 
-.settings-profile-row.active .settings-source-indicator {
-  background: var(--success);
-  box-shadow: 0 0 0 3px rgba(143, 216, 156, 0.1);
+.settings-model-test.success {
+  color: var(--success);
 }
 
 .settings-row-main {

@@ -1882,11 +1882,8 @@ export async function createSuperagent(options: Options) {
             pushToolResult(call.id, call.name, result);
           }
           if (receipts.length) {
-            const started = receipts.filter(({ status }) => status === "starting");
-            const titles = started.slice(0, 2).map((receipt) => `「${receipt.title}」`).join("、");
-            const count = started.length > 2 ? `等 ${started.length} 项任务` : "";
             hasDispatchReceipt = true;
-            timelineLabel = started.length ? "派发 " + titles + count : dispatchStatusText(receipts[0]);
+            timelineLabel = dispatchTimelineLabel(receipts);
           }
           if (receipts.length === toolCalls.length && receipts.length && !operationErrors.length &&
               toolCalls.every(call => call.name === "dispatch_project_task" && !call.input.needsReply)) {
@@ -1929,6 +1926,19 @@ export async function createSuperagent(options: Options) {
       await taskReports;
     }
   };
+}
+
+export function dispatchTimelineLabel(receipts: DispatchReceipt[]) {
+  const started = receipts.filter(({ status }) => status === "starting");
+  if (receipts.length > 1 && started.length < receipts.length) {
+    const queued = receipts.filter(({ status }) => status === "queued").length;
+    const waiting = receipts.length - started.length - queued;
+    return ["批量派发", started.length && `已启动 ${started.length}`, queued && `排队 ${queued}`,
+      waiting && `待确认 ${waiting}`].filter(Boolean).join(" · ");
+  }
+  if (!started.length) return dispatchStatusText(receipts[0]);
+  const titles = started.slice(0, 2).map((receipt) => `「${receipt.title}」`).join("、");
+  return "派发 " + titles + (started.length > 2 ? `等 ${started.length} 项任务` : "");
 }
 
 export function dispatchStatusText(receipt: DispatchReceipt) {
