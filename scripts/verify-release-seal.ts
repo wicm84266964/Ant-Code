@@ -24,14 +24,14 @@ const REVIEWED_RUNTIME_DEPENDENCIES = new Map([
     provenanceMarker: "open_source: Ink terminal UI library, MIT licensed, public npm package"
   }],
   ["katex", {
-    versionSpec: "^0.16.46",
-    installedVersion: "0.16.46",
+    versionSpec: "0.18.10",
+    installedVersion: "0.18.10",
     license: "MIT",
     provenanceMarker: "open_source: KaTeX math rendering library, MIT licensed, public npm package"
   }],
   ["mermaid", {
-    versionSpec: "^11.17.2",
-    installedVersion: "11.17.2",
+    versionSpec: "^12.4.1",
+    installedVersion: "12.4.1",
     license: "MIT",
     provenanceMarker: "open_source: Mermaid diagram rendering library, MIT licensed, public npm package"
   }],

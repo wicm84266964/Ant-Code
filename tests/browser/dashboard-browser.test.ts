@@ -3,7 +3,9 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import os from "node:os";
+import { saveDiagramPreview } from "../../src/cli/tui/diagram-preview.ts";
 import test, { after, before } from "node:test";
 import { createDashboardServer } from "../../src/dashboard/server.ts";
 import { visualPdf } from "../fixtures/pdf-vision.ts";
@@ -2516,6 +2518,44 @@ test("dashboard has no serious or critical axe violations", async () => {
       targets: violation.nodes.map((node) => node.target)
     })), []);
   });
+});
+
+test("Dashboard renders math and Mermaid while keeping untrusted math links inactive", async () => {
+  const original = runtime.readSession;
+  const markdown = [
+    "$x^2 + y^2$",
+    "$\\href{https://example.org/}{label}$",
+    "```mermaid\nflowchart TD\nA[Start] --> B[Finish]\n```"
+  ].join("\n\n");
+  runtime.readSession = async (id) => sessionResponse(id, markdown);
+  try {
+    await withDashboardPage({ width: 1280, height: 900 }, async (page) => {
+      await page.locator(".thread-open", { hasText: "Session B" }).click();
+      await page.locator(".md-mermaid-output svg").first().waitFor({ timeout: 10000 });
+      assert.match(await page.locator(".md-mermaid-output").first().textContent(), /Finish/);
+      const formulas = page.locator("[data-math-source] .katex");
+      assert.equal(await formulas.count(), 2);
+      assert.match(await formulas.first().textContent(), /x/);
+      assert.equal(await formulas.locator("a").count(), 0);
+    });
+  } finally {
+    runtime.readSession = original;
+  }
+});
+
+test("TUI standalone Mermaid preview renders offline and enables SVG export", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ant-code-diagram-test-"));
+  const page = await browser.newPage({ offline: true });
+  try {
+    const filename = await saveDiagramPreview("sequenceDiagram\nAlice->>Bob: Hello", dir);
+    await page.goto(pathToFileURL(filename).href);
+    await page.locator("#diagram svg").first().waitFor({ timeout: 10000 });
+    assert.match(await page.locator("#diagram").textContent(), /Hello/);
+    assert.equal(await page.locator("#save").isEnabled(), true);
+  } finally {
+    await page.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("remote Markdown images never load as Dashboard subresources", async () => {
