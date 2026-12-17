@@ -3,7 +3,7 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const FALLBACK_VERSION = "2.1.10";
+const FALLBACK_VERSION = "2.2.0";
 
 /**
  * @param {NodeJS.ProcessEnv} [env]

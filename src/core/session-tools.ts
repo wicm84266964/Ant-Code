@@ -15,9 +15,10 @@ import { createMcpRuntime } from "../mcp/runtime.ts";
 import { appendThinkingPreview, limitThinkingPreview } from "../model-gateway/thinking-budget.ts";
 import { createSessionStore } from "../storage/session-store.ts";
 import { DEFAULT_AGENT_HANDOFF_MAX_BYTES, DEFAULT_TOOL_RESULT_MAX_BYTES } from "../tools/result.ts";
+import { deliverToolResult, type ToolDelivery } from "./tool-delivery.ts";
 import { formatToolResultForModel } from "../tools/result-view.ts";
 import type { createQuickSources } from "./quick-turn.ts";
-import { extractImagePayloads, registerVisualEvidence } from "./visual-evidence.ts";
+import { extractImagePayloads, registerVisualEvidence, type VisualEvidence } from "./visual-evidence.ts";
 import { countLineChanges, previewUnifiedDiff } from "../tools/diff.ts";
 import { createToolRuntime } from "../tools/runtime.ts";
 import { toolLabel } from "../tools/labels.ts";
@@ -72,6 +73,7 @@ import {
 } from "./session-error.ts";
 import {
   restoreRecentTranscriptMessages,
+  restoreAttachmentContext,
   restoreResumeContextMessages,
   limitRestoredContextToPromptBudget,
   clearPersistedContextSummary,
@@ -171,7 +173,7 @@ export function isParallelAgentRun(call: import("../model-gateway/protocol.ts").
  * @param {ReturnType<typeof createToolRuntime>} toolRuntime
  * @param {{ onEvent?: (event: SessionEvent) => void | Promise<void>; signal?: AbortSignal; delegationGuard?: ReturnType<typeof createDelegationGuard>; reviewGate?: ReturnType<typeof createReviewGate> }} options
  */
-export async function executeOneToolCall(call: import("../model-gateway/protocol.ts").GatewayToolCall, toolRuntime: ReturnType<typeof createToolRuntime>, options: { onEvent?: (event: SessionEvent) => void | Promise<void>; signal?: AbortSignal; delegationGuard?: ReturnType<typeof createDelegationGuard>; reviewGate?: ReturnType<typeof createReviewGate>; turnChangeTracker?: TurnChangeTracker; quickSources?: ReturnType<typeof createQuickSources> } = {}, agentTaskIds: Set<string> = new Set()) {
+export async function executeOneToolCall(call: import("../model-gateway/protocol.ts").GatewayToolCall, toolRuntime: ReturnType<typeof createToolRuntime>, options: { delivery?: ToolDelivery; onEvent?: (event: SessionEvent) => void | Promise<void>; signal?: AbortSignal; delegationGuard?: ReturnType<typeof createDelegationGuard>; reviewGate?: ReturnType<typeof createReviewGate>; turnChangeTracker?: TurnChangeTracker; quickSources?: ReturnType<typeof createQuickSources> } = {}, agentTaskIds: Set<string> = new Set()) {
   const input: Record<string, unknown> = call.input && typeof call.input === "object" ? call.input : {};
   const taskId = call.name === "agent_run"
     ? uniqueAgentTaskId(input.taskId, agentTaskIds)
@@ -226,7 +228,7 @@ export async function executeOneToolCall(call: import("../model-gateway/protocol
   );
   const executionForModel = omitInternalToolResultFields(execution);
   const harvested = extractImagePayloads(executionForModel);
-  const evidence = [];
+  const evidence: VisualEvidence[] = [];
   for (const image of harvested) {
     const registered = registerVisualEvidence(toolRuntime.visualEvidence, {
       source: "mcp",
@@ -240,14 +242,13 @@ export async function executeOneToolCall(call: import("../model-gateway/protocol
       evidence.push(registered);
     }
   }
-  const serialized = formatToolResultForModel(call.name, executionForModel, {
-    maxBytes: resolveParentToolResultMaxBytes(toolRuntime.config, call.name),
-    evidence
-  });
-  const sources = options.quickSources?.collect(call.name, input, execution);
-  const modelContent = sources?.length
-    ? `${serialized.content}\n\nCitable source passages:\n${JSON.stringify(sources)}`
-    : serialized.content;
+  const limit = options.delivery?.maxBytes ?? resolveParentToolResultMaxBytes(toolRuntime.config, call.name);
+  const format = async (maxBytes: number) => options.delivery
+    ? deliverToolResult(call.name, executionForModel, { ...options.delivery, maxBytes }, evidence)
+    : formatToolResultForModel(call.name, executionForModel, { maxBytes, evidence });
+  const serialized = options.quickSources
+    ? await options.quickSources.deliver(call.name, input, execution, limit, format)
+    : await format(limit);
   await emitEvent(options, {
     type: "tool_finish",
     toolCallId: call.id,
@@ -278,7 +279,7 @@ export async function executeOneToolCall(call: import("../model-gateway/protocol
   return {
     toolCallId: call.id,
     name: call.name,
-    content: modelContent,
+    content: serialized.content,
     truncated: serialized.truncated,
     interrupted: execution.interrupted === true,
     outcome: {
@@ -766,6 +767,7 @@ export async function resolveResumeMetadata(options: { cwd: string; config: LabA
     allowArchive: options.preferFullContext === true || !hasPersistedCompaction(persistedContextWindow),
     preferArchive: options.preferFullContext === true
   });
+  restoredContext.messages = restoreAttachmentContext(restoredContext.messages, restoredTranscriptMessages);
   restoredContext = limitRestoredContextToPromptBudget(restoredContext, {
     config: runtimeConfig,
     model: appliedSelection.selection?.model ?? result.metadata.model ?? runtimeConfig.modelAlias,
@@ -774,9 +776,9 @@ export async function resolveResumeMetadata(options: { cwd: string; config: LabA
     contextWindow: persistedContextWindow
   });
   const restoredContextMessages = restoredContext.messages;
-  const contextWindow = restoredContext.fromArchive && restoredContext.clearPersistedSummary === true
+  const contextWindow = restoredContext.compactedWindow ?? (restoredContext.fromArchive && restoredContext.clearPersistedSummary === true
     ? clearPersistedContextSummary(persistedContextWindow)
-    : persistedContextWindow;
+    : persistedContextWindow);
 
   return {
     config: runtimeConfig,

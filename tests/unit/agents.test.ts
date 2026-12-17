@@ -301,7 +301,8 @@ test("model-driven explorer preserves explicit read_file requests", async () => 
     assert.match(result.tools[0].inputSummary, /maxBytes=999999/);
     const toolResultMessage = requests[1].toolResults?.[0]?.content ?? "";
     assert.match(toolResultMessage, /bytes=16385/);
-    assert.match(toolResultMessage, /truncated=true/);
+    assert.doesNotMatch(toolResultMessage, /truncated=true/);
+    assert.ok(toolResultMessage.includes(largeText.trim()));
     assert.doesNotMatch(toolResultMessage, /"bytesRead"/);
   } finally {
     await close(server);

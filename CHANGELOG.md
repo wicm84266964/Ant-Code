@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 2.2.0 - 2026-12-17
+
+- 修复 SuperAgent TUI 长时间待机时重复快照导致的内存累积。空闲时每 15 秒接收一次轻量心跳，有变化时立即更新。新增本机内存采样和致命错误报告。
+- Dashboard 快速模式保留项目规则、记忆与工作区提示。长会话按模型窗口分配压缩预算，保留证据编号和附件路径。网页与 MCP 引用直接标记原文，减少重复发送。
+- 主会话与子智能体按剩余空间保留工具结果，可分页回查已保存的证据和所属子任务的交接报告。
+- TUI 时间轴支持右键返回聊天。“关闭后台”和“完全访问”以红色提示。
+- 无需迁移配置。使用 Node.js 24，在新版目录运行 `npm ci`。等在途任务结束后，完整重启后台、TUI 和 Dashboard。
+
+[2.2.0 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.2.0/docs/releases/2.2.0-dashboard-context-and-idle-memory_zh.md)
+
 ## 2.1.10 - 2026-12-16
 
 北京时间 16:41:45 发布稳定版 [v2.1.10](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.1.10)。[PR #124](https://github.com/wicm84266964/Ant-Code/pull/124) 合并后，标签指向 `37789ff24be7a456faa2f1ba4230d110ee9a8086`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49754570320)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49755167677) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49755842205) 均通过。

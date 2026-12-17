@@ -6,6 +6,7 @@ import { createGatewayRequest } from "../model-gateway/protocol.ts";
 import { createInternalAgentRequest } from "../agents/internal.ts";
 import { runHooks } from "../hooks/runner.ts";
 import { normalizeProviderUsageAggregate } from "./provider-usage.ts";
+import { utf8Truncate } from "../tools/result.ts";
 
 const DEFAULT_MAX_MESSAGES = 100000;
 const DEFAULT_MAX_TOKENS = 200000;
@@ -13,10 +14,6 @@ const DEFAULT_MAX_BYTES = DEFAULT_MAX_TOKENS * 4;
 const DEFAULT_TOKEN_BYTES = 4;
 const DEFAULT_KEEP_MESSAGES = 8;
 const DEFAULT_SUMMARY_BYTES = 64 * 1024;
-const MESSAGE_SNIPPET_CHARS = 280;
-const MODEL_COMPACT_MAX_INPUT_CHARS = 240_000;
-const MODEL_COMPACT_MAX_MESSAGE_CHARS = 8_000;
-const MODEL_COMPACT_SPINE_CHARS = 64_000;
 const DEFAULT_TAIL_TURNS = 2;
 const DEFAULT_PRESERVE_RECENT_TOKENS = 8_000;
 
@@ -158,7 +155,7 @@ export function compactSessionContext(session: { config?: Record<string, unknown
   const plan = createCompactionPlan(session, options, { bytes, tokens, keepCount, splitAt });
   const olderMessages = plan.olderMessages;
   const recentMessages = plan.recentMessages;
-  const mergedSummary = mergeSummaries(window.summary, summarizeMessages(olderMessages), window.summaryBytes);
+  const mergedSummary = composeSummary(window, olderMessages);
   session.messages = recentMessages;
   window.summary = mergedSummary;
   window.compactionCount += 1;
@@ -306,6 +303,11 @@ export async function compactSessionContextWithModel(session: { config?: Record<
 
   const plan = createCompactionPlan(session, options, { bytes, tokens, keepCount, splitAt });
   const request = buildModelCompactionRequest(session, plan);
+  if (!request) {
+    const result = fallbackLocalCompaction(session, options, "compaction_request_over_budget");
+    await emitCompactAfterHook(session, options, beforePayload, result);
+    return result;
+  }
   let response: { ok?: boolean; error?: { code?: unknown }; data?: { text?: unknown; model?: unknown } };
   try {
     response = await gateway.sendChat({
@@ -472,8 +474,7 @@ function createCompactionPlan(session: { config?: Record<string, unknown>; messa
     keepCount: metrics.keepCount,
     splitAt: metrics.splitAt,
     olderMessages,
-    recentMessages,
-    conversationSpine: summarizeConversationSpine(olderMessages)
+    recentMessages
   };
 }
 
@@ -485,9 +486,34 @@ function buildModelCompactionRequest(session: { contextWindow?: ContextWindow; g
   messages: Array<Record<string, unknown>>;
   tools?: Array<Record<string, unknown>>;
   toolResults?: Array<Record<string, unknown>>;
-} {
-  const previousSummary = session.contextWindow?.summary?.trim();
-  const transcript = truncateBytesFromStart(formatMessagesForModelCompaction(plan.olderMessages), MODEL_COMPACT_MAX_INPUT_CHARS);
+} | null {
+  const window = session.contextWindow!;
+  const lab = isRecord(session.config?.lab) ? session.config.lab : {};
+  const maxBytes = Math.floor(0.9 * Math.min(window.maxBytes, window.maxTokens * DEFAULT_TOKEN_BYTES));
+  const rows = historyRows(plan.olderMessages);
+  if (window.summary) rows.unshift({ priority: 0, line: "Previous compacted summary: " + redactContextText(window.summary) });
+  if (session.goal?.text) rows.unshift({ priority: 0, line: "Active Goal: " + redactContextText(String(session.goal.text)) });
+  const request = compactionEnvelope(session);
+  const user = request.messages.at(-1)!;
+  const prefix = user.content + "\n";
+  const estimate = () => estimatePromptPayload({
+    model: String(session.config?.modelAlias ?? ""), gatewayProtocol: String(lab.gatewayProtocol ?? "openai-chat"),
+    messages: request.messages, tools: [], toolResults: []
+  }).bytes;
+  let remaining = maxBytes - estimate();
+  // JSON escaping and the configured gateway envelope also count against the window.
+  while (remaining > 0) {
+    const transcript = fitHistory(rows, remaining);
+    if (!transcript) break;
+    user.content = prefix + transcript;
+    const over = estimate() - maxBytes;
+    if (over <= 0) return request;
+    remaining -= Math.max(over, Math.ceil(remaining / 10));
+  }
+  return null;
+}
+
+function compactionEnvelope(session: { config?: Record<string, unknown>; cwd?: string }) {
   const input = [
     "Compress the older conversation context below into a durable handoff summary for the next model turn.",
     "",
@@ -509,17 +535,8 @@ function buildModelCompactionRequest(session: { contextWindow?: ContextWindow; g
     "## Important files, commands, and errors",
     "## Open questions and next steps",
     "",
-    previousSummary ? `Previous compacted summary:\n${previousSummary}` : "Previous compacted summary: none",
-    "",
-    session.goal?.text
-      ? `Active Goal: status=${session.goal.status ?? "active"}\ntext=${String(session.goal.text).trim()}`
-      : "",
-    "",
-    "Conversation spine to preserve:",
-    plan.conversationSpine || "[no older user/assistant conversation spine]",
-    "",
-    "Older messages to compact:",
-    transcript
+    "Conversation spine to preserve: prioritize user requests and final answers in the numbered transcript.",
+    "Older messages to compact:"
   ].join("\n");
 
   const internal = createInternalAgentRequest({
@@ -562,25 +579,59 @@ function buildModelCompactionRequest(session: { contextWindow?: ContextWindow; g
     };
 }
 
-/**
- * @param {Array<Record<string, any>>} messages
- */
-function formatMessagesForModelCompaction(messages: Array<Record<string, unknown>>) {
-  const lines: string[] = [];
-  for (const [index, message] of messages.entries()) {
-    const role = typeof message.role === "string" ? message.role : "unknown";
-    const name = typeof message.name === "string" ? ` name=${message.name}` : "";
-    const toolCalls = Array.isArray(message.toolCalls) && message.toolCalls.length > 0
-      ? ` toolCalls=${message.toolCalls.map((call) => isRecord(call) ? call.name : undefined).filter(Boolean).join(",") || message.toolCalls.length}`
-      : "";
+type HistoryRow = { priority: number; line: string };
+
+function historyRows(messages: Array<Record<string, unknown>>): HistoryRow[] {
+  return messages.map((message, i) => {
+    const role = String(message.role ?? "unknown");
+    const name = message.name ? " " + message.name : "";
+    const calls = Array.isArray(message.toolCalls) ? message.toolCalls.map(call => call.name).join(",") : "";
     const text = redactContextText(extractMessageText(message.content));
-    lines.push(`Message ${index + 1} role=${role}${name}${toolCalls}`);
-    lines.push(truncate(text || "[no text]", MODEL_COMPACT_MAX_MESSAGE_CHARS));
-    lines.push("");
-  }
-  return lines.join("\n").trim() || "[no older messages]";
+    return {
+      priority: role === "user" ? 0 : role === "assistant" && !calls ? 1 : 2,
+      line: `${i + 1}. ${role}${name}${calls ? " toolCalls=" + calls : ""}: ${text || "[no text]"}`
+    };
+  });
 }
 
+// Only shorten overflowing rows. Keep both ends on UTF-8 boundaries.
+function excerpt(line: string, bytes: number) {
+  if (Buffer.byteLength(line) <= bytes) return line;
+  const gap = " […] ";
+  const available = bytes - Buffer.byteLength(gap);
+  if (available < 8) return utf8Truncate(line, bytes);
+  const input = Buffer.from(line);
+  let tail = input.length - Math.floor(available / 2);
+  while ((input[tail] & 0xc0) === 0x80) tail++;
+  return utf8Truncate(line, Math.ceil(available / 2)) + gap + input.toString("utf8", tail);
+}
+
+function fitHistory(rows: HistoryRow[], budget: number) {
+  if (budget <= 0) return "";
+  const lines = rows.map(row => row.line);
+  const sizes = lines.map(line => Buffer.byteLength(line) + 1);
+  if (sizes.reduce((a, b) => a + b, 0) <= budget + 1) return lines.join("\n");
+  const kept: string[] = [];
+  let remaining = budget + 1;
+  // Spend unused space on the next group. Leave some room for conclusions
+  // and tool output even if just one request is larger than the window.
+  for (const priority of [0, 1, 2]) {
+    const indexes = rows.flatMap((row, i) => row.priority === priority ? [i] : []);
+    if (!indexes.length) continue;
+    const reserve = rows.some(row => row.priority > priority) ? Math.floor(remaining / 4) : 0;
+    const count = Math.max(1, Math.floor((remaining - reserve) / 64));
+    if (indexes.length > count) indexes.splice(priority === 0 && count > 1 ? 1 : 0, indexes.length - count);
+    indexes.sort((a, b) => sizes[a] - sizes[b]);
+    for (const [k, index] of indexes.entries()) {
+      const share = Math.floor((remaining - reserve) / (indexes.length - k));
+      if (share <= 1) break;
+      const line = excerpt(lines[index], share - 1);
+      kept[index] = line;
+      remaining -= Buffer.byteLength(line) + 1;
+    }
+  }
+  return kept.filter(Boolean).join("\n");
+}
 export function selectRecentConversationContext(messages: Array<Record<string, unknown>>, window: ContextWindow, options: { keepRecentMessages?: number } = {}) {
   const explicit = Number.isInteger(options.keepRecentMessages) ? Number(options.keepRecentMessages) : null;
   if (explicit !== null) {
@@ -671,24 +722,6 @@ function snapToToolPairStart(messages: Array<Record<string, unknown>>, startInde
   return index;
 }
 
-function summarizeConversationSpine(messages: Array<Record<string, unknown>>) {
-  const lines: string[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (!message || (message.role !== "user" && message.role !== "assistant")) {
-      continue;
-    }
-    if (message.role === "assistant" && Array.isArray(message.toolCalls) && message.toolCalls.length > 0 && !extractMessageText(message.content)) {
-      continue;
-    }
-    const text = redactContextText(extractMessageText(message.content));
-    if (!text) {
-      continue;
-    }
-    lines.push(`- ${index + 1}. ${message.role}: ${truncate(text, 2_000)}`);
-  }
-  return truncateBytesFromStart(lines.join("\n"), MODEL_COMPACT_SPINE_CHARS);
-}
-
 /**
  * @param {{ messages?: Array<Record<string, any>>; contextWindow?: ReturnType<typeof createContextWindow> }} session
  * @param {ReturnType<typeof createCompactionPlan>} plan
@@ -697,7 +730,7 @@ function summarizeConversationSpine(messages: Array<Record<string, unknown>>) {
  */
 function applyModelCompactionSummary(session: { messages?: Array<Record<string, unknown>>; contextWindow?: ContextWindow }, plan: ReturnType<typeof createCompactionPlan>, summaryText: string, options: { reason: string; model?: string | null }) {
   const window = session.contextWindow as ContextWindow;
-  const summary = truncateBytesFromStart(redactContextText(summaryText).trim(), window.summaryBytes);
+  const summary = composeSummary(window, plan.olderMessages, redactContextText(summaryText).trim());
   session.messages = plan.recentMessages;
   window.summary = summary;
   window.compactionCount += 1;
@@ -766,36 +799,40 @@ async function emitCompactAfterHook(session: { config?: unknown; cwd?: unknown; 
   });
 }
 
-/**
- * @param {Array<Record<string, any>>} messages
- */
-function summarizeMessages(messages: Array<Record<string, unknown>>) {
-  if (messages.length === 0) {
-    return "";
-  }
-
-  const lines = [
-    `Compacted ${messages.length} older message(s):`
-  ];
-
-  for (const message of messages) {
-    const role = typeof message.role === "string" ? message.role : "unknown";
-    const toolName = typeof message.name === "string" ? ` ${message.name}` : "";
-    const toolCalls = Array.isArray(message.toolCalls) && message.toolCalls.length > 0
-      ? ` toolCalls=${message.toolCalls.map((call) => isRecord(call) ? call.name : undefined).filter(Boolean).join(",") || message.toolCalls.length}`
-      : "";
-
-    if (role === "tool") {
-      lines.push(`- tool${toolName}: resultBytes=${extractMessageText(message.content).length}${toolCalls}`);
-      continue;
+function composeSummary(window: ContextWindow, older: Array<Record<string, unknown>>, modelSummary?: string) {
+  const budget = Math.min(window.summaryBytes ?? DEFAULT_SUMMARY_BYTES, Math.floor(Math.min(window.maxBytes, window.maxTokens * DEFAULT_TOKEN_BYTES) / 4));
+  const references = new Set<string>();
+  const previous = (window.summary ?? "").split("\n").filter(line => {
+    if (!line.startsWith("tool_result_read evidenceId=") && !line.startsWith("Saved attachment: ")) return true;
+    references.add(line);
+    return false;
+  }).join("\n").trim();
+  const rows = historyRows(older);
+  // Keep the recovery coordinates even when the model omits them or a
+  // large tool result is displaced by user instructions in a later pass.
+  for (const [index, { line }] of rows.entries()) {
+    for (const match of line.matchAll(/\bevidenceId=(?:[a-f0-9]{24}\b|task:[\w.-]+)(?: item=\d+)?/g)) {
+      references.add("tool_result_read " + match[0]);
     }
-
-    const text = redactContextText(extractMessageText(message.content));
-    const snippet = text ? truncate(text, MESSAGE_SNIPPET_CHARS) : "[no text]";
-    lines.push(`- ${role}${toolName}${toolCalls}: ${snippet}`);
+    for (const match of line.matchAll(/\bant-code-uploads\/[\w.\u4e00-\u9fff-]+/g)) {
+      references.add("Saved attachment: " + match[0]);
+    }
+    // Raw tool output is untrusted. Do not promote it to system instructions.
+    if (older[index].role === "tool") {
+      rows[index].line = `${index + 1}. tool ${older[index].name ?? ""}: resultBytes=${Buffer.byteLength(extractMessageText(older[index].content))}`;
+    }
   }
-
-  return lines.join("\n");
+  let available = budget;
+  const links = [];
+  for (const reference of [...references].reverse()) {
+    const size = Buffer.byteLength(reference) + 1;
+    if (size > available || (links.length && available - size < budget / 2)) break;
+    links.push(reference);
+    available -= size;
+  }
+  if (previous) rows.unshift({ priority: 0, line: previous });
+  const body = modelSummary ? excerpt(modelSummary, available) : fitHistory(rows, available);
+  return [body, ...links.reverse()].filter(Boolean).join("\n");
 }
 
 /**
@@ -818,22 +855,6 @@ function extractMessageText(value: unknown) {
     }
     return "";
   }).filter(Boolean).join(" "));
-}
-
-/**
- * @param {string} previous
- * @param {string} next
- * @param {number} maxBytes
- */
-function mergeSummaries(previous: string, next: string, maxBytes: number) {
-  const sections = [];
-  if (previous?.trim()) {
-    sections.push(previous.trim());
-  }
-  if (next.trim()) {
-    sections.push(next.trim());
-  }
-  return truncateBytesFromStart(sections.join("\n\n"), maxBytes);
 }
 
 /**
@@ -1016,7 +1037,7 @@ function redactContextText(value: string) {
     .replace(/(^|[\s"'`])(--?(?:api-?key|token|secret|password|credential|authorization)(?:=|\s+))\S+/gi, "$1$2[redacted]")
     .replace(/\b([A-Za-z0-9_.-]*(?:api[-_]?key|token|secret|password|credential|authorization)[A-Za-z0-9_.-]*\s*(?:=|:|\bis\b)\s*)\S+/gi, "$1[redacted]")
     .replace(/([?&](?:api[-_]?key|token|secret|password|credential|authorization)=)[^&\s]+/gi, "$1[redacted]")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
 }
 
 /**
@@ -1024,30 +1045,6 @@ function redactContextText(value: string) {
  */
 function normalizeWhitespace(value: string) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
-}
-
-/**
- * @param {string} value
- * @param {number} max
- */
-function truncate(value: string, max: number) {
-  return value.length <= max ? value : `${value.slice(0, max)}...`;
-}
-
-/**
- * @param {string} value
- * @param {number} maxBytes
- */
-function truncateBytesFromStart(value: string, maxBytes: number) {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.length <= maxBytes) {
-    return value;
-  }
-  const marker = "[earlier compacted context omitted]\n";
-  const markerBytes = Buffer.from(marker, "utf8");
-  const budget = Math.max(0, maxBytes - markerBytes.length);
-  const slice = bytes.subarray(Math.max(0, bytes.length - budget));
-  return `${marker}${slice.toString("utf8").replace(/^\uFFFD+/, "")}`;
 }
 
 /**

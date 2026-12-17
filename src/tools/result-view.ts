@@ -2,11 +2,6 @@ import { capToolResultText, DEFAULT_AGENT_HANDOFF_MAX_BYTES, DEFAULT_TOOL_RESULT
 
 const SEARCH_VIEW_MATCHES = 40;
 const SEARCH_LINE_CHARS = 200;
-const SHELL_HEAD_CHARS = 4_000;
-const SHELL_TAIL_CHARS = 4_000;
-const FETCH_EXCERPT_CHARS = 8_000;
-const GIT_EXCERPT_CHARS = 8_000;
-const GENERIC_EXCERPT_CHARS = 8_000;
 
 const WEB_SEARCH_RESULTS = 8;
 const DIFF_PREVIEW_LINES = 24;
@@ -24,6 +19,25 @@ export function formatToolResultForModel(
   const toolName = String(name ?? "unknown");
   const maxBytes = options.maxBytes ?? (toolName === "agent_run" ? DEFAULT_AGENT_HANDOFF_MAX_BYTES : DEFAULT_TOOL_RESULT_MAX_BYTES);
   const view = renderToolResultView(toolName, execution, options.evidence, maxBytes);
+  if (view.text.length > 0 && Buffer.byteLength(view.text) > maxBytes && maxBytes >= 256) {
+    const marker = "\n...[tool result truncated]...\n";
+    const room = maxBytes - Buffer.byteLength(marker);
+    let headBytes = Math.floor(room / 2);
+    const bytes = Buffer.from(view.text);
+    // A complete first paragraph can be cited even when a 50/50 split
+    // would leave only two partial paragraphs.
+    if (toolName === "web_fetch") {
+      const end = /\r?\n[ \t]*\r?\n/.exec(view.text)?.index;
+      if (end !== undefined && end <= room) {
+        const paragraph = Buffer.byteLength(view.text.slice(0, end));
+        if (paragraph <= room) headBytes = Math.max(headBytes, paragraph);
+      }
+    }
+    let start = bytes.length - (room - headBytes);
+    while ((bytes[start] & 0xc0) === 0x80) start++;
+    const head = new TextDecoder().decode(bytes.subarray(0, headBytes), { stream: true });
+    return capToolResultText(head + marker + bytes.toString("utf8", start), { maxBytes, truncated: true });
+  }
   return capToolResultText(view.text, {
     maxBytes,
     truncated: view.truncated
@@ -55,10 +69,10 @@ export function renderToolResultView(
     if (toolName === "agent_run") {
       const taskId = stringField(result.taskId) || stringField(execution.taskId);
       lines.push(taskId
-        ? `完整交接报告在 .lab-agent/tasks/${taskId}.json 的 output 字段。`
+        ? `可用 tool_result_read 分页回查交接报告，evidenceId=task:${taskId}。`
         : "完整交接报告在对应任务记录的 output 字段。");
     } else {
-      lines.push("需要更多内容时再调用同一工具并缩小范围。");
+      lines.push("结果未完整显示，请优先使用续读位置或已保存的证据。");
     }
   }
   const reminder = stringField(result.systemReminder);
@@ -307,7 +321,7 @@ function formatSearchMatch(item: unknown): string {
   const pathValue = stringField(record.path) || stringField(record.file);
   const line = Number.isFinite(Number(record.line)) ? Number(record.line) : null;
   const text = stringField(record.text) || stringField(record.content) || stringField(record.lineText);
-  return `- ${pathValue || "?"}${line != null ? `:${line}` : ""}${text ? ` ${truncateClean(text, SEARCH_LINE_CHARS)}` : ""}`;
+  return `- ${pathValue || "?"}${line != null ? `:${line}` : ""}${text ? ` ${text}` : ""}`;
 }
 
 function formatPathList(result: Record<string, unknown>, key: string, budget: number): ViewDraft {
@@ -351,29 +365,28 @@ function formatPage(result: Record<string, unknown>, rows: string[], label: stri
 }
 
 function formatShell(result: Record<string, unknown>): ViewDraft {
-  const stdout = headTail(String(result.stdout ?? ""), SHELL_HEAD_CHARS, SHELL_TAIL_CHARS);
-  const stderr = headTail(String(result.stderr ?? ""), SHELL_HEAD_CHARS, SHELL_TAIL_CHARS);
-  const truncated = stdout.truncated || stderr.truncated
-    || result.stdoutTruncated === true || result.stderrTruncated === true;
+  const stdout = String(result.stdout ?? "");
+  const stderr = String(result.stderr ?? "");
+  const truncated = result.stdoutTruncated === true || result.stderrTruncated === true;
   const lines = [];
-  if (stdout.text) {
-    lines.push("stdout:", stdout.text);
+  if (stdout) {
+    lines.push("stdout:", stdout);
   }
-  if (stderr.text) {
-    lines.push("stderr:", stderr.text);
+  if (stderr) {
+    lines.push("stderr:", stderr);
   }
   return { text: lines.join("\n"), truncated };
 }
 
 function formatFetch(result: Record<string, unknown>): ViewDraft {
-  const excerpt = headTail(String(result.content ?? ""), FETCH_EXCERPT_CHARS / 2, FETCH_EXCERPT_CHARS / 2);
+  const excerpt = String(result.content ?? "");
   const bytes = Number.isFinite(Number(result.bytes)) ? Number(result.bytes) : Buffer.byteLength(String(result.content ?? ""), "utf8");
   return {
     text: [
-      `status=${result.status ?? ""} bytes=${bytes}${result.truncated === true || excerpt.truncated ? " truncated=true" : ""}`,
-      excerpt.text
+      `status=${result.status ?? ""} bytes=${bytes}${result.truncated === true ? " truncated=true" : ""}`,
+      excerpt
     ].filter((item) => item.trim()).join("\n"),
-    truncated: excerpt.truncated || result.truncated === true
+    truncated: result.truncated === true
   };
 }
 
@@ -386,7 +399,7 @@ function formatWebSearch(result: Record<string, unknown>): ViewDraft {
       `results=${results.length}${truncated ? " truncated=true" : ""}`,
       ...shown.map((item) => {
         const record = asRecord(item);
-        return `- ${truncateClean(record.title, 120)}${record.url ? ` <${record.url}>` : ""}${record.snippet ? ` — ${truncateClean(record.snippet, 180)}` : ""}`;
+        return `- ${truncateClean(record.title, 120)}${record.url ? ` <${record.url}>` : ""}${record.snippet ? ` — ${record.snippet}` : ""}`;
       })
     ].join("\n"),
     truncated
@@ -394,8 +407,8 @@ function formatWebSearch(result: Record<string, unknown>): ViewDraft {
 }
 
 function formatGit(result: Record<string, unknown>): ViewDraft {
-  const stdout = headTail(String(result.stdout ?? ""), GIT_EXCERPT_CHARS / 2, GIT_EXCERPT_CHARS / 2);
-  const truncated = stdout.truncated || result.stdoutTruncated === true;
+  const stdout = String(result.stdout ?? "");
+  const truncated = result.stdoutTruncated === true;
   const extra = [];
   if (Array.isArray(result.status)) {
     extra.push(`files=${result.status.length}`);
@@ -404,7 +417,7 @@ function formatGit(result: Record<string, unknown>): ViewDraft {
     extra.push(`commits=${result.commits.length}`);
   }
   return {
-    text: [...extra, stdout.text].filter(Boolean).join("\n"),
+    text: [...extra, stdout].filter(Boolean).join("\n"),
     truncated
   };
 }
@@ -440,10 +453,11 @@ function writeOutcomeLine(result: Record<string, unknown>): string {
 }
 
 function formatAgent(execution: ToolResultValue, result: Record<string, unknown>, budget: number): ViewDraft {
-  const output = String(result.output ?? execution.output ?? result.outputSummary ?? execution.outputSummary ?? "").trim();
+  const full = result.outputFull || execution.outputFull;
+  const output = String(full || (result.output ?? execution.output ?? result.outputSummary ?? execution.outputSummary ?? "")).trim();
   const limit = Math.max(0, Number.isInteger(budget) ? budget : DEFAULT_AGENT_HANDOFF_MAX_BYTES);
   const text = utf8Truncate(output, limit);
-  const truncated = text !== output || result.outputTruncated === true;
+  const truncated = text !== output || (!full && result.outputTruncated === true);
   return {
     text: text || "no output",
     truncated
@@ -474,34 +488,33 @@ function formatMcp(result: Record<string, unknown>): ViewDraft {
       truncated: true
     };
   }
-  const excerpt = headTail(omitted.text || stringifyCompact(payload), GENERIC_EXCERPT_CHARS / 2, GENERIC_EXCERPT_CHARS / 2);
+  const excerpt = omitted.text || stringifyCompact(payload);
   const lines = [];
   if (omitted.images > 0) {
     lines.push(`images=${omitted.images} omitted=true`);
   }
-  lines.push(excerpt.text);
-  return { text: lines.join("\n"), truncated: excerpt.truncated || omitted.images > 0 };
+  lines.push(excerpt);
+  return { text: lines.join("\n"), truncated: omitted.images > 0 };
 }
 
 function formatDocument(result: Record<string, unknown>): ViewDraft {
   const content = String(result.content ?? result.body ?? result.text ?? result.instructions ?? "");
-  const excerpt = headTail(content, GENERIC_EXCERPT_CHARS / 2, GENERIC_EXCERPT_CHARS / 2);
   const name = stringField(result.name);
   return {
-    text: [name ? `name=${name}` : "", excerpt.text].filter(Boolean).join("\n"),
-    truncated: excerpt.truncated || result.contentTruncated === true
+    text: [name ? `name=${name}` : "", content].filter(Boolean).join("\n"),
+    truncated: result.contentTruncated === true
   };
 }
 
 function formatGeneric(result: Record<string, unknown>): ViewDraft {
   const omitted = omitImagePayloads(result);
-  const excerpt = headTail(omitted.text || stringifyCompact(result), GENERIC_EXCERPT_CHARS / 2, GENERIC_EXCERPT_CHARS / 2);
+  const excerpt = omitted.text || stringifyCompact(result);
   const lines = [];
   if (omitted.images > 0) {
     lines.push(`images=${omitted.images} omitted=true`);
   }
-  lines.push(excerpt.text);
-  return { text: lines.filter(Boolean).join("\n"), truncated: excerpt.truncated || omitted.images > 0 };
+  lines.push(excerpt);
+  return { text: lines.filter(Boolean).join("\n"), truncated: omitted.images > 0 };
 }
 
 function omitImagePayloads(value: unknown): { text: string; images: number } {
@@ -545,21 +558,6 @@ function isImageLike(value: Record<string, unknown>): boolean {
   }
   const data = String(value.data ?? "");
   return data.length > 200 && /^[A-Za-z0-9+/=\s]+$/.test(data) && Boolean(value.width || value.height || value.mimeType);
-}
-
-function headTail(text: string, headChars: number, tailChars: number): ViewDraft {
-  const value = String(text ?? "");
-  if (!value) {
-    return { text: "", truncated: false };
-  }
-  if (value.length <= headChars + tailChars + 48) {
-    return { text: value, truncated: false };
-  }
-  const omitted = value.length - headChars - tailChars;
-  return {
-    text: `${value.slice(0, headChars)}\n...[${omitted} chars omitted]...\n${value.slice(-tailChars)}`,
-    truncated: true
-  };
 }
 
 function stringifyCompact(value: unknown): string {

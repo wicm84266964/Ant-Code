@@ -1,7 +1,7 @@
 import { DEFAULT_AGENT_HANDOFF_MAX_BYTES, utf8Truncate } from "../tools/result.ts";
 
 export const DEFAULT_MAX_WAKE_SUMMARY_BYTES = DEFAULT_AGENT_HANDOFF_MAX_BYTES;
-const HANDOFF_TRUNCATION_MARKER = "...[handoff truncated; full report in .lab-agent/tasks/%s.json output]";
+const HANDOFF_TRUNCATION_MARKER = "...[handoff truncated; use tool_result_read evidenceId=task:%s offset=0]";
 
 type WakeGroup = {
   id?: unknown;
@@ -30,7 +30,7 @@ export function buildSubagentGroupWakePrompt({ group, tasks = [], maxBytes = DEF
     `parentSessionId: ${group?.parentSessionId ?? "unknown"}`,
     group?.wakeReason ? `wakeReason: ${group.wakeReason}` : null,
     "",
-    "以下后台子任务已达到等待条件。每条任务附上完整交接报告；工具轮次仍留在任务记录里，不要去读任务 JSON。"
+    "以下后台子任务已达到等待条件。长报告可用 tool_result_read 按 evidenceId=task:<任务 ID> 分页读取。"
   ].filter((line) => line !== null).join("\n");
   const footer = [
     "",
@@ -82,7 +82,8 @@ function formatTaskHandoffBlock(task: Record<string, unknown>) {
   const id = String(task.id ?? "unknown");
   const profile = String(task.profile ?? "agent");
   const status = String(task.status ?? "unknown");
-  return `### ${id} ${profile} ${status}\n${taskHandoffReport(task)}`;
+  const reference = asRecord(task.metadata).outputTruncated ? `\n${HANDOFF_TRUNCATION_MARKER.replace("%s", id)}` : "";
+  return `### ${id} ${profile} ${status}\n${taskHandoffReport(task)}${reference}`;
 }
 
 function taskHandoffReport(task: Record<string, unknown> = {}) {

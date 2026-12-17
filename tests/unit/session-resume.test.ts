@@ -2,8 +2,34 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   limitResumeContextMessages,
+  restoreAttachmentContext,
+  limitRestoredContextToPromptBudget,
   selectResumeArchiveChunks
 } from "../../src/core/session-resume.ts";
+
+test("older attachment placeholders recover matching stored paths in order without guessing", () => {
+  const item = { role: "user", content: [{ type: "text", text: "[文档附件：data.csv]" }] };
+  const transcript = [1, 2].map(i => ({ ...item, attachments: [
+    { type: "document" as const, name: "data.csv", path: "ant-code-uploads/" + i + "-data.csv" }
+  ] }));
+  const restored = restoreAttachmentContext([item, item, item], transcript);
+  assert.doesNotMatch(JSON.stringify(restored[0]), /uploads/);
+  assert.match(JSON.stringify(restored[1]), /1-data.csv/);
+  assert.match(JSON.stringify(restored[2]), /2-data.csv/);
+});
+
+test("over-budget archive restoration carries its compacted handoff forward", () => {
+  const messages = [
+    { role: "user", content: "Keep the original file" },
+    { role: "assistant", content: "a".repeat(900000) },
+    { role: "user", content: "next" },
+    { role: "assistant", content: "done" },
+    { role: "user", content: "continue" }
+  ];
+  const result = limitRestoredContextToPromptBudget({ messages, fromArchive: true, persistedMessages: [] });
+  assert.equal(result.limited, true);
+  assert.match(result.compactedWindow?.summary ?? "", /Keep the original file/);
+});
 
 test("resume context trim keeps a user-aligned tail under the byte budget", () => {
   const messages = [

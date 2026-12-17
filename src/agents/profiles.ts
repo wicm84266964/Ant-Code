@@ -631,7 +631,7 @@ function expandLocalCodingTools(tools: unknown): string[] {
         }
       }
       if (list.includes("read_file")) {
-        for (const extra of TYPESCRIPT_TOOLS) {
+        for (const extra of ["tool_result_read", ...TYPESCRIPT_TOOLS]) {
           if (!seen.has(extra)) {
             result.push(extra);
             seen.add(extra);

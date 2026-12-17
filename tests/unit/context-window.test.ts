@@ -47,6 +47,51 @@ test("context window compacts older messages into a bounded redacted summary", (
   assert.match(message.content[0].text, /path=C:\\private\\file\.txt/);
 });
 
+test("local compaction protects instructions and linked evidence across repeated summaries", () => {
+  const contextWindow = createContextWindow({ context: { summaryBytes: 2048 } });
+  const session = { contextWindow, messages: [
+    { role: "user", content: "检查".repeat(200) + " 保存原表格 token=sensitive" },
+    { role: "tool", name: "read_file", content: "[tool evidence] evidenceId=11223344556677889900aabb item=2 " + "x".repeat(30000) },
+    { role: "user", content: "复核数据" }
+  ] };
+  compactSessionContext(session, { force: true, keepRecentMessages: 1 });
+  assert.match(contextWindow.summary, /保存原表格/);
+  assert.doesNotMatch(contextWindow.summary, /sensitive|�/);
+  session.messages.push({ role: "assistant", content: "很长的输出".repeat(1500) }, { role: "user", content: "继续" });
+  compactSessionContext(session, { force: true, keepRecentMessages: 1 });
+  assert.match(contextWindow.summary, /evidenceId=11223344556677889900aabb item=2/);
+  assert.match(contextWindow.summary, /tool_result_read/);
+  assert.ok(Buffer.byteLength(contextWindow.summary) <= contextWindow.summaryBytes);
+});
+
+test("compaction spends available space on the full transcript once and retains evidence without relying on the model", async () => {
+  for (const maxBytes of [600000, 16000]) {
+    const requests = [];
+    const contextWindow = createContextWindow({ context: { maxBytes, summaryBytes: 2048 } });
+    const session = { contextWindow, messages: [
+      { role: "user", content: "RULE_FIRST " + "A".repeat(9500) + " RULE_FINAL" },
+      { role: "tool", name: "read_file", content: "[tool evidence] evidenceId=11223344556677889900aabb item=0 " +
+        "甲".repeat(47000) + " CENTER_MARK " + "乙".repeat(47000) + " TOOL_FINAL" },
+      { role: "user", content: "continue" }
+    ] };
+    await compactSessionContextWithModel(session, { force: true, keepRecentMessages: 1, gateway: {
+      configured: true, async sendChat(request) {
+        requests.push(request);
+        return { ok: true, data: { text: "提炼的结论" } };
+      }
+    } });
+    const body = JSON.stringify(requests[0]);
+    assert.ok(Buffer.byteLength(body) < maxBytes);
+    assert.equal(body.split("RULE_FIRST").length, 2);
+    assert.match(body, /RULE_FINAL/);
+    if (maxBytes > 300000) assert.match(body, /CENTER_MARK/);
+    assert.match(body, /TOOL_FINAL/);
+    assert.doesNotMatch(body, /�/);
+    assert.match(contextWindow.summary, /提炼的结论/);
+    assert.match(contextWindow.summary, /evidenceId=11223344556677889900aabb item=0/);
+  }
+});
+
 test("model compaction summarizes older messages through the configured gateway", async () => {
   const requests = [];
   const session = {

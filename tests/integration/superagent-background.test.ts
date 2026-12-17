@@ -66,6 +66,40 @@ test("SuperAgent exposes bounded task history pages for the overview and an indi
   assert.equal((await connection.call<{ task: { id: string } }>({ action: "task", value: tasks[0].id })).task.id, tasks[0].id);
 });
 
+test("state watch sends only a heartbeat while idle and wakes for non-chat changes", { timeout: 35000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-state-watch-"));
+  const env = { ...process.env, LAB_AGENT_HOME: root, LAB_AGENT_NETWORK_MODE: "offline" };
+  const endpoint = path.join(root, "superagent", "endpoint.json");
+  const service = launch(root, env, ["--superagent-service"], "");
+  t.after(async () => {
+    if (service.child.exitCode === null && service.child.signalCode === null) {
+      const exited = once(service.child, "close");
+      service.child.kill();
+      await exited;
+    }
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await until(async () => Boolean(await fs.stat(endpoint).catch(() => null)));
+  const connection = await connectSuperagent(env);
+  const initial = await connection.snapshot();
+  assert.ok(Number.isInteger(initial.stateRevision));
+  const start = Date.now();
+  assert.equal(await connection.watchState!(initial.stateRevision!, AbortSignal.timeout(21000)), null);
+  assert.ok(Date.now() - start >= 14_500);
+  const updates = [1, 2].map(() => connection.watchState!(initial.stateRevision!, AbortSignal.timeout(3000)));
+  await new Promise(resolve => setTimeout(resolve, 80));
+  await connection.call({ action: "register", value: root });
+  for (const updated of await Promise.all(updates)) {
+    assert.ok(updated && updated.stateRevision! > initial.stateRevision!);
+    assert.equal(updated.chatRevision, initial.chatRevision);
+    assert.equal(updated.projects?.length, 1);
+  }
+  const restored = await connection.snapshot();
+  assert.equal(restored.projects?.length, 1);
+  const legacy = await connection.snapshot(AbortSignal.timeout(2500), restored.chatRevision);
+  assert.deepEqual(legacy, restored);
+});
+
 test("detached SuperAgent records an uncaught error and distinguishes it from a confirmed stop", { timeout: 30000 }, async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-diagnostics-"));
   const directory = path.join(root, "superagent");

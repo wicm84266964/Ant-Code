@@ -22,7 +22,7 @@ test("agent budget defaults to no model-tool round limit and resolves overrides"
   assert.equal(budget.maxToolCalls, null);
   assert.equal(budget.maxDurationMs, 2_700_000);
   assert.equal(budget.maxReadFileBytes, 12_288);
-  assert.equal(budget.maxToolResultBytes, 16_000);
+  assert.equal(budget.maxToolResultBytes, null);
 });
 
 test("agent budget still honors explicit model-tool round limits", () => {

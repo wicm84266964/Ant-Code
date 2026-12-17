@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { redactText } from "../../core/events.ts";
 import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import { TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerEfforts, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskCommand, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import { STATE_HEARTBEAT_MS, TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerEfforts, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskCommand, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -109,33 +109,47 @@ function controllerReaderPanel(reader: Reader): Pick<TuiCommandPanel, "controlle
   };
 }
 
+// In silent mode React can retain even no-op updates until the next render.
+// Compare before dispatch so the queue never holds a closure per poll.
+function usePolledState<T>(initial: T) {
+  const [value, setValue] = useState(initial);
+  const latest = useRef(initial);
+  const update = useCallback((next: T) => {
+    if (isDeepStrictEqual(latest.current, next)) return false;
+    latest.current = next;
+    setValue(next);
+    return true;
+  }, []);
+  return [value, update, latest] as const;
+}
+
 export function useSuperagentState(options: TuiSuperagentOptions | undefined, cwd: string, reader: Reader | undefined,
   updatePanel: Dispatch<SetStateAction<TuiCommandPanel | null>>, exit: () => void,
   sidebarScroll: { offset: { current: number }; setOffset: (offset: number) => void }) {
   const connection = options?.connection;
-  const [snapshot, setSnapshot] = useState(options?.initial);
+  const [snapshot, setSnapshot, latestSnapshot] = usePolledState(options?.initial);
   const [browsed, setBrowsed] = useState<ChatHistoryPage>();
   const browsing = useRef(false);
   const [modelCatalog, setModelCatalog] = useState<ControllerModelCatalog>();
   const [tab, setTab] = useState<Tab>("overview");
   const listOffsets = useRef<Partial<Record<Tab, number>>>({});
   const [cloneProjectId, setCloneProjectId] = useState("");
-  const [cloneDetail, setCloneDetail] = useState<CloneDetail>();
+  const [cloneDetail, setCloneDetail] = usePolledState<CloneDetail | undefined>(undefined);
   const [taskId, setTaskId] = useState("");
-  const [detail, setDetail] = useState<TaskDetail>();
-  const [detailError, setDetailError] = useState<{ taskId: string; message: string }>();
-  const [childParents, setChildParents] = useState<string[]>();
-  const [childParentsError, setChildParentsError] = useState(false);
-  const [fileParents, setFileParents] = useState<string[]>();
-  const [fileParentsError, setFileParentsError] = useState(false);
-  const [files, setFiles] = useState<TaskFile[]>();
+  const [detail, setDetail] = usePolledState<TaskDetail | undefined>(undefined);
+  const [detailError, setDetailError] = usePolledState<{ taskId: string; message: string } | undefined>(undefined);
+  const [childParents, setChildParents] = usePolledState<string[] | undefined>(undefined);
+  const [childParentsError, setChildParentsError] = usePolledState(false);
+  const [fileParents, setFileParents] = usePolledState<string[] | undefined>(undefined);
+  const [fileParentsError, setFileParentsError] = usePolledState(false);
+  const [files, setFiles] = usePolledState<TaskFile[] | undefined>(undefined);
   const [feedback, setFeedback] = useState<{ text: string; tone: "success" | "warning" | "danger" | "dim" }>();
   useEffect(() => {
     if (!feedback) return;
     const timer = setTimeout(() => setFeedback(undefined), feedback.tone === "danger" ? 5000 : 2200);
     return () => clearTimeout(timer);
   }, [feedback]);
-  const [disconnected, setDisconnected] = useState(false);
+  const [disconnected, setDisconnected] = usePolledState(false);
   const notify = (text: string, tone: "success" | "warning" | "dim" = "dim") =>
     setFeedback(text ? { text, tone } : undefined);
   const [pendingActionStatus, setPendingActionStatus] = useState("");
@@ -144,16 +158,22 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const pendingId = useRef("");
   const seenProjectOpening = useRef("");
   const report = (error: unknown) => setFeedback({ text: redactText(error instanceof Error ? error.message : String(error)), tone: "danger" });
+  function patchSnapshot(patch: (current: LocalSnapshot) => LocalSnapshot) {
+    if (latestSnapshot.current) setSnapshot(patch(latestSnapshot.current));
+  }
   const acceptSnapshot = useCallback((next: LocalSnapshot) => {
-    setSnapshot((current) => (next.conversationId === current?.conversationId &&
-      (next.chatRevision ?? 0) < (current?.chatRevision ?? 0)) || isDeepStrictEqual(current, next) ? current : next);
+    const current = latestSnapshot.current;
+    if (next.stateRevision !== undefined && current?.stateRevision !== undefined && next.stateRevision < current.stateRevision) return;
+    if (next.conversationId === current?.conversationId && (next.chatRevision ?? 0) < (current?.chatRevision ?? 0)) return;
+    // Tasks, approvals and connection status can change without a chat revision.
+    if (!setSnapshot(next)) return;
     setBrowsed((current) => {
       if (!current || current.conversationId !== next.conversationId) return undefined;
       const existing = new Set(current.messages.map(({ id }) => id));
       const additional = next.conversation.filter(({ id }) => !existing.has(id));
       return additional.length ? { ...current, messages: [...current.messages, ...additional] } : current;
     });
-  }, []);
+  }, [latestSnapshot, setSnapshot]);
 
   const loaded = browsed?.conversationId === snapshot?.conversationId ? browsed : undefined;
   const transcriptSnapshot = useMemo(() => loaded && snapshot ? { ...snapshot, conversation: loaded.messages } : snapshot, [loaded, snapshot]);
@@ -166,29 +186,35 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     browsing.current = true;
     try {
       const page = await readHistoryPage(historyBefore);
-      if (page?.conversationId !== snapshot.conversationId) return;
-      setBrowsed((current) => ({ ...page, messages: [...page.messages, ...(current?.messages ?? snapshot.conversation)] }));
+      const latest = latestSnapshot.current;
+      if (page?.conversationId !== snapshot.conversationId || latest?.conversationId !== snapshot.conversationId) return;
+      setBrowsed((current) => ({ ...page, messages: [...page.messages, ...(current?.messages ?? latest.conversation)] }));
     } catch (error) {
       report(error);
     } finally {
       browsing.current = false;
     }
-  }, [connection, historyBefore, readHistoryPage, snapshot]);
+  }, [connection, historyBefore, latestSnapshot, readHistoryPage, snapshot]);
 
   useEffect(() => {
     if (!connection) return;
     let revision = options?.initial.chatRevision;
+    let stateRevision = options?.initial.stateRevision;
     let interval = revision === undefined ? 550 : 0;
-    return poll((signal) => connection.snapshot(signal, revision), (value) => {
+    return poll((signal) => stateRevision !== undefined && connection.watchState
+      ? connection.watchState(stateRevision, signal) : connection.snapshot(signal, revision), (value) => {
+      if (value === null) return;
+      stateRevision = value.stateRevision;
       revision = value.chatRevision;
       interval = revision === undefined ? (value.pending ? 150 : 550) : 0;
       acceptSnapshot(value);
       setDisconnected(false);
     }, () => {
+      revision = stateRevision = undefined;
       interval = 550;
       setDisconnected(true);
-    }, () => interval);
-  }, [acceptSnapshot, connection, options?.initial.chatRevision]);
+    }, () => interval, () => stateRevision !== undefined && connection.watchState ? STATE_HEARTBEAT_MS + 5000 : 5000);
+  }, [acceptSnapshot, connection, options?.initial.chatRevision, options?.initial.stateRevision, setDisconnected]);
 
   useEffect(() => {
     const opening = snapshot?.projectOpening;
@@ -205,6 +231,10 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
 
   const readingExecution = reader?.kind === "task" || reader?.kind === "child";
   const detailTaskId = reader?.kind === "task" ? reader.id : taskId;
+  // Idle panels need one read per state change. Active work and legacy
+  // services still need independent refreshes for streaming detail.
+  const idleRevision = !snapshot?.activeTasks && !snapshot?.pending && !snapshot?.taskReportDraft
+    ? snapshot?.stateRevision : undefined;
   useEffect(() => {
     if (!connection || !detailTaskId) return;
     return poll((signal) => connection.call<TaskDetail>({ action: "task", value: detailTaskId, id: readingExecution ? "detail" : "view" }, signal),
@@ -212,8 +242,8 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       (error) => {
         const message = redactText(error instanceof Error ? error.message : String(error));
         setDetailError({ taskId: detailTaskId, message });
-      });
-  }, [connection, detailTaskId, readingExecution]);
+      }, idleRevision === undefined ? 550 : null);
+  }, [connection, detailTaskId, readingExecution, setDetail, setDetailError, idleRevision, disconnected]);
 
   const viewingChildren = tab === "children" && detail?.task.id === taskId && Boolean(detail.children?.length);
   const hasTaskSessions = Boolean(snapshot?.tasks?.some((task) => task.sessionId));
@@ -222,28 +252,29 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!connection || !listingChildParents) return;
     return poll((signal) => connection.call<string[]>({ action: "child-task-parents" }, signal),
       (ids) => {
-        setChildParents((current) => isDeepStrictEqual(current, ids) ? current : ids);
+        setChildParents(ids);
         setChildParentsError(false);
       },
-      (error) => { setChildParentsError(true); report(error); }, 1500);
-  }, [connection, listingChildParents]);
+      (error) => { setChildParentsError(true); report(error); }, idleRevision === undefined ? 1500 : null);
+  }, [connection, listingChildParents, setChildParents, setChildParentsError, idleRevision, disconnected]);
 
   const listingFileParents = tab === "files" && !files?.length && hasTaskSessions;
   useEffect(() => {
     if (!connection || !listingFileParents) return;
     return poll((signal) => connection.call<string[]>({ action: "file-task-parents" }, signal),
       (ids) => {
-        setFileParents((current) => isDeepStrictEqual(current, ids) ? current : ids);
+        setFileParents(ids);
         setFileParentsError(false);
       },
-      (error) => { setFileParentsError(true); report(error); }, 1500);
-  }, [connection, listingFileParents]);
+      (error) => { setFileParentsError(true); report(error); }, idleRevision === undefined ? 1500 : null);
+  }, [connection, listingFileParents, setFileParents, setFileParentsError, idleRevision, disconnected]);
 
   const readingFiles = tab === "files" || reader?.kind === "file";
   useEffect(() => {
     if (!connection || !taskId || !readingFiles) return;
-    return poll((signal) => connection.call<TaskFile[]>({ action: "task-files", value: taskId }, signal), setFiles, report, 1200);
-  }, [connection, taskId, readingFiles]);
+    return poll((signal) => connection.call<TaskFile[]>({ action: "task-files", value: taskId }, signal), setFiles, report,
+      idleRevision === undefined ? 1200 : null);
+  }, [connection, taskId, readingFiles, setFiles, idleRevision, disconnected]);
 
   useEffect(() => {
     if (!reader || reader.kind === "clone") return;
@@ -322,8 +353,8 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   useEffect(() => {
     if (!connection || !cloneReaderId) return;
     return poll((signal) => connection.call<CloneDetail>({ action: "clone-detail", value: cloneReaderId }, signal),
-      (value) => setCloneDetail((previous) => isDeepStrictEqual(previous, value) ? previous : value), report);
-  }, [connection, cloneReaderId]);
+      setCloneDetail, report, idleRevision === undefined ? 550 : null);
+  }, [connection, cloneReaderId, setCloneDetail, idleRevision, disconnected]);
 
   function showClone(clone: CloneSummary) {
     setCloneDetail(undefined);
@@ -425,7 +456,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       const current = project.id === currentProject?.id;
       rows.push(line((current ? "› " : "  ") + project.name, false, undefined, {
         ...target("controller-project", project.id), sidebarSelected: current,
-        sidebarStatus: { label: project.fullAccessGranted ? "完全访问" : "待授权" }
+        sidebarStatus: project.fullAccessGranted ? { label: "完全访问", color: "danger" } : { label: "待授权" }
       }));
       if (current && snapshot.clones) rows.push(line("    [克隆体]", false, "cyan", target("controller-clones", project.id)));
       rows.push(line("    [取消注册]", true, undefined, target("controller-remove-project", project.id)));
@@ -617,7 +648,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       }
       else if (kind === "controller-project") {
         const project = await connection.call<ProjectRegistration>({ action: "select-project", value: id }, AbortSignal.timeout(5000));
-        setSnapshot((current) => current && { ...current, currentProjectId: project.id });
+        patchSnapshot((current) => ({ ...current, currentProjectId: project.id }));
         if (!project.fullAccessGranted && !options.permissions.readonly) updatePanel(projectAuthorizationPanel(project));
       } else if (kind === "controller-remove-project") {
         const project = projects.find((item) => item.id === id);
@@ -644,15 +675,15 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
         exit();
       } else if (kind === "controller-authorize" && !options.permissions.readonly) {
         const project = await connection.call<ProjectRegistration>({ action: "authorize-project", value: id }, AbortSignal.timeout(5000));
-        setSnapshot((current) => current && {
+        patchSnapshot((current) => ({
           ...current, projects: current.projects?.map((item) => item.id === project.id ? project : item),
           projectOpening: current.projectOpening?.project.id === project.id ? undefined : current.projectOpening
-        });
+        }));
         updatePanel((panel) => panel?.actions?.some((item) => item.kind === kind && item.value === id) ? null : panel);
         notify("已授权 " + project.name + " 完全访问", "success");
       } else if (kind === "controller-decision" && reader?.kind === "approval") {
         const accepted = await connection.call<boolean>({ action: id, value: reader.id }, AbortSignal.timeout(5000));
-        if (accepted) setSnapshot((current) => current && withResolvedApproval(current, reader.id));
+        if (accepted) patchSnapshot((current) => withResolvedApproval(current, reader.id));
         updatePanel((panel) => panel?.controllerReader?.id === reader.id && panel.controllerReader.kind === "approval" ? null : panel);
         notify(accepted ? (id === "approve" ? "已批准，任务继续" : "已拒绝，决定已返回任务") : "该审批已处理或取消", accepted && id === "approve" ? "success" : "dim");
       } else {
@@ -731,17 +762,22 @@ const PROJECT_ACTION_STATUS: Partial<Record<SidebarAction["kind"], string>> = {
   "controller-decision": "正在提交审批…"
 };
 
-function poll<T>(read: (signal: AbortSignal) => Promise<T>, accept: (result: T) => void, onError: (error: unknown) => void, delay: number | (() => number) = 550) {
+function poll<T>(read: (signal: AbortSignal) => Promise<T>, accept: (result: T) => void, onError: (error: unknown) => void,
+  delay: number | null | (() => number) = 550, timeout = () => 5000) {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   async function tick() {
+    let retry = false;
     try {
-      const result = await read(AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]));
+      const result = await read(AbortSignal.any([stop.signal, AbortSignal.timeout(timeout())]));
       if (!stop.signal.aborted) accept(result);
     } catch (error) {
+      retry = true;
       if (!stop.signal.aborted) onError(error);
     } finally {
-      if (!stop.signal.aborted) timer = setTimeout(() => { void tick(); }, typeof delay === "function" ? delay() : delay);
+      if (!stop.signal.aborted && (delay !== null || retry)) {
+        timer = setTimeout(() => { void tick(); }, typeof delay === "function" ? delay() : delay ?? 1500);
+      }
     }
   }
   void tick();
