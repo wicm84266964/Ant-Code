@@ -12,6 +12,9 @@ runtime assets from the following third-party packages:
 | `react` | UI runtime dependency | MIT |
 | `katex` | math rendering runtime dependency; Dashboard CSS and font assets | MIT |
 | `mermaid` | Dashboard diagram rendering bundle input | MIT |
+| `dompurify` | SVG and HTML sanitization in Mermaid | MPL-2.0 OR Apache-2.0 |
+| `chevrotain` | Mermaid diagram parser | Apache-2.0 |
+| `elkjs` | Mermaid diagram layout | EPL-2.0 OR GPL-3.0-or-later |
 | `unpdf` | PDF text-layer extraction for document_intake and Dashboard paperclip | MIT |
 | `@napi-rs/canvas` | PDF full-page rendering backend for scanned composer attachments | MIT |
 | `yaml` | Dashboard YAML parsing bundle input | ISC |
@@ -22,6 +25,12 @@ The checked-in Dashboard assets under `src/dashboard/public/vendor/` are built
 from local npm dependencies, not from a CDN. `rich-renderers.js` preserves
 bundler license comments for included browser dependencies. `katex.min.css` and
 the `fonts/` directory are copied from KaTeX.
+
+The diagram bundle includes code from [elkjs](https://github.com/kieler/elkjs)
+and the [Eclipse Layout Kernel](https://github.com/eclipse-elk/elk).
+Source for elkjs 0.12.2 is available from the [upstream project](https://github.com/kieler/elkjs/tree/0.12.2).
+The [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/)
+is also included in `node_modules/elkjs/LICENSE.md` after installation.
 
 Dependency versions and package licenses are recorded in the public lockfiles:
 
