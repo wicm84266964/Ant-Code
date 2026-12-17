@@ -4,6 +4,10 @@
 
 ## 2.2.0 - 2026-12-17
 
+北京时间 13:55:20 发布稳定版 [v2.2.0](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.0)。[PR #126](https://github.com/wicm84266964/Ant-Code/pull/126) 合并后，标签指向 `ed5b6dd733a721e3838e36408409653fc68cf1d3`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49986519393)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49987073233) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49987550940) 均通过。
+
+Windows 单元与集成测试 1,715 项通过，Linux 主分支同套件 1,706 项通过、9 项跳过，两端浏览器测试均为 47 项通过。
+
 - 修复 SuperAgent TUI 长时间待机时重复快照导致的内存累积。空闲时每 15 秒接收一次轻量心跳，有变化时立即更新。新增本机内存采样和致命错误报告。
 - Dashboard 快速模式保留项目规则、记忆与工作区提示。长会话按模型窗口分配压缩预算，保留证据编号和附件路径。网页与 MCP 引用直接标记原文，减少重复发送。
 - 主会话与子智能体按剩余空间保留工具结果，可分页回查已保存的证据和所属子任务的交接报告。
