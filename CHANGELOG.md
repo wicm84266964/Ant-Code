@@ -4,6 +4,10 @@
 
 ## 2.2.1 - 2026-12-17
 
+北京时间 14:51:12 发布稳定版 [v2.2.1](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.1)。[PR #128](https://github.com/wicm84266964/Ant-Code/pull/128) 合并后，标签指向 `3e402e49e63e2f8aca7ed2b41f2f334eb80692ea`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49994316979)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49994890389) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49995493214) 均通过。
+
+Windows 单元与集成测试 1,715 项通过，Linux 主分支同套件 1,706 项通过、9 项跳过。两端浏览器测试均为 49 项通过。发布时 npm audit 报告 0 条已知漏洞，GitHub Dependabot 已将本次涉及的 8 条告警全部标为已修复。
+
 - 更新 Dashboard 和 TUI 的渲染依赖，处理 7 条 DOMPurify 和 1 条 KaTeX 安全告警。Mermaid 12.4.1 和应用共用 KaTeX 0.18.10，并使用 DOMPurify 3.5.1。严格渲染设置保持不变。
 - 下载新版源码后使用 Node.js 24 运行 `npm ci`。等在途任务结束后重启后台、TUI 和 Dashboard，刷新浏览器。配置与会话无需迁移。
 - 之前导出的 HTML 图表预览含有旧版渲染库，请重新生成需要继续使用的预览。
