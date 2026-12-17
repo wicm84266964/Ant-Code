@@ -3,7 +3,7 @@ export const DEFAULT_AGENT_BUDGET = Object.freeze({
   maxToolCalls: null,
   maxDurationMs: 1_800_000,
   maxOutputBytes: 320_000,
-  maxToolResultBytes: 16_000,
+  maxToolResultBytes: null,
   maxReadFileBytes: 12_288,
   maxWebFetchBytes: 96_000,
   maxSearchResults: 5,
@@ -17,7 +17,7 @@ type BudgetFields = {
   maxToolCalls?: number | null;
   maxDurationMs?: number;
   maxOutputBytes?: number;
-  maxToolResultBytes?: number;
+  maxToolResultBytes?: number | null;
   maxReadFileBytes?: number;
   maxWebFetchBytes?: number;
   maxSearchResults?: number;
@@ -31,7 +31,7 @@ export type ResolvedBudget = {
   maxToolCalls: number | null;
   maxDurationMs: number;
   maxOutputBytes: number;
-  maxToolResultBytes: number;
+  maxToolResultBytes: number | null;
   maxReadFileBytes: number;
   maxWebFetchBytes: number;
   maxSearchResults: number;
@@ -55,16 +55,16 @@ const BUDGET_KEYS = [
 ] as const;
 
 const BUILTIN_BUDGETS: Record<string, BudgetFields> = Object.freeze({
-  "explorer.quick": { maxDurationMs: 600_000, maxOutputBytes: 192_000, maxToolResultBytes: 12_000, maxReadFileBytes: 8_192 },
-  "explorer.deep": { maxDurationMs: 1_800_000, maxOutputBytes: 360_000, maxToolResultBytes: 16_000, maxReadFileBytes: 12_288 },
-  "web-researcher.standard": { maxDurationMs: 1_200_000, maxOutputBytes: 256_000, maxToolResultBytes: 12_000, maxWebFetchBytes: 80_000, maxPermissionDenials: 6, maxConsecutiveFailures: 6 },
+  "explorer.quick": { maxDurationMs: 600_000, maxOutputBytes: 192_000, maxReadFileBytes: 8_192 },
+  "explorer.deep": { maxDurationMs: 1_800_000, maxOutputBytes: 360_000, maxReadFileBytes: 12_288 },
+  "web-researcher.standard": { maxDurationMs: 1_200_000, maxOutputBytes: 256_000, maxWebFetchBytes: 80_000, maxPermissionDenials: 6, maxConsecutiveFailures: 6 },
   "planner.standard": { maxDurationMs: 900_000 },
   "code-worker.quick": { maxDurationMs: 1_200_000 },
   "code-worker.deep": { maxDurationMs: 2_700_000 },
   "verifier.standard": { maxDurationMs: 1_800_000 },
   "reviewer.high": { maxDurationMs: 1_500_000 },
   "browser-verifier.standard": { maxDurationMs: 1_800_000 },
-  "visual-verifier.standard": { maxDurationMs: 1_800_000, maxOutputBytes: 220_000, maxToolResultBytes: 12_000 }
+  "visual-verifier.standard": { maxDurationMs: 1_800_000, maxOutputBytes: 220_000 }
 });
 
 type AgentsBudgetConfig = {

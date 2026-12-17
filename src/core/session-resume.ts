@@ -52,7 +52,9 @@ import type {
   SessionTurnMetadata
 } from "./session-types.ts";
 import {
-  persistableUserTurnMessage
+  persistableUserTurnMessage,
+  savedAttachmentPaths,
+  withAttachmentContext
 } from "./session-messages.ts";
 import {
   isPlainObject,
@@ -83,7 +85,30 @@ export function restoreRecentTranscriptMessages(messages: unknown) {
   if (!Array.isArray(messages)) {
     return [];
   }
-  return restorePersistedMessages(messages.slice(-TRANSCRIPT_MEMORY_MESSAGES));
+  return messages.slice(-TRANSCRIPT_MEMORY_MESSAGES)
+    .map(message => sanitizeRestoredMessage(persistableMessage(message, { includeAttachments: true })))
+    .filter((message): message is SessionMessage => Boolean(message));
+}
+
+// Earlier model archives kept only placeholders. Pair them with the most
+// recent matching transcript entries, without guessing paths from filenames.
+export function restoreAttachmentContext(messages: SessionMessage[], transcript: SessionMessage[]) {
+  const paths = new Map<string, string[]>();
+  for (const message of transcript) {
+    if (message.role !== "user" || !message.attachments?.length) continue;
+    const key = JSON.stringify(message.content);
+    const list = paths.get(key) ?? [];
+    list.push(redactPersistedText(savedAttachmentPaths(message.attachments)));
+    paths.set(key, list);
+  }
+  const restored = messages.slice();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== "user") continue;
+    const legacy = paths.size ? paths.get(JSON.stringify(message.content))?.pop() : undefined;
+    restored[i] = withAttachmentContext(message, message.attachmentContext || legacy);
+  }
+  return restored;
 }
 
 
@@ -176,6 +201,7 @@ export function limitRestoredContextToPromptBudget(restoredContext: RestoredCont
   return {
     ...restoredContext,
     messages: temp.messages,
+    compactedWindow: temp.contextWindow,
     fromArchive: true,
     limited: true,
     limitReason: "restored_full_context_over_budget",
@@ -238,6 +264,10 @@ export function largestMessageOverlap(left: unknown, right: unknown) {
 
 
 export function stableMessageKey(message: unknown) {
+  if (isPlainObject(message) && message.role === "user" && message.attachmentContext) {
+    const { attachmentContext: _, ...base } = message;
+    return JSON.stringify(base);
+  }
   return JSON.stringify(message ?? null);
 }
 
@@ -471,7 +501,7 @@ export function redactPersistedText(value: unknown) {
     .replace(/(^|[\s"'`])(--?(?:api-?key|token|secret|password|credential|authorization)(?:=|\s+))\S+/gi, "$1$2[redacted]")
     .replace(/\b([A-Za-z0-9_.-]*(?:api[-_]?key|token|secret|password|credential|authorization)[A-Za-z0-9_.-]*\s*(?:=|:|\bis\b)\s*)\S+/gi, "$1[redacted]")
     .replace(/([?&](?:api[-_]?key|token|secret|password|credential|authorization)=)[^&\s]+/gi, "$1[redacted]")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
 }
 
 

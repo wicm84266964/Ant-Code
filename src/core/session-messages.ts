@@ -405,6 +405,19 @@ export function persistableAttachmentChips(attachments: unknown = []): NonNullab
   return chips;
 }
 
+export function savedAttachmentPaths(attachments: unknown) {
+  return persistableAttachmentChips(attachments).flatMap(chip =>
+    chip.path && /^ant-code-uploads\/[^/\r\n]+$/.test(chip.path)
+      ? [`Saved ${chip.type}: ${chip.path}`] : []).join("\n");
+}
+
+export function withAttachmentContext(message: SessionMessage, context = message.attachmentContext) {
+  if (message.role !== "user" || !context) return message;
+  const { attachmentContext: _, ...rest } = message;
+  const content = Array.isArray(rest.content) ? rest.content : [{ type: "text", text: String(rest.content ?? "") }];
+  return { ...rest, content: [...content, { type: "text", text: context }] };
+}
+
 
 export function normalizeInputAttachments(value: unknown) {
   if (!Array.isArray(value)) {
@@ -489,7 +502,7 @@ export function messagesForModelContext(messages: unknown = []): SessionMessage[
     if ("toolActivity" in message && message.toolActivity === true) {
       return [];
     }
-    const { interruptedDraft: _interruptedDraft, attachments: _attachments, ...rest } = message;
+    const { interruptedDraft: _interruptedDraft, attachments: _attachments, ...rest } = withAttachmentContext(message);
     return [rest];
   });
 }

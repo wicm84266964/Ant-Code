@@ -398,7 +398,7 @@ export function StatusBar({ session, cwd = "", activity, detailMode = "compact",
     controllerControls ? h(Box, { flexShrink: 0 }, h(Text, null,
       controllerControls.map(({ label, ...action }, index) => h(React.Fragment, { key: action.kind },
         index ? " " : null,
-        h(Text, { color: themeColor(theme, action.kind === "controller-close" ? "dim" : "accent"),
+        h(Text, { color: themeColor(theme, action.kind === "controller-close" ? "danger" : "accent"),
           bold: action.kind === "controller-question", ...pointerStyle(action, theme, pointerFeedback) }, label)))))
       : h(Text, { dimColor: true }, truncateMiddle(cwd, cwdWidth))
   );

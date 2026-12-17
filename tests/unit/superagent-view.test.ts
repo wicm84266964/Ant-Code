@@ -5,11 +5,13 @@ import { fileURLToPath } from "node:url";
 import { PassThrough, Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { queryObjects } from "node:v8";
 import React from "react";
 import { render } from "ink";
 import chalk from "chalk";
 import { dispatchTimelineLabel } from "../../src/superagent/controller.ts";
 import { TuiApp } from "../../src/cli/tui/app.ts";
+import { useSuperagentState } from "../../src/cli/tui/superagent.ts";
 import { createSession } from "../../src/core/session.ts";
 import { displayWidth } from "../../src/cli/tui/input-editor.ts";
 import type { CloneSummary, LocalCall, LocalSnapshot } from "../../src/superagent/local-protocol.ts";
@@ -24,6 +26,62 @@ test("mixed dispatch includes every receipt status", () => {
   const task = { taskId: "1", title: "核对", project: "样本", mode: "quick", reason: "" };
   assert.equal(dispatchTimelineLabel([{ ...task, status: "starting" }, { ...task, status: "queued" },
     { ...task, status: "confirmation_required" }]), "批量派发 · 已启动 1 · 排队 1 · 待确认 1");
+});
+
+test("idle polling releases identical snapshots and still accepts changes at the same chat revision", async () => {
+  const state: LocalSnapshot = {
+    conversationId: "main", chatRevision: 4, historyBefore: 1,
+    conversation: [{ id: 2, role: "assistant", content: "近期消息" }],
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false
+  };
+  class PollResult {}
+  const sample = () => Object.assign(new PollResult(), structuredClone(state));
+  const history = Promise.withResolvers<void>();
+  let polls = 0;
+  const connection = {
+    pid: 1,
+    async snapshot() { polls++; return sample(); },
+    async call<T>(request: LocalCall) {
+      assert.equal(request.action, "history-page");
+      await history.promise;
+      return { conversationId: "main", messages: [{ id: 1, role: "user", content: "历史消息" }], before: null } as T;
+    }
+  };
+  const options = { connection, initial: sample(), permissions: {} };
+  let controller: ReturnType<typeof useSuperagentState>;
+  // Mount the controller without a UI heartbeat, just like a terminal in silent mode.
+  function IdleController() {
+    controller = useSuperagentState(options, process.cwd(), undefined, () => {}, () => {},
+      { offset: { current: 0 }, setOffset() {} });
+    return null;
+  }
+  const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 24 });
+  const app = render(React.createElement(IdleController), { stdout, stderr: stdout, debug: true, patchConsole: false });
+  try {
+    await until(() => polls >= 64);
+    // V8 collects garbage before counting. Only the initial and an in-flight result may remain.
+    const retained = queryObjects(PollResult, { format: "count" });
+    assert.ok(retained <= 2, `retained ${retained} snapshots after ${polls} identical polls`);
+    state.pendingApprovals = 1;
+    await until(() => controller?.snapshot.pendingApprovals === 1);
+
+    const loading = controller!.loadOlder();
+    state.chatRevision = 5;
+    state.conversation.push({ id: 3, role: "assistant", content: "新消息" });
+    await until(() => controller?.snapshot.chatRevision === 5);
+    history.resolve();
+    await loading;
+    await until(() => controller?.transcriptSnapshot?.conversation[0]?.id === 1);
+    state.chatRevision = 4;
+    state.conversation = [{ id: 99, role: "assistant", content: "过期回复" }];
+    const before = polls;
+    await until(() => polls >= before + 3);
+    assert.equal(controller!.snapshot.chatRevision, 5);
+    assert.deepEqual(controller!.transcriptSnapshot!.conversation.map(({ id }) => id), [1, 2, 3]);
+  } finally {
+    history.resolve();
+    app.unmount();
+  }
 });
 
 test("footer distinguishes dispatch receipts, waiting and errors, including recovery", async (t) => {
@@ -594,6 +652,10 @@ test("the timeline jumps to a task result and returns to the latest reply", asyn
     await until(() => terminal.frame.includes("[时间轴]") && terminal.frame.includes("后续回复 12"));
     terminal.click("[时间轴]");
     await until(() => terminal.frame.includes("「历史核查」已完成。"));
+    terminal.rightClick("会话时间轴");
+    await until(() => !terminal.frame.includes("会话时间轴") && terminal.frame.includes("后续回复 12"));
+    terminal.click("[时间轴]");
+    await until(() => terminal.frame.includes("「历史核查」已完成。"));
     terminal.click("「历史核查」已完成。");
     await until(() => terminal.frame.includes("这里是历史核查的正文") && !terminal.frame.includes("会话时间轴"));
     terminal.click("[时间轴]");
@@ -636,6 +698,14 @@ test("the timeline pages through stored history and returns from an older messag
     await until(() => !terminal.frame.includes("会话时间轴") && terminal.frame.includes("正文第 1 条"));
     terminal.rightClick("正文第 1 条");
     await until(() => terminal.frame.includes("第 3 页"));
+    terminal.rightClick("历史消息 1");
+    await until(() => !terminal.frame.includes("会话时间轴") && terminal.frame.includes("正文第 54 条"));
+    terminal.click("[时间轴]");
+    await until(() => terminal.frame.includes("第 1 页"));
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("第 2 页"));
+    terminal.click("[更早]");
+    await until(() => terminal.frame.includes("第 3 页"));
     terminal.click("[较新]");
     await until(() => terminal.frame.includes("第 2 页"));
     terminal.click("[较新]");
@@ -643,7 +713,7 @@ test("the timeline pages through stored history and returns from an older messag
     assert.doesNotMatch(terminal.frame, /\[较新\]/u);
     terminal.click("[最新]");
     await until(() => !terminal.frame.includes("会话时间轴") && terminal.frame.includes("正文第 54 条"));
-    assert.deepEqual(calls, [29, 4, 29, 54].map((before) => ({ action: "history-page", value: String(before), historyLimit: 25 })));
+    assert.deepEqual(calls, [29, 4, 29, 4, 29, 54].map((before) => ({ action: "history-page", value: String(before), historyLimit: 25 })));
   } finally {
     terminal.app.unmount();
   }
@@ -759,6 +829,29 @@ test("a task question sends a clicked answer and an explicit cancellation back t
     await until(() => calls.length === 2 && !terminal.frame.includes("回答>"));
     assert.equal(calls[1].value, "q2");
     assert.equal(calls[1].answer?.cancelled, true);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("the close control and granted full access use the red danger color", async (t) => {
+  enableTestColor(t, 3);
+  const terminal = renderController({
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+    currentProjectId: "alpha", projects: [
+      { id: "alpha", name: "资料整理", cwd: process.cwd(), fullAccessGranted: true },
+      { id: "beta", name: "气象记录", cwd: process.cwd() }
+    ]
+  });
+  try {
+    const red = "38;2;255;133;133";
+    await until(() => terminal.frame.includes("[关闭后台]") && terminal.frame.includes("当前项目"));
+    assert.ok(terminal.styled("[关闭后台]", red));
+    assert.ok(!terminal.styled("[时间轴]", red));
+    terminal.click("项目");
+    await until(() => terminal.frame.includes("完全访问") && terminal.frame.includes("待授权"));
+    assert.ok(terminal.styled("完全访问", red));
+    assert.ok(!terminal.styled("待授权", red));
   } finally {
     terminal.app.unmount();
   }

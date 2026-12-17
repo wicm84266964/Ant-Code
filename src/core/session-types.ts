@@ -86,6 +86,7 @@ export type SessionMessage = {
   toolStatus?: string;
   toolDetail?: string;
   attachments?: SessionAttachmentChip[];
+  attachmentContext?: string;
 };
 
 export type AgentSession = {
@@ -146,6 +147,7 @@ export type RestoredContextMessages = {
   persistedMessages: SessionMessage[];
   fromArchive: boolean;
   clearPersistedSummary?: boolean;
+  compactedWindow?: ReturnType<typeof createContextWindow>;
   limited?: boolean;
   limitReason?: string;
 };

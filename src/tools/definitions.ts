@@ -1,7 +1,7 @@
 export const BUILT_IN_TOOLS = Object.freeze([
   {
     name: "tool_result_read",
-    description: "Retrieve original tool output referenced by a tool summary in this session. Use item and nextOffset to page; preserved text follows session redaction and retention policy.",
+    description: "Retrieve a saved original tool result or handoff by evidenceId in this session before considering re-execution. Use item and nextOffset to page; preserved text follows session redaction and retention policy.",
     risk: "read",
     supportsAbort: false,
     inputSchema: { type: "object", required: ["evidenceId"], properties: {

@@ -222,30 +222,24 @@ function formatAgentContextLines(config: Record<string, unknown>, cwd: string) {
  * @param {string} cwd
  * @param {Array<{ path: string; content: string }>} memories
  */
-function formatProjectMemory(cwd: string, memories: Array<{ path: string; content: string }>) {
+export function formatProjectMemory(cwd: string, memories: Array<{ path: string; content: string }>) {
   if (!Array.isArray(memories) || memories.length === 0) {
     return [];
   }
 
   const lines = ["", "Project memory:"];
-  let used = 0;
-  for (const memory of memories) {
+  const active = memories.filter(memory => memory.content.trim());
+  let remaining = MAX_MEMORY_CHARS;
+  for (const [index, memory] of active.entries()) {
     const relativePath = path.relative(cwd, memory.path) || path.basename(memory.path);
     const content = String(memory.content ?? "").trim();
-    if (!content) {
-      continue;
-    }
-    const remaining = MAX_MEMORY_CHARS - used;
-    if (remaining <= 0) {
-      lines.push("[project memory truncated]");
-      break;
-    }
-    const bounded = content.length <= remaining ? content : content.slice(0, remaining);
-    used += bounded.length;
+    // A long project rule should leave room for the local notes as well.
+    const reserve = Math.min(active[index + 1]?.content.trim().length ?? 0, Math.floor(remaining / 2));
+    const bounded = content.slice(0, remaining - reserve);
+    remaining -= bounded.length;
     lines.push(`From ${relativePath}:`, bounded);
     if (bounded.length < content.length) {
-      lines.push("[project memory truncated]");
-      break;
+      lines.push("[project memory truncated]", `Read ${relativePath} for the rest.`);
     }
   }
   return lines;

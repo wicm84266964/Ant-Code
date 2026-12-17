@@ -5,7 +5,7 @@ import path from "node:path";
 import { redactText } from "../core/events.ts";
 import { atomicWriteFile, withFileMutationLock } from "../storage/durable-file.ts";
 import { createSuperagent } from "./controller.ts";
-import { CHAT_HISTORY_PAGE_SIZE, SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalSnapshot } from "./local-protocol.ts";
+import { CHAT_HISTORY_PAGE_SIZE, SERVICE_VERSION, STATE_HEARTBEAT_MS, superagentDirectory, type LocalCall, type LocalSnapshot } from "./local-protocol.ts";
 import { startServiceDiagnostics } from "./service-diagnostics.ts";
 
 type ChatRequest = {
@@ -23,11 +23,23 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
   await withFileMutationLock(path.join(directory, "controller"), async () => {
     const token = randomBytes(32).toString("hex");
     const notices: string[] = [];
+    let stateRevision = 0;
+    let chatRevision = 0;
+    const waiters = new Set<() => void>();
+    function publishState() {
+      stateRevision++;
+      for (const send of waiters) send();
+    }
+    function publishChatUpdate() {
+      chatRevision++;
+      publishState();
+    }
     const controller = await createSuperagent({
       directory, env,
       notify(message) {
         notices.push(message);
         if (notices.length > 30) notices.shift();
+        publishState();
       },
       onProjectUnregistered(project) {
         if (projectOpening?.project.id !== project.id) return;
@@ -39,12 +51,6 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
     });
     let active: { id: string; prompt: string; followups: string[]; text: string; abort: AbortController; result: Promise<string> } | null = null;
     const guidance: ChatRequest[] = [];
-    let chatRevision = 0;
-    const chatWaiters = new Set<() => void>();
-    function publishChatUpdate() {
-      chatRevision += 1;
-      for (const send of chatWaiters) send();
-    }
     let projectOpening: LocalSnapshot["projectOpening"];
     let resumeProjectOpening: ((project: NonNullable<LocalSnapshot["projectOpening"]>["project"]) => void) | undefined;
     async function finishActiveChat() {
@@ -60,11 +66,13 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
     const stop = (signal: "SIGINT" | "SIGTERM") => {
       if (!stopping) record(`stop-requested signal=${signal}`);
       stopping = true;
+      publishState();
       requestStop();
     };
     const onSigint = () => stop("SIGINT");
     const onSigterm = () => stop("SIGTERM");
     const snapshot = (): LocalSnapshot => ({
+      stateRevision,
       chatRevision,
       conversation: controller.conversation,
       conversationId: controller.conversationId,
@@ -150,21 +158,24 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         return;
       }
       if (request.method === "GET" && (request.url === "/state" || request.url?.startsWith("/state?"))) {
-        const after = new URLSearchParams(request.url.split("?", 2)[1]).get("afterChatRevision");
-        if (after !== String(chatRevision) || stopping) {
+        const params = new URLSearchParams(request.url.split("?", 2)[1]);
+        const watchState = params.has("afterStateRevision");
+        const after = params.get(watchState ? "afterStateRevision" : "afterChatRevision");
+        if (after !== String(watchState ? stateRevision : chatRevision) || stopping) {
           reply(response, 200, snapshot());
           return;
         }
         function cleanup() {
           clearTimeout(timer);
-          chatWaiters.delete(send);
+          waiters.delete(send);
         }
         function send() {
           cleanup();
-          if (!response.destroyed) reply(response, 200, snapshot());
+          // Legacy clients always expect a snapshot. New clients accept a four-byte heartbeat.
+          if (!response.destroyed) reply(response, 200, watchState && after === String(stateRevision) ? null : snapshot());
         }
-        const timer = setTimeout(send, 550);
-        chatWaiters.add(send);
+        const timer = setTimeout(send, watchState ? STATE_HEARTBEAT_MS : 550);
+        waiters.add(send);
         response.once("close", cleanup);
         return;
       }
@@ -188,6 +199,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         confirmations.clear();
         record("stop-requested source=user");
         stopping = true;
+        publishState();
         response.once("finish", requestStop);
         response.once("close", requestStop);
         reply(response, 200, true);
@@ -200,9 +212,12 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
     async function execute(call: LocalCall, signal: AbortSignal): Promise<unknown> {
       const value = call.value ?? "";
       switch (call.action) {
-        case "register":
+        case "register": {
           if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
-          return controller.register(value);
+          const registered = await controller.register(value);
+          publishState();
+          return registered;
+        }
         case "unregister": return controller.unregister(value);
         case "trust":
           if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
@@ -214,7 +229,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
             resumeProjectOpening?.(project);
             resumeProjectOpening = undefined;
             publishChatUpdate();
-          }
+          } else publishState();
           return project;
         }
         case "projects": return controller.projects;

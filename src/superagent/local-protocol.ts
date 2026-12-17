@@ -6,6 +6,7 @@ import type { LabModel } from "../model-gateway/models.ts";
 
 export const SERVICE_FLAG = "--superagent-service";
 export const SERVICE_VERSION = 1;
+export const STATE_HEARTBEAT_MS = 15_000;
 export const TUI_CHAT_PAGE_SIZE = 25;
 export const CHAT_HISTORY_PAGE_SIZE = 40;
 export const TASK_HISTORY_PAGE_SIZE = 30;
@@ -62,6 +63,7 @@ export type TaskDetail = {
 export type CloneSummary = ProjectClone & { model?: string; running: number; queued: number };
 export type CloneDetail = { clone: CloneSummary; progress: string; tasks: TaskSummary[]; tasksBefore?: string | null };
 export type LocalSnapshot = {
+  stateRevision?: number;
   chatRevision?: number;
   conversationId?: string;
   historyBefore?: number | null;

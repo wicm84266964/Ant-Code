@@ -592,6 +592,9 @@ test("a zero-response turn survives a Dashboard restart and gateway switch exact
 
 test("dashboard quick mode is captured per queued turn and denies unadvertised agent tools", async () => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-quick-mode-"));
+  await fs.mkdir(path.join(cwd, ".lab-agent"), { recursive: true });
+  await fs.writeFile(path.join(cwd, "AGENTS.md"), "project_rule_827");
+  await fs.writeFile(path.join(cwd, ".lab-agent", "memory.md"), "project_note_712");
   const requests = [];
   const entered = deferred();
   const release = deferred();
@@ -625,6 +628,11 @@ test("dashboard quick mode is captured per queued turn and denies unadvertised a
     release.resolve();
     await waitForEvent(runtime, quick.sessionId, (event) => event.type === "run_state" && event.running === false);
     assert.equal(requests.length, 3);
+    const quickSystem = requestMessageText(requests[0].messages[0]);
+    assert.match(quickSystem, /project_rule_827/);
+    assert.match(quickSystem, /project_note_712/);
+    assert.match(quickSystem, /dashboard/i);
+    assert.doesNotMatch(quickSystem, /parent coordinator/);
     assert.ok(requests[0].tools.some((tool) => tool.name === "mcp_call"));
     assert.ok(requests[0].tools.every((tool) => !["agent_run", "skill_run", "plan_update"].includes(tool.name)));
     assert.match(JSON.stringify(requests[1].toolResults), /TOOL_NOT_ALLOWED/);
@@ -634,6 +642,37 @@ test("dashboard quick mode is captured per queued turn and denies unadvertised a
     release.resolve();
     await close(server);
   }
+});
+
+for (const quickMode of [true, false]) test(`dashboard restores saved document and preview in ${quickMode ? "quick" : "coordinator"} mode`, async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashboard-restore-doc-"));
+  const requests = [];
+  const server = await listen(createRecordingGateway(requests, "处理完毕。"), "127.0.0.1", 0);
+  const env = mockGatewayEnv(server);
+  try {
+    const runtime = createDashboardRuntime({ cwd, env });
+    await runtime.trustWorkspace();
+    const data = Buffer.from("PREVIEW_678 token=private-example " + "a".repeat(4500) + "END_345").toString("base64");
+    const started = await runtime.startTurn({ prompt: "核对附件", quickMode, permissionMode: "plan",
+      attachments: [{ type: "document", name: "notes.txt", data }] });
+    assert.equal(started.ok, true, started.error);
+    await waitForEvent(runtime, started.sessionId, e => e.type === "run_state" && !e.running);
+    const saved = (await fs.readdir(path.join(cwd, "ant-code-uploads"))).find(f => f.endsWith("-notes.txt"));
+    assert.ok(saved);
+    const reopened = createDashboardRuntime({ cwd, env });
+    const continued = await reopened.startTurn({ sessionId: started.sessionId, prompt: "继续核对", quickMode, permissionMode: "plan" });
+    assert.equal(continued.ok, true, continued.error);
+    await waitForEvent(reopened, started.sessionId, e => e.type === "run_state" && !e.running);
+    const users = requests.at(-1).messages.filter(m => m.role === "user");
+    assert.equal(users.length, 2);
+    assert.ok(requestMessageText(users[0]).includes("ant-code-uploads/" + saved));
+    assert.match(requestMessageText(users[0]), /PREVIEW_678/);
+    assert.doesNotMatch(JSON.stringify(users), /private-example|END_345/);
+    assert.equal(users[0].attachments, undefined);
+    assert.ok(!JSON.stringify(users).includes(data));
+    const history = (await reopened.readSession(started.sessionId)).session.transcript;
+    assert.doesNotMatch(transcriptText(history[0]), /PREVIEW_678/);
+  } finally { await close(server); }
 });
 
 test("dashboard quick sources survive reload and keep the full answer in model context", async () => {
@@ -674,6 +713,8 @@ test("dashboard quick sources survive reload and keep the full answer in model c
     assert.ok(final.sourceAppendix.includes(studyUrl));
     assert.equal(final.text, `${answer}［1］\n\n${final.sourceAppendix}`);
     assert.match(JSON.stringify(requests[1].toolResults), /\[source:1\]/);
+    assert.equal(requests[1].toolResults[0].content.split(passage).length - 1, 1);
+    assert.doesNotMatch(requests[1].toolResults[0].content, /Citable source passages/);
 
     const reopened = createDashboardRuntime({ cwd, env });
     const { session } = await reopened.readSession(started.sessionId);

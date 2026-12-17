@@ -5,6 +5,7 @@ import { createSession } from "../core/session.ts";
 import { resolveWorkspaceTrust } from "../permissions/workspace-trust.ts";
 import { superagentDirectory } from "../superagent/local-protocol.ts";
 import { TuiApp } from "./tui/app.ts";
+import { startTuiDiagnostics } from "./tui/diagnostics.ts";
 import {
   clearTerminalForFullRedraw,
   enterTerminalAppMode,
@@ -40,6 +41,15 @@ export async function runTui(options: RunTuiOptions) {
     return;
   }
 
+  const stopDiagnostics = startTuiDiagnostics(superagentDirectory(options.env ?? process.env));
+  try {
+    await runInteractiveTui(options);
+  } finally {
+    stopDiagnostics();
+  }
+}
+
+async function runInteractiveTui(options: RunTuiOptions) {
   const session = await createSession({
     cwd: options.superagent ? superagentDirectory(options.env ?? process.env) : options.cwd,
     mode: "interactive",

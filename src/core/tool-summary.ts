@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
+import { createAgentTaskStore } from "../agents/task-store.ts";
 import { createSessionStore } from "../storage/session-store.ts";
 import { accumulateProviderUsage } from "./provider-usage.ts";
 import { listConfiguredModels } from "../model-gateway/models.ts";
 import { runHooks } from "../hooks/runner.ts";
+import { redactPersistedText } from "./session-resume.ts";
 import type { AgentSession, SessionMessage } from "./session-types.ts";
 
 export const TOOL_SUMMARY_MARKER = "[tool results summary]";
@@ -17,11 +20,52 @@ type State = {
 };
 const states = new WeakMap<AgentSession, State>();
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
+type Original = { name: string; text: string };
+const temporary = new WeakMap<AgentSession, Map<string, Original>>();
+const writes = new WeakMap<AgentSession, Promise<unknown>>();
+
+// Parallel calls share one archive quota. A child without a persisted session owns
+// only its own temporary evidence and cannot look up a parent's or sibling's IDs.
+export async function retainToolOriginal(session: AgentSession, name: string, source: string,
+  env?: NodeJS.ProcessEnv, transient = false): Promise<string | undefined> {
+  if (!source || Buffer.byteLength(source) > MAX_ARCHIVE_BYTES) return;
+  const entry = { name, text: redactPersistedText(source) };
+  const id = createHash("sha256").update(name).update("\0").update(entry.text).digest("hex").slice(0, 24);
+  const bytes = Buffer.byteLength(entry.text);
+  if (transient) {
+    const items = temporary.get(session) ?? new Map<string, Original>();
+    if (!items.has(id) && Array.from(items.values()).reduce((sum, item) => sum + Buffer.byteLength(item.text), bytes) > MAX_ARCHIVE_BYTES) return;
+    items.set(id, entry);
+    temporary.set(session, items);
+    return id;
+  }
+  if (session.config.transcript?.enabled === false || session.config.transcript?.retentionDays === 0) return;
+  const write = async () => {
+    const state = await toolSummaryState(session, env);
+    if (state.evidence[id]) return id;
+    if (Object.values(state.evidence).reduce((sum, item) => sum + item.bytes, bytes) > MAX_ARCHIVE_BYTES) return;
+    const store = createSessionStore({ cwd: session.cwd, transcript: session.config.transcript, env });
+    store.assertReady();
+    const archive = await store.writeTranscriptChunks(session.id,
+      [{ role: "tool", content: JSON.stringify([entry]) }], { chunkSize: 1 }, { suffix: "tool-evidence" });
+    if (!archive.chunks.length) return;
+    state.evidence[id] = { archive, bytes };
+    return id;
+  };
+  const pending = (writes.get(session) ?? Promise.resolve()).then(write).catch(() => undefined);
+  writes.set(session, pending);
+  try { return await pending; } finally { if (writes.get(session) === pending) writes.delete(session); }
+}
 
 export async function toolSummaryState(session: AgentSession, env?: NodeJS.ProcessEnv): Promise<State> {
   const existing = states.get(session);
   if (existing) return existing;
   const state: State = { evidence: {}, events: [], growth: [] };
+  if (session.config.transcript?.enabled === false || session.config.transcript?.retentionDays === 0) {
+    states.set(session, state);
+    session.toolSummaries = state;
+    return state;
+  }
   const store = createSessionStore({ cwd: session.cwd, transcript: session.config.transcript, env });
   const saved = await store.readMetadata(session.id);
   const transcript = saved.ok ? saved.metadata.transcript as Record<string, unknown> | undefined : undefined;
@@ -78,7 +122,7 @@ export async function summarizeToolBatch(options: {
   for (const index of indexes.slice(0, -4)) {
     const m = messages[index];
     const text = textOf(m);
-    if (!text || text.length < 512 || /\[tool results summary\]|\[compacted tool result\]|\[stale tool result\]/.test(text)) continue;
+    if (!text || text.length < 512 || /\[tool results summary\]|\[compacted tool result\]|\[stale tool result\]|\[tool evidence\]/.test(text)) continue;
     if (/\bok=false\b|\bexitCode=[1-9]|\berror=|"ok"\s*:\s*false/.test(text) || m.name === "tool_result_read") continue;
     const size = Buffer.byteLength(text);
     if (bytes + size > limit) continue;
@@ -144,6 +188,29 @@ export async function summarizeToolBatch(options: {
 }
 
 export async function readToolEvidence(session: AgentSession, input: Record<string, unknown>, env?: NodeJS.ProcessEnv) {
+  const local = temporary.get(session)?.get(String(input.evidenceId));
+  if (local) return evidencePage([local], input);
+  if (session.config.transcript?.enabled === false || session.config.transcript?.retentionDays === 0) {
+    return { ok: false, error: { code: "EVIDENCE_UNAVAILABLE", message: "Session evidence retention is disabled." } };
+  }
+  const taskId = /^task:([A-Za-z0-9._-]+)$/.exec(String(input.evidenceId))?.[1];
+  if (taskId) {
+    const store = createAgentTaskStore({ cwd: session.cwd });
+    const record = await store.readTask(taskId);
+    if (record.ok && record.task.id === taskId && record.task.parentSessionId === session.id) {
+      const task = record.task;
+      let report = task.output;
+      const metadata = task.metadata as Record<string, unknown>;
+      if (metadata.outputPath) {
+        const expected = path.join(".lab-agent", "task-outputs", taskId + ".txt");
+        if (path.normalize(String(metadata.outputPath)) !== expected) return { ok: false, error: { code: "EVIDENCE_NOT_FOUND", message: "Invalid handoff path." } };
+        const full = await store.readTaskOutput(task);
+        report = full.ok ? full.output ?? "" : "";
+      }
+      if (report) return evidencePage([{ name: "agent_run", text: redactPersistedText(report) }], input);
+    }
+    return { ok: false, error: { code: "EVIDENCE_NOT_FOUND", message: "Handoff unavailable in this session." } };
+  }
   const state = await toolSummaryState(session, env);
   const evidence = Object.hasOwn(state.evidence, String(input.evidenceId)) ? state.evidence[String(input.evidenceId)] : undefined;
   if (!evidence) return { ok: false, error: { code: "EVIDENCE_NOT_FOUND", message: "Tool evidence is unavailable in this session." } };
@@ -151,6 +218,10 @@ export async function readToolEvidence(session: AgentSession, input: Record<stri
   const chunk = await store.readTranscriptChunk(evidence.archive, 1);
   if (!chunk.ok) return chunk;
   const entries = JSON.parse(String((chunk.messages[0] as { content: string }).content)) as Array<{ name: string; text: string }>;
+  return evidencePage(entries, input);
+}
+
+function evidencePage(entries: Original[], input: Record<string, unknown>) {
   const item = Number(input.item ?? 0);
   const entry = entries[item];
   if (!entry) return { ok: false, error: { code: "EVIDENCE_ITEM_NOT_FOUND", message: "Unknown tool evidence item." } };

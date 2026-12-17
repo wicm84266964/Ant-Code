@@ -1152,9 +1152,9 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     if (event.button === 2) {
       if (kind !== "press" || !s.controller || current.pendingApproval || current.pendingQuestion || current.modelPickerOpen) return false;
       if (current.commandPanel) {
-        const reader = current.commandPanel.controllerReader;
-        const fromTimeline = current.commandPanel.returnTo?.panel.timeline;
-        if ((!reader && !fromTimeline && !current.commandPanel.taskHistory) || reader?.kind === "approval" || current.commandPanel.dialog === "confirm") return false;
+        const { controllerReader: reader, timeline, returnTo, taskHistory, dialog } = current.commandPanel;
+        if (reader?.kind === "approval" || dialog === "confirm") return false;
+        if (!reader && !timeline && !returnTo?.panel.timeline && !taskHistory) return false;
         closeCommandPanel(current);
       } else {
         const frame = frameForState(current);

@@ -7,7 +7,10 @@ import { withFileMutationLock } from "../storage/durable-file.ts";
 import { SERVICE_FLAG, SERVICE_VERSION, superagentDirectory, type LocalCall, type LocalEndpoint, type LocalSnapshot } from "./local-protocol.ts";
 import { openServiceLog, SERVICE_LOG } from "./service-diagnostics.ts";
 
-export type SuperagentConnection = ReturnType<typeof createConnection> & { startedService?: boolean };
+export type SuperagentConnection = Omit<ReturnType<typeof createConnection>, "watchState"> & {
+  startedService?: boolean;
+  watchState?: ReturnType<typeof createConnection>["watchState"];
+};
 
 export async function connectSuperagent(env: NodeJS.ProcessEnv) {
   const directory = superagentDirectory(env);
@@ -67,6 +70,9 @@ function createConnection(endpoint: LocalEndpoint) {
   }
   return {
     pid: endpoint.pid,
+    watchState(revision: number, signal: AbortSignal) {
+      return request<LocalSnapshot | null>(`/state?afterStateRevision=${revision}`, undefined, signal);
+    },
     snapshot(signal?: AbortSignal, afterChatRevision?: number) {
       const route = afterChatRevision === undefined ? "/state" : `/state?afterChatRevision=${afterChatRevision}`;
       return request<LocalSnapshot>(route, undefined, signal);

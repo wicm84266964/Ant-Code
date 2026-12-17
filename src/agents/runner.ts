@@ -9,7 +9,8 @@ import { getToolDefinitions } from "../tools/definitions.ts";
 
 import { createToolRuntime } from "../tools/runtime.ts";
 import { type ToolResultValue } from "../tools/result.ts";
-import { formatToolResultForModel } from "../tools/result-view.ts";
+import { deliverToolResult, toolResultBudget } from "../core/tool-delivery.ts";
+import { readToolEvidence } from "../core/tool-summary.ts";
 import { redactPersistedText } from "../core/session-resume.ts";
 import { estimatePromptPayload } from "../core/context-window.ts";
 import { contextOverflowMessage, preparePromptBudgetForGateway } from "../core/session-health.ts";
@@ -493,6 +494,7 @@ async function runModelSubagent(options: {
     signal: options.signal,
     mcpRuntime,
     onToolImage: toolImages.add,
+    readToolEvidence: (input) => readToolEvidence(budgetSession, input, options.env),
     workflowState: options.workflowState,
     approve: options.approvalCallback,
     parentSessionId: options.childSessionId,
@@ -782,6 +784,11 @@ async function runModelSubagent(options: {
     });
 
     toolResults = [];
+    const configuredLimit = (scopedConfig.context as { maxToolResultBytes?: number } | undefined)?.maxToolResultBytes;
+    const assistantBytes = Buffer.byteLength(JSON.stringify(messages.at(-1)));
+    const maxBytes = toolResultBudget(budgetSession.contextWindow, {
+      bytes: promptEstimate.bytes + assistantBytes, tokens: promptEstimate.tokens + Math.ceil(assistantBytes / 4)
+    }, response.data.toolCalls.length, budget.maxToolResultBytes ?? configuredLimit);
     for (const call of response.data.toolCalls) {
       const scopedInput = applyAgentToolLimits(call.name, call.input ?? {}, budget);
       const skipReason = finalReportReason && shouldRequestFinalReportAfterBudgetHit(options.profile, finalReportReason)
@@ -802,8 +809,8 @@ async function runModelSubagent(options: {
             error: { code: "AGENT_TOOL_NOT_ALLOWED", message: `${call.name} is not available to ${options.profile.name}.` }
           };
       const execution = isPlainObject(executionRaw) ? executionRaw : EMPTY_RECORD;
-      const serialized = formatToolResultForModel(call.name, execution as ToolResultValue, {
-        maxBytes: typeof budget.maxToolResultBytes === "number" ? budget.maxToolResultBytes : undefined
+      const serialized = await deliverToolResult(call.name, execution as ToolResultValue, {
+        session: budgetSession, env: options.env, transient: true, canRead: allowedTools.has("tool_result_read"), maxBytes
       });
       if (!skipReason) {
         recordBudgetToolResult(budgetTracker, {

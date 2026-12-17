@@ -824,6 +824,9 @@ export function persistableMessage(message: unknown, options: Record<string, unk
       stripGoalStatus: options.stripGoalStatus === true && role === "assistant"
     })
   };
+  if (role === "user" && typeof message.attachmentContext === "string" && message.attachmentContext) {
+    persisted.attachmentContext = redactPersistedText(message.attachmentContext);
+  }
   if (message.interruptedDraft === true) {
     persisted.interruptedDraft = true;
   }

@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
+import { toolResultBudget } from "./tool-delivery.ts";
 import { readToolEvidence } from "./tool-summary.ts";
 import { toolActivityTranscriptMessage } from "./session-tools.ts";
 import { toolLabel } from "../tools/labels.ts";
-import { buildInitialContext } from "../context/builder.ts";
+import { buildInitialContext, formatProjectMemory } from "../context/builder.ts";
 import { loadConfig, type LabAgentConfig } from "../config/load-config.ts";
 import {
   applyRuntimeModelSelection,
@@ -68,6 +69,7 @@ import {
   prepareVisionAttachmentsForTurn,
   buildUserTurnMessage,
   persistableUserTurnMessage,
+  savedAttachmentPaths,
   normalizeInputAttachments,
   attachmentMetadataList,
   liveModelMessages,
@@ -131,7 +133,14 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
   const previousChanges = new Set(session.workflow.changes);
   const quickMode = options.quickMode === true && !session.goal?.enabled;
   const workSummary = options.projectWorkSummary;
-  const systemText = quickMode ? [QUICK_SYSTEM_PROMPT, workSummary].filter(Boolean).join("\n\n") : undefined;
+  const systemText = quickMode ? [
+    QUICK_SYSTEM_PROMPT,
+    `Client surface: ${session.clientSurface}. Network mode: ${session.networkMode}. Sensitivity: ${session.sensitivity}.`,
+    session.workspaceDiagnostic?.warning,
+    "Follow project rules. Local memory has lower priority. Use only the tools available in this turn.",
+    ...formatProjectMemory(session.cwd, session.context.memory),
+    workSummary
+  ].filter(Boolean).join("\n") : undefined;
   if (workSummary && !quickMode && !session.context.system.includes(workSummary)) session.context.system.push(workSummary);
   const quickSources = quickMode ? createQuickSources() : undefined;
   const tools = quickMode ? session.context.tools.filter((tool) => !QUICK_EXCLUDED_TOOLS.has(String(tool.name))) : session.context.tools;
@@ -141,7 +150,9 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     attachments: options.attachments,
     existingImageCount: normalizeInputAttachments(options.attachments).length
   });
-  const modelPrompt = [options.prompt, ingested.promptAppendix].filter((part) => String(part ?? "").trim()).join("\n\n");
+  const imagePaths = savedAttachmentPaths(options.attachments?.filter(item => item.type === "image"));
+  const attachmentContext = [ingested.promptAppendix, imagePaths].filter(Boolean).join("\n\n");
+  const modelPrompt = [options.prompt, attachmentContext].filter((part) => String(part ?? "").trim()).join("\n\n");
   const attachments = [
     ...normalizeInputAttachments(options.attachments),
     ...ingested.visionImages
@@ -266,6 +277,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
   try {
   const historyBeforeTurn = session.messages.slice();
   const archivedUser = persistableUserTurnMessage(options.prompt, options.attachments ?? attachments);
+  if (attachmentContext) archivedUser.attachmentContext = attachmentContext;
   session.messages.push(...persistableContextMessages([archivedUser]));
   appendModelContextArchiveMessages(session, [archivedUser]);
   appendTranscriptMessages(session, [persistableUserTurnMessage(displayPrompt, options.attachments ?? attachments)]);
@@ -765,9 +777,15 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       toolCalls: summarizeToolCallRequests(response.data.toolCalls)
     });
 
+    const configuredToolLimit = (session.config.context as { maxToolResultBytes?: number } | undefined)?.maxToolResultBytes;
+    const assistantBytes = Buffer.byteLength(JSON.stringify(assistantToolMessage));
+    const maxBytes = toolResultBudget(session.contextWindow, {
+      bytes: promptEstimate.bytes + assistantBytes, tokens: promptEstimate.tokens + Math.ceil(assistantBytes / 4)
+    }, response.data.toolCalls.length, configuredToolLimit);
     let checkpointedResponseBatches = 0;
     toolResults = await executeToolCalls(response.data.toolCalls, toolRuntime, {
       ...eventOptions,
+      delivery: { session, env: options.env, maxBytes, canRead: tools.some(tool => tool.name === "tool_result_read") },
       delegationGuard,
       reviewGate,
       quickSources,

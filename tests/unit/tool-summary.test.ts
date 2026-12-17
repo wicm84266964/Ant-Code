@@ -5,11 +5,48 @@ import path from "node:path";
 import test from "node:test";
 import { readToolEvidence, reserveRatio, summarizeToolBatch, toolSummaryState } from "../../src/core/tool-summary.ts";
 import { createSessionStore } from "../../src/storage/session-store.ts";
+import { createAgentTaskStore } from "../../src/agents/task-store.ts";
+import { buildSubagentGroupWakePrompt } from "../../src/agents/wakeup.ts";
 import { mapSessionEventToDashboard } from "../../src/dashboard/events.ts";
 import type { AgentSession, SessionMessage } from "../../src/core/session-types.ts";
 import { preparePromptBudgetForGateway } from "../../src/core/session-health.ts";
 import { formatToolResultForModel } from "../../src/tools/result-view.ts";
 import { createWorkflowState } from "../../src/tools/workflow-tools.ts";
+import { redactPersistedText } from "../../src/core/session-resume.ts";
+import { deliverToolResult, toolResultBudget } from "../../src/core/tool-delivery.ts";
+import { createQuickSources } from "../../src/core/quick-turn.ts";
+
+test("quick source labels and evidence fit the same limit and never cite a hidden passage", async (t) => {
+  const { session } = await fixture(t);
+  const content = ["First complete paragraph.", ...Array.from({ length: 6 }, (_, i) => "第" + i + "段" + "文".repeat(500)), "Final complete paragraph."].join("\n\n");
+  const execution = { ok: true, result: { ok: true, url: "https://example.org", content } };
+  const sources = createQuickSources();
+  const view = await sources.deliver("web_fetch", {}, execution, 2048,
+    maxBytes => deliverToolResult("web_fetch", execution, { session, maxBytes }));
+  assert.equal(view.bytes, Buffer.byteLength(view.content));
+  assert.ok(view.bytes <= 2048);
+  assert.equal(view.truncated, true);
+  assert.match(view.content, /evidenceId=/);
+  assert.match(view.content, /\[source:1\] First complete paragraph/);
+  assert.match(view.content, /\[source:2\] Final complete paragraph/);
+  assert.doesNotMatch(view.content, /source:3/);
+  assert.doesNotMatch(sources.render("[source:3]").text, /文/);
+});
+
+test("a tight quick fetch keeps a citable whole paragraph with its recovery ID", async (t) => {
+  const { session } = await fixture(t);
+  const first = "采样地点与采集日期".repeat(56);
+  const content = [first, "另".repeat(510), "末".repeat(510)].join("\r\n\r\n");
+  const execution = { ok: true, result: { ok: true, url: "https://example.org", content } };
+  const sources = createQuickSources();
+  const view = await sources.deliver("web_fetch", {}, execution, 2048,
+    maxBytes => deliverToolResult("web_fetch", execution, { session, maxBytes }));
+  assert.ok(view.bytes <= 2048);
+  assert.match(view.content, /evidenceId=/);
+  assert.ok(view.content.includes("[source:1] " + first));
+  assert.ok(sources.render("[source:1]").sourceAppendix.includes(first));
+  assert.doesNotMatch(view.content, /�/);
+});
 
 async function fixture(t: test.TestContext, enabled = true) {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "ant-tool-summary-"));
@@ -19,6 +56,93 @@ async function fixture(t: test.TestContext, enabled = true) {
   const gateway = { configured: true, sendChat: async () => ({ ok: true, data: { text: "Files contain measured value 3.14159 mg. Original records remain authoritative.", usage: { input_tokens: 100, output_tokens: 20 } } }) };
   return { session, messages, gateway, neededBytes: 30000 };
 }
+
+test("model delivery keeps the middle of normal tool outputs and scales with remaining context", async (t) => {
+  const { session } = await fixture(t);
+  const window = session.contextWindow;
+  const free = { bytes: 10000, tokens: 2500 };
+  const maxBytes = toolResultBudget(window, free, 1);
+  assert.ok(maxBytes > 96_000);
+  assert.ok(toolResultBudget(window, free, 10) < maxBytes);
+  assert.ok(toolResultBudget(window, { ...free, tokens: 448_000 }, 1) < 12_000);
+  assert.equal(toolResultBudget(window, free, 1, 4096), 4096);
+  const text = "START" + "中".repeat(15000) + "CENTRAL_ERROR" + "y".repeat(30000) + "END";
+  for (const name of ["powershell", "bash", "web_fetch", "git_diff", "document_intake", "read_file", "agent_run"]) {
+    const result = { stdout: text, content: text, output: "preview", outputFull: text };
+    const view = await deliverToolResult(name, { ok: true, result }, { session, maxBytes });
+    assert.equal(view.truncated, false, name);
+    assert.ok(view.content.includes(text), name);
+  }
+  assert.deepEqual(Object.keys((await toolSummaryState(session)).evidence), []);
+});
+
+test("oversize outputs survive encrypted restart and page without repeating a command", async (t) => {
+  const { session } = await fixture(t);
+  session.config.transcript.encryption = "required";
+  const env = { LAB_AGENT_TRANSCRIPT_KEY: "test-tool-key" };
+  const text = "BEGIN" + "样本🧪".repeat(4000) + "\nMIDDLE_FAILURE\n" + "z".repeat(13000) + "END";
+  const execution = { ok: true, result: { stdout: text + "\nBearer private-example-secret", exitCode: 1 } };
+  const view = await deliverToolResult("powershell", execution, { session, env, maxBytes: 3000 });
+  assert.ok(view.truncated && view.bytes <= 3000);
+  assert.doesNotMatch(view.content, /MIDDLE_FAILURE|\ufffd/);
+  const id = /evidenceId=([a-f0-9]+)/.exec(view.content)?.[1];
+  assert.ok(id);
+  const state = await toolSummaryState(session, env);
+  const store = createSessionStore({ cwd: session.cwd, transcript: session.config.transcript, env });
+  await store.writeMetadata({ id: session.id, transcript: { toolSummaries: state } });
+  const resumed = { ...session };
+  const files = await fs.readdir(path.join(store.root, session.id + ".tool-evidence"));
+  assert.ok(files.length && files.every(f => f.endsWith(".enc")));
+  let restored = "";
+  for (let offset = 0; ; ) {
+    const page = await readToolEvidence(resumed, { evidenceId: id, offset, maxChars: 999 }, env);
+    assert.ok(page.ok && "result" in page);
+    restored += page.result.content;
+    if (page.result.nextOffset === null) break;
+    assert.ok(page.result.nextOffset > offset);
+    offset = page.result.nextOffset;
+  }
+  assert.ok(restored.includes(text));
+  assert.doesNotMatch(restored, /private-example-secret/);
+  assert.equal((await readToolEvidence({ ...session, id: "other" }, { evidenceId: id }, env)).ok, false);
+});
+
+test("disabled transcript does not write originals and child evidence stays local", async (t) => {
+  const { session } = await fixture(t, false);
+  const execution = { ok: true, output: "preview", outputFull: "x".repeat(5000) + "ORIGINAL" + "y".repeat(5000) };
+  const options = { session, maxBytes: 1500 };
+  const parent = await deliverToolResult("agent_run", execution, options);
+  assert.match(parent.content, /original unavailable/);
+  const child = await deliverToolResult("agent_run", execution, { ...options, transient: true });
+  const evidenceId = /evidenceId=([a-f0-9]+)/.exec(child.content)?.[1];
+  assert.ok(evidenceId);
+  const page = await readToolEvidence(session, { evidenceId, offset: 4800 });
+  assert.ok(page.ok && "result" in page && page.result.content.includes("ORIGINAL"));
+  assert.equal((await readToolEvidence({ ...session, id: "sibling" }, { evidenceId })).ok, false);
+  assert.deepEqual(await fs.readdir(session.cwd), []);
+});
+
+test("a background handoff pages the full sidecar only for its own parent", async (t) => {
+  const { session } = await fixture(t);
+  const tasks = createAgentTaskStore({ cwd: session.cwd });
+  const id = "child-report";
+  await tasks.createTask({ id, parentSessionId: session.id, profile: "reviewer", status: "running" });
+  const full = await tasks.writeTaskOutput(id, "x".repeat(20000) + "MIDDLE_ERROR" + "y".repeat(20000));
+  const data = { output: full.preview, metadata: { outputPath: full.path, outputTruncated: full.truncated } };
+  await tasks.updateTask(id, data);
+  const wake = buildSubagentGroupWakePrompt({ tasks: [{ id, ...data }] });
+  assert.match(wake, /evidenceId=task:child-report/);
+  assert.doesNotMatch(wake, /MIDDLE_ERROR/);
+  const input = { evidenceId: "task:" + id, offset: 19990 };
+  const page = await readToolEvidence(session, input);
+  assert.ok(page.ok && "result" in page && page.result.content.includes("MIDDLE_ERROR"));
+  assert.equal((await readToolEvidence({ ...session, id: "different" }, input)).ok, false);
+});
+
+test("redaction preserves long uninterrupted output and masks adjacent email addresses", () => {
+  const line = "X".repeat(350_000);
+  assert.equal(redactPersistedText(line + "\n+sample.user-1@example.test/next"), line + "\n[email]/next");
+});
 
 test("reserve adapts to recent growth with 10-20 percent bounds", () => {
   assert.equal(reserveRatio([], 500000), 0.1);

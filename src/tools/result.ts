@@ -39,6 +39,10 @@ export function capToolResultText(
     };
   }
   const markerBytes = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
+  if (maxBytes < markerBytes) {
+    const content = utf8Prefix(text, maxBytes);
+    return { content, bytes: Buffer.byteLength(content), truncated: true };
+  }
   const keep = Math.max(0, maxBytes - markerBytes);
   const content = `${utf8Prefix(text, keep)}${TRUNCATION_MARKER}`;
   return {
