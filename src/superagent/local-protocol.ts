@@ -24,7 +24,7 @@ export type ControllerTaskReportDraft = { id: string; text: string };
 export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[]; before: number | null };
 export type TaskSummary = ProjectTask & { project?: string; modeLabel: string };
 export type TaskHistoryPage = { tasks: TaskSummary[]; before: string | null };
-export type ApprovalSummary = { id: string; taskId: string; project: string; tool: string; preview: string };
+export type ApprovalSummary = { kind?: "general-access"; id: string; taskId: string; project: string; tool: string; preview: string };
 export type TaskQuestion = { id: string; taskId: string; project: string; title: string; kind?: "concurrency"; request: Record<string, unknown> };
 export const START_CONCURRENT_TASK = "立即启动";
 export type DispatchReceipt = {
@@ -77,6 +77,7 @@ export type LocalSnapshot = {
   controllerUsage?: ControllerUsage;
   notices: string[];
   pendingApprovals: number;
+  generalFullAccessGranted?: boolean;
   approvals?: ApprovalSummary[];
   questions?: TaskQuestion[];
   activeTasks: number;

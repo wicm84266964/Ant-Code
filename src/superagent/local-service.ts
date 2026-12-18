@@ -87,6 +87,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
       controllerUsage: controller.usage,
       notices: notices.slice(),
       pendingApprovals: controller.listApprovals().length,
+      generalFullAccessGranted: controller.generalFullAccessGranted,
       approvals: controller.approvalSummaries(),
       questions: controller.questionSummaries(),
       activeTasks: controller.activeTasks,
@@ -222,6 +223,9 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "trust":
           if (!path.isAbsolute(value)) throw new Error("请提供项目绝对路径。");
           return controller.trustProject(await fs.realpath(value));
+        case "authorize-general":
+          if (value !== "full" && value !== "workspace") throw new Error("请选择完全访问或仅工作区。");
+          return controller.setGeneralAccess(value === "full", call.id, call.permissions);
         case "authorize-project": {
           const project = await controller.authorizeProject(value);
           if (projectOpening?.project.id === project.id) {

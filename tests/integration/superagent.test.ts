@@ -70,11 +70,11 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
         message.content = routineConclusion;
       }
     } else if (body.tool_choice === "none") {
-      assert.ok(toolNames.includes("dispatch_project_task"));
+      assert.ok(toolNames.includes("dispatch_task"));
       assert.equal(body.stream, true);
       const result = JSON.parse(body.messages.at(-2).content);
       message.content = result.error ?? `「${result.title}」可以开始了。编号 ${result.taskId}`;
-    } else if (toolNames.includes("dispatch_project_task")) {
+    } else if (toolNames.includes("dispatch_task")) {
       chatAffinity = String(request.headers["x-session-affinity"]);
       const toolResult = body.messages.at(-1);
       if (prompt === "快速检查的结论是什么" || prompt === "另一份长报告最后说了什么") {
@@ -373,7 +373,7 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
       response.end("data: [DONE]\n\n");
       return;
     }
-    if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
+    if (body.tools?.some((tool) => tool.function?.name === "dispatch_task")) {
       const count = (attempts.get(prompt) ?? 0) + 1;
       attempts.set(prompt, count);
       if (prompt === replyFailure || (prompt === recovered && retry)) {
@@ -470,7 +470,7 @@ test("three project clones can each run a child while other work queues", { time
     const tools = (body.tools ?? []).map((tool) => tool.function?.name);
     const prompt = JSON.stringify(body.messages.findLast((item) => item.role === "user")?.content);
     let message: Record<string, unknown> = { role: "assistant", content: "已完成验证。" };
-    if (tools.includes("dispatch_project_task")) {
+    if (tools.includes("dispatch_task")) {
       message = { role: "assistant", content: null, tool_calls: jobs.map(({ project, name }) =>
         dispatchTool(name, projectIds.get(project), `CLONE_WORK:${name}`, "subagent_test", name)) };
     } else if (tools.includes("agent_run") && body.messages.at(-1)?.role !== "tool") {
@@ -573,7 +573,7 @@ async function testQuickImageTool(currentModel: string) {
       assert.deepEqual(tools, []);
       assert.equal(JSON.parse(String(last?.content)).status, "starting");
       message.content = "我已经安排查看截图。";
-    } else if (tools.includes("dispatch_project_task") && last?.role === "user") {
+    } else if (tools.includes("dispatch_task") && last?.role === "user") {
       message = { role: "assistant", content: null, tool_calls: [dispatchTool("image-task", projectId, objective, "routine", "查看截图")] };
     } else if (tools.includes("read_image") && JSON.stringify(last).includes(imageUrl)) {
       message = { role: "assistant", content: analysis, tool_calls: [{ id: "files", type: "function", function: {
@@ -656,7 +656,7 @@ async function testQuickImageTool(currentModel: string) {
 }
 
 function dispatchTool(id: string, projectId: string | undefined, objective: string, delivery: string, title?: string) {
-  return { id, type: "function", function: { name: "dispatch_project_task", arguments: JSON.stringify({ projectId, objective, delivery, title, needsReply: id === "retry" }) } };
+  return { id, type: "function", function: { name: "dispatch_task", arguments: JSON.stringify({ projectId, objective, delivery, title, needsReply: id === "retry" }) } };
 }
 
 async function until(check: () => boolean) {

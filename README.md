@@ -202,6 +202,12 @@ Global SuperAgent terminal:
 ant-code
 ```
 
+You can ask for research, document work or a standalone program as soon as the controller opens. General tasks run in separate directories under the user configuration directory at `superagent/workspaces/<taskId>/`. Select a task in the terminal to inspect its files. Use **通用克隆体** in the overview to create a recurring assistant without registering a project. The selected project stays selected while general tasks run.
+
+The first general task in a writable terminal opens one authorization dialog. Choosing **授权** grants full access to current and future general tasks, including scheduled clones. They can read or write files outside the task directory, run commands and access the network. Choosing **仅工作区** keeps workspace permissions and automatically presents individual approval requests. **稍后** leaves the request pending in the overview. The choice is saved locally across restarts, independently of project authorization. Use `/authorize general workspace` to restore workspace permissions for subsequent tasks or `/authorize general` to grant full access. Explicit read-only mode takes precedence.
+
+To keep developing a deliverable as a project, ask the controller to make a project from the finished task. It copies the contents of `outputs/` into a new directory under `superagent/projects/` and opens it for normal project authorization. The original task retains its own copy.
+
 Open a project with `/project <directory>`. After the first project authorization,
 the controller selects quick or high-performance execution when dispatching
 project tasks. Closing the terminal leaves the local controller running.

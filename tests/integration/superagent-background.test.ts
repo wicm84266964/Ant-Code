@@ -47,6 +47,13 @@ test("SuperAgent exposes bounded task history pages for the overview and an indi
   await until(async () => Boolean(await fs.stat(path.join(directory, "endpoint.json")).catch(() => null)));
   const connection = await connectSuperagent(env);
   const snapshot = await connection.snapshot();
+  assert.equal(snapshot.generalFullAccessGranted, undefined);
+  const options = { cwd: root, id: randomUUID(), permissions: {} };
+  await assert.rejects(connection.call({ action: "authorize-general", value: "full", permissions: { readonly: true } }), /只读/);
+  await sendSuperagentInput(connection, "/authorize general", options);
+  assert.equal((await connection.snapshot()).generalFullAccessGranted, true);
+  await sendSuperagentInput(connection, "/authorize general workspace", options);
+  assert.equal((await connection.snapshot()).generalFullAccessGranted, false);
   const ids = (items: { id: string }[] = []) => items.map(({ id }) => id);
   const read = (before: string, id?: string) => connection.call<TaskHistoryPage>({ action: "task-history-page", value: before, id });
   assert.deepEqual(ids(snapshot.tasks), ids(tasks.slice(35).reverse()));
@@ -360,7 +367,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
       message.content = "";
     } else if (body.messages.at(-1).content?.startsWith?.("本轮操作已告一段落")) {
       assert.equal(body.tool_choice, "none");
-      assert.ok(body.tools.some(tool => tool.function.name === "dispatch_project_task"));
+      assert.ok(body.tools.some(tool => tool.function.name === "dispatch_task"));
       const result = JSON.parse(body.messages.at(-2).content);
       if (result.status === "starting") message.content = `「${result.title}」已交给分身处理。`;
       else if (result.status === "selection_required") {
@@ -368,7 +375,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
       } else if (result.status === "unregistered") message.content = `注册列表里已移除 ${result.project}。`;
       else if (result.project && result.authorizationRequired) message.content = `已经打开 ${result.project}，请在终端确认授权。`;
       else message.content = result.error;
-    } else if (body.tools?.some((tool) => tool.function?.name === "dispatch_project_task")) {
+    } else if (body.tools?.some((tool) => tool.function?.name === "dispatch_task")) {
       latestControllerModel = body.model;
       if (prompt === manageProjects) {
         assert.ok(body.tools.some((tool) => tool.function?.name === "unregister_project"));
@@ -411,7 +418,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
         await steerGate.promise;
         response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {
           tool_calls: [{ index: 0, id: "stale-task", type: "function", function: {
-            name: "dispatch_project_task", arguments: JSON.stringify({ title: "不应派发", objective: "旧指令", delivery: "routine" })
+            name: "dispatch_task", arguments: JSON.stringify({ title: "不应派发", objective: "旧指令", delivery: "routine" })
           } }]
         }, finish_reason: "tool_calls" }] })}\n\n`);
         response.end("data: [DONE]\n\n");
@@ -435,7 +442,7 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
         const projects = JSON.parse(projectState.split("\n已注册项目：").at(-1));
         message.tool_calls = [{
           id: "dispatch", type: "function", function: {
-            name: "dispatch_project_task",
+            name: "dispatch_task",
             arguments: JSON.stringify({ projectId: projects[0].id, title: "整理文件", objective: "整理文件", delivery: "routine", readonly: true })
           }
         }];
@@ -460,8 +467,8 @@ test("a detached SuperAgent survives closing its first terminal and only stops a
           || opened.fullAccessGranted !== true || opened.authorizationRequired
           ? "无法确认当前项目授权" : null;
         if (message.content === null) message.tool_calls = [{
-          id: "describe", type: "function", function: { name: "dispatch_project_task",
-            arguments: JSON.stringify({ title: "了解项目用途", objective: "阅读项目 README 说明用途", delivery: "routine", readonly: true }) }
+          id: "describe", type: "function", function: { name: "dispatch_task",
+            arguments: JSON.stringify({ scope: "project", title: "了解项目用途", objective: "阅读项目 README 说明用途", delivery: "routine", readonly: true }) }
         }];
       }
     } else if (JSON.stringify(prompt).includes("阅读项目 README")) {

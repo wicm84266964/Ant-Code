@@ -5,10 +5,14 @@ import { atomicWriteFile } from "../storage/durable-file.ts";
 import { nextCloneRun, type CloneSchedule } from "./clone-schedule.ts";
 import { resolveCloneRoute, type resolveDeliveryRoute } from "./routing.ts";
 
-export type ProjectRegistration = { id: string; name: string; cwd: string; fullAccessGranted?: boolean };
-export type ProjectClone = {
+export type ProjectRegistration = { id: string; name: string; cwd: string; fullAccessGranted?: boolean; sourceTaskId?: string };
+// Existing records have projectId and no scope. General work never enters the registry.
+export type TaskScope = { scope: "general"; projectId?: never } | { scope?: "project"; projectId: string };
+function taskScope(projectId: string | undefined): TaskScope {
+  return projectId === undefined ? { scope: "general" } : { scope: "project", projectId };
+}
+export type ProjectClone = TaskScope & {
   id: string;
-  projectId: string;
   name: string;
   duty: string;
   status: "active" | "paused" | "retired";
@@ -16,9 +20,8 @@ export type ProjectClone = {
   nextRunAt?: string;
 };
 type TaskStatus = "queued" | "running" | "completed" | "failed" | "interrupted";
-export type ProjectTask = {
+export type ProjectTask = TaskScope & {
   id: string;
-  projectId: string;
   title?: string;
   delivery?: ReturnType<typeof resolveDeliveryRoute>["delivery"];
   mode: "quick" | "high";
@@ -41,6 +44,7 @@ type State = {
   tasks: ProjectTask[];
   clones?: ProjectClone[];
   currentProjectId?: string;
+  generalFullAccessGranted?: boolean;
 };
 
 export class ProjectDirectoryError extends Error {}
@@ -99,7 +103,7 @@ export async function openSuperagentState(directory: string) {
       return state.projects.find((project) => project.id === task.projectId)
         ?? state.unregisteredProjects?.find((project) => project.id === task.projectId);
     },
-    async register(requestedPath: string): Promise<ProjectRegistration> {
+    async register(requestedPath: string, sourceTaskId?: string): Promise<ProjectRegistration> {
       const cwd = await resolveProjectDirectory(requestedPath);
       return mutate((snapshot) => {
         const existing = snapshot.projects.find((project) => sameRoot(project.cwd, cwd));
@@ -110,7 +114,7 @@ export async function openSuperagentState(directory: string) {
         if (snapshot.projects.some((project) => insideRoot(project.cwd, cwd) || insideRoot(cwd, project.cwd))) {
           throw new Error("项目根目录与已注册项目重叠。");
         }
-        const project = { id: randomUUID(), name: path.basename(cwd) || cwd, cwd };
+        const project = { id: randomUUID(), name: path.basename(cwd) || cwd, cwd, ...(sourceTaskId ? { sourceTaskId } : {}) };
         snapshot.projects.push(project);
         snapshot.currentProjectId = project.id;
         return project;
@@ -143,6 +147,14 @@ export async function openSuperagentState(directory: string) {
         return project;
       });
     },
+    get generalFullAccessGranted() { return state.generalFullAccessGranted; },
+    async setGeneralAccess(full: boolean, firstDecision: boolean) {
+      return mutate((snapshot) => {
+        if (firstDecision && snapshot.generalFullAccessGranted !== undefined) return false;
+        snapshot.generalFullAccessGranted = full;
+        return true;
+      });
+    },
     async grantFullAccess(projectId: string) {
       return mutate((snapshot) => {
         const project = snapshot.projects.find((item) => item.id === projectId);
@@ -151,13 +163,13 @@ export async function openSuperagentState(directory: string) {
         return project;
       });
     },
-    async createClone(projectId: string, name: string, duty: string, schedule?: CloneSchedule) {
+    async createClone(projectId: string | undefined, name: string, duty: string, schedule?: CloneSchedule) {
       return mutate((snapshot) => {
-        if (!snapshot.projects.some((project) => project.id === projectId)) throw new Error("请先注册项目。");
+        if (projectId !== undefined && !snapshot.projects.some((project) => project.id === projectId)) throw new Error("请先注册项目。");
         const clones = snapshot.clones ??= [];
         if (clones.some((clone) => clone.projectId === projectId && clone.name.toLowerCase() === name.toLowerCase() &&
-            clone.status !== "retired")) throw new Error("这个项目已有同名克隆体。");
-        const clone: ProjectClone = { id: randomUUID(), projectId, name, duty, status: "active", schedule,
+            clone.status !== "retired")) throw new Error(projectId ? "这个项目已有同名克隆体。" : "已有同名通用克隆体。");
+        const clone: ProjectClone = { id: randomUUID(), ...taskScope(projectId), name, duty, status: "active", schedule,
           nextRunAt: schedule ? nextCloneRun(schedule) : undefined };
         clones.push(clone);
         return { ...clone };
@@ -167,7 +179,7 @@ export async function openSuperagentState(directory: string) {
       return mutate((snapshot) => {
         const clone = snapshot.clones?.find((item) => item.id === id);
         if (!clone || clone.status === "retired") throw new Error("找不到可管理的克隆体。");
-        if (change.status === "active" && !snapshot.projects.some((project) => project.id === clone.projectId)) {
+        if (change.status === "active" && clone.scope !== "general" && !snapshot.projects.some((project) => project.id === clone.projectId)) {
           throw new Error("项目已取消注册。");
         }
         clone.status = change.status ?? clone.status;
@@ -191,14 +203,14 @@ export async function openSuperagentState(directory: string) {
         if (clone?.schedule && clone.status === "active" && clone.nextRunAt === dueAt) clone.nextRunAt = nextCloneRun(clone.schedule);
       });
     },
-    async createTask(projectId: string, title: string, route: Pick<ProjectTask, "delivery" | "mode" | "reason">, taskId: string = randomUUID(),
+    async createTask(projectId: string | undefined, title: string, route: Pick<ProjectTask, "delivery" | "mode" | "reason">, taskId: string = randomUUID(),
       cloneId?: string, dueAt?: string, queuedCloneInput?: string, worker?: ProjectTask["worker"]) {
       const task: ProjectTask = {
-        id: taskId, projectId, title, delivery: route.delivery, mode: route.mode, reason: route.reason,
+        id: taskId, ...taskScope(projectId), title, delivery: route.delivery, mode: route.mode, reason: route.reason,
         status: "queued", createdAt: new Date().toISOString(), cloneId, queuedCloneInput, worker, cloneTask: route.mode === "high"
       };
       return mutate((snapshot) => {
-        if (!snapshot.projects.some((project) => project.id === projectId)) throw new Error("项目已取消注册。");
+        if (projectId !== undefined && !snapshot.projects.some((project) => project.id === projectId)) throw new Error("项目已取消注册。");
         if (cloneId) {
           const clone = snapshot.clones?.find((item) => item.id === cloneId && item.projectId === projectId);
           if (clone?.status !== "active") throw new Error("该克隆体当前不接收任务。");
@@ -214,8 +226,8 @@ export async function openSuperagentState(directory: string) {
     async reopenTask(id: string, queuedCloneInput?: string) {
       return mutate((snapshot) => {
         const task = snapshot.tasks.find((item) => item.id === id);
-        if (!task?.sessionId || task.mode !== "high" || ["queued", "running"].includes(task.status)) {
-          throw new Error("只能续办已结束的克隆体任务。");
+        if (!task?.sessionId || (task.mode !== "high" && task.scope !== "general") || ["queued", "running"].includes(task.status)) {
+          throw new Error("只能续办已结束的通用任务或项目克隆体任务。");
         }
         task.status = "queued";
         task.queuedCloneInput = queuedCloneInput;

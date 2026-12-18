@@ -14,7 +14,7 @@ async function until(condition) {
   assert.ok(condition());
 }
 
-for (const scenario of ["any", "all", "stop-child", "guide-running"]) test("clone task control · " + scenario, async () => {
+for (const scenario of ["any", "all", "stop-child", "guide-running", "general"]) test("clone task control · " + scenario, async () => {
   const policy = scenario === "any" ? "any" : "all";
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-handoff-"));
   const cwd = path.join(root, "project"), directory = path.join(root, "controller");
@@ -30,10 +30,10 @@ for (const scenario of ["any", "all", "stop-child", "guide-running"]) test("clon
     const names = tools?.map(t => t.function.name) ?? [];
     const user = JSON.stringify(messages.findLast(m => m.role === "user")?.content);
     const message = { role: "assistant", content: "waiting" };
-    if (names.includes("dispatch_project_task") && user.includes("correct-now")) {
+    if (names.includes("dispatch_task") && user.includes("correct-now")) {
       message.tool_calls = [tool("guide", "control_project_task", { taskId: controller.listTasks()[0].id, action: "guide", guidance: "CHANGE-DIRECTION" })];
-    } else if (names.includes("dispatch_project_task")) {
-      message.tool_calls = [tool("start", "dispatch_project_task", { title: "pair", projectId, cloneId, resumeTaskId,
+    } else if (names.includes("dispatch_task")) {
+      message.tool_calls = [tool("start", "dispatch_task", { title: "pair", projectId, cloneId, resumeTaskId,
         objective: resumeTaskId ? "fix-review" : "run both", delivery: "code" })];
     } else if (names.includes("agent_run")) {
       requests.push({ raw, affinity: req.headers["x-session-affinity"] });
@@ -64,11 +64,18 @@ for (const scenario of ["any", "all", "stop-child", "guide-running"]) test("clon
   try {
     await trustWorkspace({ cwd, env });
     controller = await start();
-    projectId = (await controller.register(cwd)).id;
-    await controller.authorizeProject(projectId);
+    if (scenario !== "general") {
+      projectId = (await controller.register(cwd)).id;
+      await controller.authorizeProject(projectId);
+    }
     await controller.cloneAction({ action: "create", name: "维护", projectId, duty: "维护目录" }, {});
     cloneId = controller.listClones()[0].id;
     await controller.chat("run two");
+    if (scenario === "general") {
+      const request = controller.approvalSummaries()[0];
+      assert.equal(request.kind, "general-access");
+      assert.ok(await controller.setGeneralAccess(false, request.id));
+    }
     const current = () => controller.listTasks()[0];
     if (scenario === "guide-running") {
       await until(() => requests.length === 1);
@@ -115,6 +122,11 @@ for (const scenario of ["any", "all", "stop-child", "guide-running"]) test("clon
     await until(() => current().status === "completed");
     const original = current();
     assert.equal(original.worker.model, "mock-model");
+    if (scenario === "general") {
+      assert.equal(original.scope, "general");
+      assert.equal(controller.projects.length, 0);
+      assert.deepEqual(await controller.listChildTaskParents(), [original.id]);
+    }
     assert.match(requests.at(-1).raw, /EVIDENCE_A/);
     assert.match(requests.at(-1).raw, /EVIDENCE_B/);
     assert.equal(requests.length, 4);

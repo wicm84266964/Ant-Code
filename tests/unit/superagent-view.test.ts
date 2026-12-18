@@ -403,11 +403,12 @@ test("SuperAgent slash menu runs its commands and keeps replies below existing c
   }
 });
 
-test("the project sidebar creates and retires a persistent clone through explicit clicks", async () => {
+for (const general of [false, true]) test("create and retire a persistent clone in the " + (general ? "global" : "project") + " sidebar", async () => {
   const project = { id: "project-a", name: "资料项目", cwd: process.cwd(), fullAccessGranted: true };
   const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0,
-    stopping: false, projects: [project], currentProjectId: project.id, tasks: [], clones: [] };
-  const clone: CloneSummary = { id: "clone-a", projectId: project.id, name: "知识库维护", duty: "归档新笔记",
+    stopping: false, projects: general ? [] : [project], currentProjectId: general ? undefined : project.id, tasks: [], clones: [] };
+  const owner = general ? { scope: "general" as const } : { projectId: project.id };
+  const clone: CloneSummary = { id: "clone-a", ...owner, name: "知识库维护", duty: "归档新笔记",
     status: "active", running: 0, queued: 0 };
   const mutations: unknown[] = [];
   const terminal = renderController(state, async (call) => {
@@ -426,9 +427,12 @@ test("the project sidebar creates and retires a persistent clone through explici
     await until(() => terminal.frame.includes("[侧栏]") && !terminal.frame.includes("[总览]"));
     terminal.click("[侧栏]");
     await until(() => terminal.frame.includes("[总览]"));
-    terminal.click("项目");
-    await until(() => terminal.frame.includes("[克隆体]"));
-    terminal.click("[克隆体]");
+    if (general) terminal.click("[通用克隆体]");
+    else {
+      terminal.click("项目");
+      await until(() => terminal.frame.includes("[克隆体]"));
+      terminal.click("[克隆体]");
+    }
     await until(() => terminal.frame.includes("[＋ 新建克隆体]"));
     terminal.click("[＋ 新建克隆体]");
     await until(() => terminal.frame.includes("[下一步]"));
@@ -450,7 +454,7 @@ test("the project sidebar creates and retires a persistent clone through explici
     terminal.click("[确认回收]");
     await until(() => /知识库维护 +已回收/.test(terminal.frame));
     assert.deepEqual(mutations, [
-      { action: "create", projectId: project.id, name: clone.name, duty: clone.duty },
+      { action: "create", ...owner, name: clone.name, duty: clone.duty },
       { action: "retire", cloneId: clone.id }
     ]);
   } finally {
@@ -1152,6 +1156,45 @@ test("right-click from a clone run restores the clone detail and its scroll posi
   }
 });
 
+test("general authorization and tool approvals appear automatically, in order, without losing draft text", async () => {
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0,
+    activeTasks: 0, stopping: false, approvals: [] };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async request => {
+    calls.push(request);
+    state.approvals = state.approvals!.filter(item => item.id !== (request.id ?? request.value));
+    state.pendingApprovals = state.approvals.length;
+    return true;
+  });
+  try {
+    await until(() => terminal.frame.includes("主控就绪"));
+    terminal.stdin.write("保留输入");
+    await until(() => terminal.frame.includes("保留输入"));
+    state.activeTasks = 2;
+    state.pendingApprovals = 2;
+    state.approvals = [
+      { id: "general-t", kind: "general-access", project: "通用任务", taskId: "t", tool: "完全访问", preview: "包含后续定时任务" },
+      { id: "2", project: "alpha", taskId: "a", tool: "web_search", preview: "本次联网检索" }
+    ];
+    await until(() => terminal.frame.includes("授权通用任务完全访问？"));
+    assert.ok(terminal.frame.includes("[仅工作区]"));
+    assert.ok(terminal.frame.includes("包含后续定时任务"));
+    terminal.click("[授权]");
+    await until(() => terminal.frame.includes("本次联网检索"));
+    assert.deepEqual(calls, [{ action: "authorize-general", value: "full", id: "general-t", permissions: {} }]);
+    terminal.click("[允许]");
+    await until(() => terminal.frame.includes("保留输入"));
+    assert.deepEqual(calls[1], { action: "approve", value: "2" });
+    state.pendingApprovals = 1;
+    state.approvals = [{ id: "3", project: "通用任务", taskId: "t", tool: "read_file", preview: "从其他终端处理" }];
+    await until(() => terminal.frame.includes("从其他终端处理"));
+    state.pendingApprovals = 0;
+    state.approvals = [];
+    await until(() => terminal.frame.includes("保留输入"));
+    assert.equal(calls.length, 2);
+  } finally { terminal.app.unmount(); }
+});
+
 test("terminal selects a project task, copies only dragged text, and confirms shutdown", { timeout: 10000 }, async (t) => {
   enableTestColor(t, 3);
   let copied = "";
@@ -1198,6 +1241,8 @@ test("terminal selects a project task, copies only dragged text, and confirms sh
   const { app, stdin, point, click } = terminal;
   const exited = app.waitUntilExit();
   try {
+    await until(() => terminal.frame.includes("审批参数详情"));
+    terminal.click("[稍后]");
     await until(() => terminal.frame.includes("[关闭后台]") && terminal.frame.includes("上次的对话"));
     assert.ok(point("待你处理").y < point("在途任务 2").y);
     assert.equal(point("待审批", "alpha").x, point("排队中").x);

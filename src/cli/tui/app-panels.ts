@@ -1065,6 +1065,34 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   const remoteQuestions = s.controller?.snapshot.questions;
   const answerRemoteQuestion = s.controller?.answerQuestion;
   const shownConcurrencyQuestions = useRef(new Set<string>());
+  const shownApprovals = useRef(new Set<string>());
+  const remoteApprovals = s.controller?.snapshot.approvals;
+  const reader = commandPanel?.controllerReader;
+  const approvalId = reader?.kind === "approval" ? reader.id : undefined;
+  const nextApproval = remoteApprovals?.find(item => !shownApprovals.current.has(item.id)
+    && !(item.kind === "general-access" && props.superagent?.permissions.readonly));
+
+  useEffect(() => {
+    const shown = shownApprovals.current;
+    for (const id of shown) {
+      if (!remoteApprovals?.some(item => item.id === id)) shown.delete(id);
+    }
+    if (approvalId) {
+      if (!remoteApprovals?.some(item => item.id === approvalId)) {
+        setCommandPanel(commandPanel?.returnTo?.panel ?? null);
+        setCommandPanelOffset(commandPanel?.returnTo?.offset ?? 0);
+      } else shown.add(approvalId);
+      return;
+    }
+    if (!nextApproval || !startupConfirmed || !trusted || mode !== "input" || pendingQuestion || pendingApproval ||
+        modelPickerOpen || s.controller?.snapshot.projectOpening || (commandPanel && (!reader || commandPanel.dialog))) return;
+    shown.add(nextApproval.id);
+    const returnTo = commandPanel ? { panel: commandPanel, offset: commandPanelOffset } : undefined;
+    setCommandPanelOffset(0);
+    void s.controller?.select("controller-approval", nextApproval.id, returnTo);
+  }, [approvalId, remoteApprovals, commandPanel, commandPanelOffset, nextApproval, startupConfirmed, trusted, mode,
+    pendingQuestion, pendingApproval, modelPickerOpen, reader, s.controller, setCommandPanel, setCommandPanelOffset]);
+
   const openRemoteQuestion = useCallback((question: NonNullable<typeof remoteQuestions>[number]) => {
     if (!answerRemoteQuestion) return;
     const prompt = normalizeQuestionPrompt(question.request);
@@ -1092,13 +1120,13 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     for (const id of shown) {
       if (!remoteQuestions?.some((question) => question.id === id)) shown.delete(id);
     }
-    if (!startupConfirmed || !trusted || mode !== "input" || pendingQuestion || pendingApproval || commandPanel) return;
+    if (!startupConfirmed || !trusted || mode !== "input" || pendingQuestion || pendingApproval || commandPanel || nextApproval) return;
     const question = remoteQuestions?.find((item) => item.kind === "concurrency" && !shown.has(item.id));
     if (question) {
       shown.add(question.id);
       openRemoteQuestion(question);
     }
-  }, [startupConfirmed, trusted, mode, pendingQuestion, pendingApproval, commandPanel, remoteQuestions, openRemoteQuestion]);
+  }, [startupConfirmed, trusted, mode, pendingQuestion, pendingApproval, commandPanel, remoteQuestions, openRemoteQuestion, nextApproval]);
 
   function openCloneInput(id: string, action: string) {
     const controller = s.controller;
@@ -1117,12 +1145,12 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
         guidance => void controller.control({ action: reopen ? "reopen" : "guide", taskId: id, guidance }));
     } else if (action === "controller-clone-new") {
       const project = controller.snapshot.projects?.find((project) => project.id === id);
-      if (!project) return;
-      const nameStep = (error = "") => ask("新建克隆体 · " + project.name, error || "名称", "下一步", (name) => {
+      if (!project && id !== "general") return;
+      const nameStep = (error = "") => ask("新建克隆体 · " + (project?.name ?? "通用"), error || "名称", "下一步", (name) => {
         if (!name || [...name].length > 40 || /[\r\n\t]/u.test(name)) return nameStep("名称须为 1 至 40 个字");
         const dutyStep = (error = "", text = "") => ask("新建克隆体 · " + name, error || "职责", "创建", (duty) => {
           if (!duty || duty.length > 2000) return dutyStep("职责须为 1 至 2000 个字符", duty);
-          void controller.mutateClone({ action: "create", projectId: id, name, duty });
+          void controller.mutateClone({ action: "create", ...(project ? { projectId: id } : { scope: "general" }), name, duty });
         }, text);
         dutyStep();
       });

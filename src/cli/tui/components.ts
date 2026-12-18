@@ -1006,7 +1006,8 @@ export function CommandPanel({ panel, footerStatus, offset = 0, visibleRows = 12
     const left = marginLeft + 3;
     const bodyTop = marginTop + (centered ? 3 : 4);
     const toolbarRow = centered ? bodyTop + visible.length : 3;
-    const close = panel.dialog === "confirm" && panel.actions?.length ? "[取消]" : "[返回]";
+    const close = panel.controllerReader?.kind === "approval" ? "[稍后]"
+      : panel.dialog === "confirm" && panel.actions?.length ? "[取消]" : "[返回]";
     const color = panel.dialog === "confirm" ? themeColor(theme, "warning", "yellow")
       : superagent ? themeColor(theme, "conversation", "white") : themedPanelKindColor(theme, panel.kind ?? "");
     const scrollBar = scrollBarGeometry({ firstRow, totalRows }, visible.length);
