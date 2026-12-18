@@ -4,6 +4,10 @@
 
 ## 2.2.2 - 2026-12-18
 
+北京时间 11:46:04 发布稳定版 [v2.2.2](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.2)。[PR #130](https://github.com/wicm84266964/Ant-Code/pull/130) 合并后，标签指向 `7beaa1e89feefd1e82985ad8682ab2372928d0b7`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/50218584780)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/50219175376) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/50219602652) 均通过。
+
+Windows 单元与集成测试 1,719 项通过，无跳过。Linux 主分支同套件 1,710 项通过、9 项跳过。两端 Dashboard 浏览器测试均为 49 项通过，无跳过。
+
 - 打开 SuperAgent 就能派发通用任务，支持并行执行、接续、独立工作目录和长期定时克隆体。已选项目保持不变。
 - 首次通用任务授权和工具审批自动弹出。选择「授权」后，后续通用任务及定时克隆体可完全访问本机文件、命令和网络。可用 `/authorize general workspace` 恢复工作区权限。显式只读启动优先。
 - 要继续开发已完成的通用任务时，可让主控将 `outputs` 复制为独立项目，原任务保留，新项目单独授权。
