@@ -24,7 +24,7 @@ test("project clones keep their progress and queue, run a due schedule, and reti
     const { messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (messages.at(-1)?.content?.startsWith?.("【项目状态资料】")) messages.pop();
     const prompt = messages.filter(({ role }) => role === "user").at(-1)?.content;
-    const main = tools?.some(({ function: tool }) => tool.name === "manage_project_clone");
+    const main = tools?.some(({ function: tool }) => tool.name === "manage_clone");
     let message: Record<string, unknown> = { role: "assistant", content: "已核验条目，接续位置是 catalog-7。" };
     let reason = "stop";
     if (messages[0].content.includes("现在是任务完成回执")) {
@@ -33,8 +33,8 @@ test("project clones keep their progress and queue, run a due schedule, and reti
       const retire = prompt === "回收知识库维护克隆体";
       reason = "tool_calls";
       message = { role: "assistant", content: null, tool_calls: [{ id: "manage", type: "function", function: {
-        name: "manage_project_clone", arguments: JSON.stringify(retire ? { action: "retire", cloneId } :
-          { action: "create", name: "知识库维护", duty: "核对知识库目录" })
+        name: "manage_clone", arguments: JSON.stringify(retire ? { action: "retire", cloneId } :
+          { action: "create", scope: "project", name: "知识库维护", duty: "核对知识库目录" })
       } }] };
     } else if (main) {
       const result = JSON.parse(messages.at(-1).content);
@@ -178,7 +178,7 @@ test("immediate requests use free slots and each confirmed excess start is bound
     if (receiptRound) messages.pop();
     const prompt = messages.filter(({ role }) => role === "user").at(-1)?.content;
     const previous = messages.at(-1);
-    const task = (title: string, startImmediately = false) => ["dispatch_project_task", { projectId, title,
+    const task = (title: string, startImmediately = false) => ["dispatch_task", { projectId, title,
       objective: title, delivery: "routine", startImmediately }] as const;
     const namedCancellation = !receiptRound && prompt === "取消排队的紧急五"
       ? previous.role === "tool"

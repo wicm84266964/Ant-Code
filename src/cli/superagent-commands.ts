@@ -112,7 +112,12 @@ export async function sendSuperagentInput(
     }
     case "/authorize": {
       if (options.permissions.readonly) throw new Error("只读模式下无法授权。");
-      if (!argument) throw new Error("请提供待授权项目 ID。");
+      if (argument === "general" || argument === "general workspace") {
+        const full = argument === "general";
+        await connection.call({ action: "authorize-general", value: full ? "full" : "workspace", permissions: options.permissions });
+        return full ? "通用任务已授权完全访问。" : "通用任务已恢复工作区权限。";
+      }
+      if (!argument) throw new Error("请提供项目 ID，或用 /authorize general 授权通用任务。");
       const project = await connection.call<ProjectRegistration>({ action: "authorize-project", value: argument });
       return `已授权 ${project.name} 完全访问。`;
     }

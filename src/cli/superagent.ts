@@ -42,7 +42,10 @@ export async function runSuperagentCli(options: {
         const text = await sendSuperagentInput(connection, input, { ...options, permissions, id });
         if (text) console.log(stripVTControlCharacters(text));
         if (!input.startsWith("/")) {
-          const { projectOpening } = await connection.snapshot(AbortSignal.timeout(2000));
+          const { projectOpening, approvals } = await connection.snapshot(AbortSignal.timeout(2000));
+          if (approvals?.some(item => item.kind === "general-access")) {
+            console.log("通用任务首次授权 · 完全访问 /authorize general  ·  仅工作区 /authorize general workspace");
+          }
           if (projectOpening?.turnId === id) console.log(stripVTControlCharacters(projectOpenedText(projectOpening.project)));
         }
       } catch (error) {

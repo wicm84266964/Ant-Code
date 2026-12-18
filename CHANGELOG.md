@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.2.2 - 2026-12-18
+
+- 打开 SuperAgent 就能派发通用任务，支持并行执行、接续、独立工作目录和长期定时克隆体。已选项目保持不变。
+- 首次通用任务授权和工具审批自动弹出。选择「授权」后，后续通用任务及定时克隆体可完全访问本机文件、命令和网络。可用 `/authorize general workspace` 恢复工作区权限。显式只读启动优先。
+- 要继续开发已完成的通用任务时，可让主控将 `outputs` 复制为独立项目，原任务保留，新项目单独授权。
+- 升级请使用 Node.js 24 运行 `npm ci`，等在途任务完成后选择「关闭后台」，再启动 `ant-code`。
+
+[2.2.2 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.2.2/docs/releases/2.2.2-superagent-general-tasks_zh.md)
+
 ## 2.2.1 - 2026-12-17
 
 北京时间 14:51:12 发布稳定版 [v2.2.1](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.1)。[PR #128](https://github.com/wicm84266964/Ant-Code/pull/128) 合并后，标签指向 `3e402e49e63e2f8aca7ed2b41f2f334eb80692ea`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49994316979)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/49994890389) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/49995493214) 均通过。

@@ -282,12 +282,14 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     const error = detailError?.taskId === detailTaskId ? detailError?.message : undefined;
     const child = taskDetail?.children?.find((item) => item.id === reader.id);
     const approval = snapshot?.approvals?.find((item) => item.id === reader.id);
+    const generalAccess = approval?.kind === "general-access";
+    const approvalTask = approval && snapshot?.tasks?.find(item => item.id === approval.taskId)?.title;
     const file = files?.find((item) => item.path === reader.id);
     const task = snapshot?.tasks?.find((item) => item.id === reader.id);
     const title = reader.kind === "child" ? child?.title || child?.profile || "子智能体详情"
-      : reader.kind === "approval" ? "审批详情" : reader.kind === "file" ? "文件路径" : task?.title ?? taskDetail?.task.title ?? task?.project ?? "分身详情";
+      : reader.kind === "approval" ? (generalAccess ? "授权通用任务完全访问？" : "审批详情") : reader.kind === "file" ? "文件路径" : task?.title ?? taskDetail?.task.title ?? task?.project ?? "分身详情";
     const text = reader.kind === "child" ? (child ? [agentTaskStatusLabel(child.status), "模型 · " + (child.model || "未记录")] : [taskDetail ? "没有已保存的子智能体详情" : "正在读取子智能体…"])
-      : reader.kind === "approval" ? [approval?.preview ?? "该审批已处理。"]
+      : reader.kind === "approval" ? [approvalTask, approval?.preview ?? "该审批已处理。"]
         : reader.kind === "file" ? [file?.path ?? "该文件已不可用。"]
           : taskDetail ? [executionStatus(taskDetail.task), "模型 · " + ([taskDetail.task.worker?.provider, taskDetail.task.worker?.model, taskDetail.task.worker?.effort].filter(Boolean).join(" · ") || "未记录"), taskDetail.task.reason] : ["正在读取任务…"];
     const output = reader.kind === "child" ? child?.output : reader.kind === "task" ? taskDetail?.output : undefined;
@@ -303,7 +305,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       }
       if (parent.status === "running" || parent.status === "queued") {
         if (parent.control !== "stopping") actions.push({ label: "[停止任务]", kind: "controller-halt", value });
-      } else if (parent.mode === "high" && parent.sessionId && !options?.permissions.readonly && !taskDetail?.archiveOnly) {
+      } else if ((parent.mode === "high" || parent.scope === "general") && parent.sessionId && !options?.permissions.readonly && !taskDetail?.archiveOnly) {
         actions.push({ label: "[接续任务]", kind: "controller-reopen", value });
       }
     } else if (reader.kind === "child" && child?.stoppable) {
@@ -342,7 +344,10 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
           markdown: { streaming: status === "running" || status === "queued" }
         })] : [])
       ],
-      actions: approval && reader.kind === "approval" ? [
+      actions: approval && reader.kind === "approval" ? generalAccess ? [
+        { label: "[仅工作区]", kind: "controller-decision", value: "workspace" },
+        { label: "[授权]", kind: "controller-decision", value: "full" }
+      ] : [
         { label: "[拒绝]", kind: "controller-decision", value: "deny" },
         { label: "[允许]", kind: "controller-decision", value: "approve" }
       ] : actions.length ? actions : undefined
@@ -422,14 +427,18 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const rows = title ? [line(title, false, undefined, { bold: true })] : [];
   const section = (label: string) => line(label, true, undefined, { bold: true, sidebarDivider: true });
   const cloneProject = projects.find((item) => item.id === cloneProjectId);
+  const generalClones = cloneProjectId === "general";
+  const generalLink = line("[通用克隆体]", false, "cyan", target("controller-clones", "general"));
   const pinned = tab === "overview"
     ? [
       ...(currentProject ? [line("当前项目  " + currentProject.name, false, undefined, { ...target("controller-tab", "projects"), bold: true })] : []),
+      ...(snapshot.clones ? [generalLink] : []),
       ...(snapshot.tasksBefore ? [line("[更早]  任务历史", false, "cyan", target("controller-task-history", snapshot.tasksBefore))] : []),
     ]
-    : tab === "clones" && cloneProject ? [
-      line("[项目] " + cloneProject.name, false, undefined, target("controller-tab", "projects")),
-      ...(!options.permissions.readonly ? [line("[＋ 新建克隆体]", false, "cyan", target("controller-clone-new", cloneProject.id))] : [])
+    : tab === "clones" && (generalClones || cloneProject) ? [
+      generalClones ? line("[总览] 通用克隆体", false, undefined, target("controller-tab", "overview"))
+        : line("[项目] " + cloneProject?.name, false, undefined, target("controller-tab", "projects")),
+      ...(!options.permissions.readonly ? [line("[＋ 新建克隆体]", false, "cyan", target("controller-clone-new", cloneProjectId))] : [])
     ] : [];
   const appendChildren = () => {
     const children = detail?.children ?? [];
@@ -450,7 +459,10 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     })));
     if (active.length) rows.push(section("在途任务 " + active.length));
     rows.push(...(active.length ? taskRows(active) : [line("暂无在途任务", true)]));
-    if (recent.length) rows.push(section("近期任务"), ...taskRows(recent, false));
+    const general = recent.filter(item => item.scope === "general");
+    const projectTasks = recent.filter(item => item.scope !== "general");
+    if (general.length) rows.push(section("通用任务"), ...taskRows(general, false));
+    if (projectTasks.length) rows.push(section(general.length ? "近期项目任务" : "近期任务"), ...taskRows(projectTasks, false));
   } else if (tab === "projects") {
     for (const project of projects) {
       const current = project.id === currentProject?.id;
@@ -461,9 +473,10 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       if (current && snapshot.clones) rows.push(line("    [克隆体]", false, "cyan", target("controller-clones", project.id)));
       rows.push(line("    [取消注册]", true, undefined, target("controller-remove-project", project.id)));
     }
+    if (snapshot.clones) rows.push(generalLink);
     if (!projects.length) rows.push(line("暂无项目", true));
   } else if (tab === "clones") {
-    const projectClones = clones.filter((clone) => clone.projectId === cloneProjectId);
+    const projectClones = clones.filter((clone) => generalClones ? clone.scope === "general" : clone.projectId === cloneProjectId);
     for (const clone of projectClones.slice().sort((a, b) => Number(a.status === "retired") - Number(b.status === "retired"))) {
       rows.push(line(clone.name, false, undefined, { ...target("controller-clone-detail", clone.id),
         sidebarStatus: { label: cloneStatus(clone), color: clone.status !== "active" ? "dim" : clone.running ? "running" : clone.queued ? "warning" : "dim" } }));
@@ -471,7 +484,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     if (!projectClones.length) rows.push(line("暂无克隆体", true));
   } else if (tab === "approvals") {
     rows.push(...(snapshot.approvals?.length ? snapshot.approvals.map((item) =>
-      line(`#${item.id} ${item.project} · ${item.tool}`, false, undefined, target("controller-approval", item.id)))
+      line(item.kind === "general-access" ? "通用任务 · 完全访问" : `#${item.id} ${item.project} · ${item.tool}`, false, undefined, target("controller-approval", item.id)))
       : [line(snapshot.pendingApprovals ? "审批详情暂不可用" : "暂无待审批", true)]));
   } else if (tab === "activity") {
     if (selectedTask) rows.push(...taskRows([selectedTask]), line(selectedTask.cloneId || selectedTask.cloneTask ? "[查看任务详情]" : "[查看分身详情]", false, undefined, target("controller-reader", taskId)));
@@ -526,7 +539,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
 
   function backSidebar() {
     if (showingTask) selectTask("");
-    else if (tab === "clones") changeTab("projects", true);
+    else if (tab === "clones") changeTab(generalClones ? "overview" : "projects", true);
     else if (tab !== "overview") changeTab("overview", true);
     else return false;
     return true;
@@ -682,15 +695,20 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
         updatePanel((panel) => panel?.actions?.some((item) => item.kind === kind && item.value === id) ? null : panel);
         notify("已授权 " + project.name + " 完全访问", "success");
       } else if (kind === "controller-decision" && reader?.kind === "approval") {
-        const accepted = await connection.call<boolean>({ action: id, value: reader.id }, AbortSignal.timeout(5000));
-        if (accepted) patchSnapshot((current) => withResolvedApproval(current, reader.id));
-        updatePanel((panel) => panel?.controllerReader?.id === reader.id && panel.controllerReader.kind === "approval" ? null : panel);
-        notify(accepted ? (id === "approve" ? "已批准，任务继续" : "已拒绝，决定已返回任务") : "该审批已处理或取消", accepted && id === "approve" ? "success" : "dim");
+        const general = snapshot?.approvals?.find(item => item.id === reader.id)?.kind === "general-access";
+        if (general ? id !== "full" && id !== "workspace" : id !== "approve" && id !== "deny") return;
+        const accepted = await connection.call<boolean>(general
+          ? { action: "authorize-general", id: reader.id, value: id, permissions: options?.permissions }
+          : { action: id, value: reader.id }, AbortSignal.timeout(5000));
+        patchSnapshot((current) => withResolvedApproval(current, reader.id));
+        const message = general ? (id === "full" ? "通用任务已授权完全访问" : "通用任务使用工作区权限")
+          : id === "approve" ? "已批准，任务继续" : "已拒绝，决定已返回任务";
+        notify(accepted ? message : "该审批已处理或取消", accepted && id !== "deny" ? "success" : "dim");
       } else {
         const readers = { "controller-reader": "task", "controller-child": "child", "controller-file": "file", "controller-approval": "approval" } as const;
         const readerKind = readers[kind as keyof typeof readers];
         if (readerKind) updatePanel({
-          ...controllerReaderPanel({ kind: readerKind, id }),
+          ...controllerReaderPanel({ kind: readerKind, id }), returnTo,
           title: "正在读取…", lines: []
         });
       }
@@ -710,7 +728,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     readTaskHistoryPage(before: string, cloneId?: string) {
       return connection.call<TaskHistoryPage>({ action: "task-history-page", value: before, id: cloneId }, AbortSignal.timeout(5000));
     },
-    sidebar: { view: tab === "clones" ? "projects" : tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select, backSidebar,
+    sidebar: { view: tab === "clones" ? (generalClones ? "overview" : "projects") : tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select, backSidebar,
     mutateClone, runClone, control,
     async loadModels(effortPicker = false) {
       if (effortPicker) {

@@ -22,8 +22,8 @@ test("real dispatch, report and manual compaction use their own configured model
     calls.push({ model, affinity: String(req.headers["x-session-affinity"]), body });
     const dispatch = model === "main" && messages.at(-1).content === "派发";
     const message = dispatch ? { role: "assistant", content: null, tool_calls: [{
-      id: "run", type: "function", function: { name: "dispatch_project_task",
-        arguments: JSON.stringify({ objective: "核验", title: "核验", delivery: "routine", readonly: true }) }
+      id: "run", type: "function", function: { name: "dispatch_task",
+        arguments: JSON.stringify({ scope: "project", objective: "核验", title: "核验", delivery: "routine", readonly: true }) }
     }] } : { role: "assistant", content: model + " 完成" };
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ model, choices: [{ message, finish_reason: dispatch ? "tool_calls" : "stop" }],
