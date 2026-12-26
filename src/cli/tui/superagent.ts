@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { redactText } from "../../core/events.ts";
 import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
-import { STATE_HEARTBEAT_MS, TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerEfforts, type ControllerModelCatalog, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskCommand, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
+import { STATE_HEARTBEAT_MS, TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerEfforts, type ControllerModelCatalog, type ControllerModelRefresh, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskCommand, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
 import { sendSuperagentInput } from "../superagent-commands.ts";
 import { agentTaskStatusLabel } from "./activity.ts";
@@ -752,7 +752,24 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     loadRoleModels() {
       return connection.call<ControllerModelCatalog>({ action: "models", value: "role" }, AbortSignal.timeout(5000));
     },
-    async loadModels(effortPicker = false) {
+    async refreshModels() {
+      const action = "refresh-models";
+      if (pendingActions.current.has(action)) return;
+      const progress = "正在刷新当前渠道的模型…";
+      pendingActions.current.set(action, progress);
+      setPendingActionStatus(progress);
+      setFeedback(undefined);
+      try {
+        const result = await connection.call<ControllerModelRefresh | string>(
+          { action, value: "picker", permissions: options.permissions }, AbortSignal.timeout(30000));
+        // Older services return only the human-readable receipt.
+        return typeof result === "string" ? { message: result, providerId: snapshot.modelProviderId ?? "", addedIds: [] } : result;
+      } finally {
+        pendingActions.current.delete(action);
+        setPendingActionStatus(Array.from(pendingActions.current.values()).at(-1) ?? "");
+      }
+    },
+    async loadModels(effortPicker = false, refreshed?: ControllerModelRefresh) {
       if (effortPicker) {
         const { current, levels } = await connection.call<ControllerEfforts>({ action: "efforts" }, AbortSignal.timeout(5000));
         const catalog: ControllerModelCatalog = {
@@ -763,6 +780,11 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
         return catalog;
       }
       const catalog = await connection.call<ControllerModelCatalog>({ action: "models" }, AbortSignal.timeout(5000));
+      if (refreshed?.addedIds.length) {
+        const added = new Set(refreshed.addedIds);
+        catalog.models = catalog.models.map(model => model.provider?.id === refreshed.providerId && added.has(model.id)
+          ? { ...model, newlyAdded: true } : model);
+      }
       setModelCatalog(catalog);
       return catalog;
     },

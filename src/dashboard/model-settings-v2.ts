@@ -445,9 +445,9 @@ export async function appendV2ProviderModels(options: {
 }) {
   return withModelSettingsMutationLock(options, async () => {
     const context = await mutationContext(options);
-    const { document, added } = appendProviderModels(context.snapshot.data, options.providerId, options.models);
-    if (added) await writeSettingsWithCredential({ ...context, document, expectedCredentialsRevision: options.expectedCredentialsRevision });
-    return added;
+    const { document, addedIds } = appendProviderModels(context.snapshot.data, options.providerId, options.models);
+    if (addedIds.length) await writeSettingsWithCredential({ ...context, document, expectedCredentialsRevision: options.expectedCredentialsRevision });
+    return addedIds;
   });
 }
 

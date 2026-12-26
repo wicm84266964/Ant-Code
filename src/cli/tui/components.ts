@@ -970,10 +970,12 @@ export function ModelPicker({ effortPicker, models, currentModel, currentModelPr
   const itemBudget = Math.max(1, rowBudget - 4);
   const start = Math.min(Math.max(0, index - Math.max(0, itemBudget - 2)), Math.max(0, list.length - itemBudget));
   const visible = list.slice(start, start + itemBudget);
+  const channels = superagent && list.some(model => model.provider?.id !== list[0].provider?.id);
+  const hint = channels ? "←→ 渠道  ↑↓ 模型  Enter 切换  Esc 关闭" : "Enter 切换 | Esc 关闭";
   return h(Box, { flexDirection: "column", width, height: rowBudget, flexShrink: 0, borderStyle: "round", borderColor: themeColor(theme, "model", "green"), paddingX: 1 },
     h(Box, { justifyContent: "space-between" },
       h(Text, { color: themeColor(theme, "model", "green"), wrap: "truncate" }, effortPicker ? "选择模型思考档位" : "选择模型"),
-      h(Text, { ...secondaryTextStyle(theme, superagent), wrap: "truncate" }, "Enter 切换 | Esc 关闭")
+      h(Text, { ...secondaryTextStyle(theme, superagent), wrap: "truncate" }, hint)
     ),
     ...visible.map((model, itemIndex) => {
       const absoluteIndex = start + itemIndex;
@@ -987,7 +989,7 @@ export function ModelPicker({ effortPicker, models, currentModel, currentModelPr
         wrap: "truncate",
         ...(focused || active ? { color: themeColor(theme, focused ? "selection" : "identity", focused ? "green" : "cyan") }
           : secondaryTextStyle(theme, superagent))
-      }, effortPicker ? marker + " " + model.id : `${marker} ${model.provider ? model.provider.label + " · " : ""}${model.id}${thinking}${context} - ${model.description}`);
+      }, effortPicker ? marker + " " + model.id : `${marker} ${model.provider ? model.provider.label + " · " : ""}${model.id}${model.newlyAdded ? " · 新增" : ""}${thinking}${context} - ${model.description}`);
     }),
     !superagent && h(Text, { dimColor: true }, "  模型是本地网关别名；原始 thinking 默认隐藏，可用 /thinking 展开，随本地 transcript 保存。")
   );

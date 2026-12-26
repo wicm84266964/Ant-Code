@@ -221,6 +221,11 @@ export async function createSuperagent(options: Options) {
   let { prefs } = await store.read();
   let ledger = createUsageLedger();
   let compacting = false;
+  function setCompacting(value: boolean) {
+    if (compacting === value) return;
+    compacting = value;
+    options.onUpdate?.();
+  }
   let config = await readSettings();
   let invalidStartup = false;
   const startup = prefs.startup ?? targetOf(config);
@@ -1408,13 +1413,14 @@ export async function createSuperagent(options: Options) {
     get model() { return config.modelAlias; },
     get modelProviderId() { return config.configV2?.enabled ? activeGatewayProfileId(config) : undefined; },
     get usage() {
+      if (compacting) return { ...controllerUsage, compacting: true };
       const compaction = history.summary?.details;
       return compaction ? { ...controllerUsage, compaction } : controllerUsage;
     },
     async compact(focus: string, signal: AbortSignal) {
       if (activeChats || compacting) throw new Error("请先结束当前主控回复或压缩。");
-      compacting = true;
       try {
+        setCompacting(true);
         const source = await refreshConfig();
         const budget = budgetFor(source);
         const previous = history.summary;
@@ -1424,9 +1430,8 @@ export async function createSuperagent(options: Options) {
           onCompactionSaveError: () => options.notify("压缩未能保存。") });
         if (history.summary === previous) return "暂无可进一步压缩的历史。";
         controllerUsage = { ...controllerUsage, promptTokens: budget.measure([system, ...recent]).tokens };
-        options.onUpdate?.();
         return "已保留原始历史 · " + history.summary?.details;
-      } finally { compacting = false; }
+      } finally { setCompacting(false); }
     },
     usageReport() { return ledger.format(); },
     async preference(kind: string, value: string, readonly = false) {
@@ -1542,12 +1547,12 @@ export async function createSuperagent(options: Options) {
       }, {});
       if (!result.ok || !result.models?.length) throw new Error(result.error || "没有读到可调用模型。");
       const revisions = settings.configV2?.revisions as Record<string, string>;
-      const added = await appendV2ProviderModels({
+      const addedIds = await appendV2ProviderModels({
         cwd: options.directory, env: options.env, scope, providerId,
         expectedRevision: revisions[scope], expectedCredentialsRevision: revisions.credentials,
         models: result.models.map(catalogModelFromProbe)
       });
-      return "已刷新「" + (profile.label || providerId) + "」，新增 " + added + " 个模型。用 /model 查看。";
+      return { providerId, addedIds, message: `已刷新「${profile.label || providerId}」，新增 ${addedIds.length} 个模型。` };
     },
     async modelCatalog(forRoles = false): Promise<ControllerModelCatalog> {
       const configured = await readSettings();
@@ -1794,7 +1799,9 @@ export async function createSuperagent(options: Options) {
         const prepareHistory = async () => {
           const previous = history.summary;
           const recent = await prepareControllerHistory({ history, ...compression, budget, system, turn, signal,
-            onCompactionSaveError: () => options.notify("本轮上下文已压缩，但摘要未能保存。") });
+            onCompactionStart: () => setCompacting(true),
+            onCompactionSaveError: () => options.notify("本轮上下文已压缩，但摘要未能保存。") })
+            .finally(() => setCompacting(false));
           // Compaction can cover the last project snapshot. Rebind it at the next turn boundary.
           if (previous !== history.summary && lastState &&
               !recent.some(row => row.content === lastState) && !turn.some(row => row.content === lastState)) {

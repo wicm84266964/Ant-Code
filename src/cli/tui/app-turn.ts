@@ -482,16 +482,26 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       }
       return;
     }
-    if (s.controller && controllerCommand && /^(model|effort)$/i.test(controllerCommand.name) && controllerCommand.args.length === 0) {
+    const refresh = controllerCommand?.name.toLowerCase() === "model" && controllerCommand.args.length === 1
+      && controllerCommand.args[0].toLowerCase() === "refresh";
+    if (s.controller && controllerCommand && (refresh || (/^(model|effort)$/i.test(controllerCommand.name) && !controllerCommand.args.length))) {
       const effort = controllerCommand.name.toLowerCase() === "effort";
-      const { current, currentProvider, models } = await s.controller.loadModels(effort);
+      const refreshed = refresh ? await s.controller.refreshModels() : undefined;
+      if (refresh && !refreshed) return;
+      if (refreshed) {
+        addEntry("command", prompt, refreshed.message);
+        const ui = stateRef.current;
+        if (ui.pendingQuestion || ui.pendingApproval || ui.commandPanel || ui.modelPickerOpen || ui.inputBuffer) return;
+      }
+      const { current, currentProvider, models } = await s.controller.loadModels(effort, refreshed);
       if (!models.length) {
         if (effort) addEntry("output", "/effort", "当前模型没有可选的思考档位。");
         else addEntry("output", "/model", "后台没有可选模型。");
         return;
       }
-      setModelPickerIndex(Math.max(0, models.findIndex((model) =>
-        model.id === current && model.provider?.id === currentProvider?.id)));
+      const added = models.findIndex(model => model.newlyAdded);
+      const selected = models.findIndex(model => model.id === current && model.provider?.id === currentProvider?.id);
+      setModelPickerIndex(added >= 0 ? added : Math.max(0, selected));
       setCommandPanel(null);
       setCommandPanelOffset(0);
       setModelPickerOpen(true);

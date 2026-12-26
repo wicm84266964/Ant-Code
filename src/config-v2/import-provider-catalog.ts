@@ -95,7 +95,7 @@ export function appendProviderModels(document: unknown, providerId: string, mode
   const additions = preferPrefixedCatalog(uniqueModels(models)).filter(model => !known.has(model.id.toLowerCase()));
   const protocol = String(provider.transport.protocol);
   provider.models.push(...additions.map(model => catalogModelRecord(model, protocol)));
-  return { document: validateSettingsDocument(current), added: additions.length };
+  return { document: validateSettingsDocument(current), addedIds: additions.map(model => model.id) };
 }
 
 export function saveProviderAgentModels(document: unknown, input: {

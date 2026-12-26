@@ -350,6 +350,7 @@ test("web researcher writes staged report when search backend is unavailable", a
     assert.equal(result.ok, true);
     assert.equal(result.partial, undefined);
     assert.match(result.output, /staged report from search failure context/);
+    assert.match(result.metadata?.stagedReportReason, /联网搜索失败/);
     assert.match(result.tools[0].inputSummary, /maxResults=5/);
     assert.equal(requests.length, 3);
     assert.equal(requests[2].tools.length, 0);
@@ -790,6 +791,8 @@ test("model-driven subagent default has no model-tool round limit", async () => 
 
 test("model-driven subagent output budget requests no-tool staged report before partial pause", async () => {
   const cwd = await makeTempWorkspace();
+  const store = createAgentTaskStore({ cwd });
+  const progress: string[] = [];
   await fs.writeFile(path.join(cwd, "notes.txt"), `${"evidence ".repeat(20)}\n`, "utf8");
   const requests = [];
   const server = await listen(createRepeatedToolGateway(requests, {
@@ -802,6 +805,10 @@ test("model-driven subagent output budget requests no-tool staged report before 
       cwd,
       profileName: "tiny-explorer",
       query: "inspect notes until output budget is reached",
+      taskStore: { ...store, updateTask(id, patch = {}) {
+        if (typeof patch.latestProgress === "string") progress.push(patch.latestProgress);
+        return store.updateTask(id, patch);
+      } },
       env: mockGatewayEnv(serverUrl(server)),
       config: {
         modelAlias: "mock-agent",
@@ -832,6 +839,8 @@ test("model-driven subagent output budget requests no-tool staged report before 
     assert.equal(result.ok, true);
     assert.equal(result.partial, undefined);
     assert.equal(result.output, "staged report from existing evidence");
+    assert.ok(progress.includes("工具输出超过 80 字节，正在整理阶段汇报"));
+    assert.equal(progress.at(-1), "工具输出超过 80 字节，已生成阶段汇报");
     assert.equal(result.tools.length, 1);
     assert.equal(requests.length, 2);
     assert.equal(Array.isArray(requests[1].tools), true);
@@ -1080,6 +1089,7 @@ test("model-driven subagent writes staged report at configurable round limit", a
     assert.equal(result.ok, true);
     assert.equal(result.partial, undefined);
     assert.match(result.output, /staged report at configured round limit/);
+    assert.equal(result.metadata?.stagedReportReason, "已达 2 轮上限");
     assert.equal(result.budget.maxRounds, 2);
     assert.equal(requests.length, 3);
     assert.equal(requests[2].tools.length, 0);

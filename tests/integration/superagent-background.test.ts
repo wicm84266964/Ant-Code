@@ -292,7 +292,8 @@ test("SuperAgent lists global Config V2 channels and routes a shared model to th
   await assert.rejects(sendSuperagentInput(connected, "/model refresh", {
     cwd: root, id: "readonly", permissions: { readonly: true }
   }), /只读/);
-  assert.match(await command("/model refresh"), /第二渠道.*新增 1/);
+  const refreshed = await connected.call({ action: "refresh-models", value: "picker", permissions: {} });
+  assert.deepEqual(refreshed, { providerId: "second", addedIds: ["fresh"], message: "已刷新「第二渠道」，新增 1 个模型。" });
   assert.equal((await catalog()).currentProvider?.id, "second");
   assert.equal((await catalog()).current, "shared/model");
   assert.match(await command("/model list"), /fresh/);
@@ -301,7 +302,7 @@ test("SuperAgent lists global Config V2 channels and routes a shared model to th
   const added = stored.namespaces["model-providers"].providers.second.models.pop();
   assert.equal(added.id, "fresh");
   assert.deepEqual(stored, updated);
-  assert.match(await command("/model refresh"), /新增 0/);
+  assert.match(await command("/model refresh"), /第二渠道.*新增 0.*用 \/model 查看/);
   emptyCatalog = true;
   await assert.rejects(command("/model refresh"), /目录为空/);
   assert.equal(await fs.readFile(file, "utf8"), saved);

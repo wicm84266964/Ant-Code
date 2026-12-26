@@ -34,7 +34,8 @@ export async function sendSuperagentInput(
         [`/${name}  ${description}`, ...(subcommands ?? []).map((item) => "  " + item.usage)]).join("\n");
     case "/status": {
       const state = await connection.snapshot(AbortSignal.timeout(2000));
-      return `主控${state.stopping ? "正在关闭" : state.pending ? "回复中" : "就绪"} · 项目 ${state.projectCount ?? (await connection.call<ProjectRegistration[]>({ action: "projects" })).length} · 在途任务 ${state.activeTasks} · 待审批 ${state.pendingApprovals}`;
+      const status = state.stopping ? "正在关闭" : state.controllerUsage?.compacting ? "压缩中" : state.pending ? "回复中" : "就绪";
+      return `主控${status} · 项目 ${state.projectCount ?? (await connection.call<ProjectRegistration[]>({ action: "projects" })).length} · 在途任务 ${state.activeTasks} · 待审批 ${state.pendingApprovals}`;
     }
     case "/effort": {
       const value = argument.toLowerCase();
