@@ -4,6 +4,10 @@
 
 ## 2.2.4 - 2026-12-26
 
+北京时间 16:03:21 发布稳定版 [v2.2.4](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.4)。[PR #134](https://github.com/wicm84266964/Ant-Code/pull/134) 合并后，标签指向 `f8f870a4a2a0e08d188d4e1910bfa5585369391e`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51918243545)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51918670227) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/51919156768) 均通过。
+
+Windows 正式仓首轮有 1 项模拟崩溃恢复测试等待文件锁超时，父测试同时计为失败。该文件 5 项复验全部通过，单元与集成测试按用例去重共 1,731 项通过，无跳过。Linux 主分支同套件 1,722 项通过、9 项跳过。两端 Dashboard 浏览器测试均为 49 项通过，无跳过。
+
 - 子智能体提前整理阶段汇报时，进度会说明具体原因，例如运行超时、工具输出超限或联网搜索失败。主控和其他任务可继续运行。
 - 在 SuperAgent 终端执行 `/model refresh`，刷新当前渠道后直接打开模型选择器，定位到首个新增模型。左右键切换渠道，上下键选择模型，按 Enter 才切换主控模型。等待期间已开始输入时会保留草稿。
 - 手动执行 `/compact` 或自动压缩对话时，底栏和 `/status` 显示「主控压缩中」。
