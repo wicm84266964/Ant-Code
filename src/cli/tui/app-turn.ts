@@ -232,6 +232,7 @@ import {
   trailingRawShiftTabInput
 } from "./terminal-mode.ts";
 import { useTuiAppActions } from "./app-actions.ts";
+import { chooseRoleModel } from "./role-model.ts";
 
 export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   const {
@@ -465,6 +466,22 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   [highPerformanceSessions, sessionRef]);
   const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string; quickMode?: boolean } = {}) => {
     const controllerCommand = s.controller ? parseSlashCommand(prompt) : null;
+    if (s.controller && !props.superagent?.permissions.readonly && /^\/model\s+role$/iu.test(prompt)) {
+      const catalog = await s.controller.loadRoleModels();
+      if (stateRef.current.pendingQuestion || stateRef.current.pendingApproval || stateRef.current.commandPanel) return;
+      const change = await chooseRoleModel(catalog, s.controller.snapshot, (form, draft = "") => {
+        replaceQuestionDraft(draft);
+        setMode("question");
+        return new Promise<TuiQuestionAnswer>((resolve) => {
+          setPendingQuestion({ localForm: true, allowCustom: false, ...form, resolve });
+        });
+      });
+      if (change) {
+        await s.controller.submit(change.command);
+        addEntry("command", "/model role", "已保存 · " + change.summary);
+      }
+      return;
+    }
     if (s.controller && controllerCommand && /^(model|effort)$/i.test(controllerCommand.name) && controllerCommand.args.length === 0) {
       const effort = controllerCommand.name.toLowerCase() === "effort";
       const { current, currentProvider, models } = await s.controller.loadModels(effort);

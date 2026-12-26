@@ -104,10 +104,17 @@ export function listSuperagentCommands({ tui = false } = {}) {
     command("context", "配置", "上下文", "查看主控预算，/context 128k 设置上限，/context threshold 85% 提前压缩。"),
     command("compact", "会话", "压缩", "整理历史并保留原文，可附加压缩重点。"),
     command("usage", "会话", "用量", "查看主控、分身、汇报与压缩用量。"),
-    command("effort", "配置", "思考强度", "/effort default 设置默认档位。/effort high 直接切换，/effort detect 检测并保存档位。"),
-    command("model", "配置", "主控模型", tui
-      ? "/model default 启动模型，/model role 角色模型。/model refresh 刷新当前渠道，/model list 列出模型，/model use <模型名> 切换。"
-      : "/model list 列出模型，/model refresh 刷新当前渠道，/model use <模型名> 切换。"),
+    command("effort", "配置", "思考强度", "设置模型思考档位。/effort high 切换到高档，/effort default high 设为默认，/effort detect 检测并保存可用档位。"),
+    command("model", "配置", "模型", tui ? "选择当前主控模型。" : "查看主控模型和可用模型。", {
+      subcommands: [
+        { name: "default", description: "查看后台下次启动时的默认模型" },
+        { name: "role", description: "为分身、汇报、对话压缩和克隆体分别选模型" },
+        { name: "default current", description: "将当前主控模型设为默认模型" },
+        { name: "list", description: "列出可用模型" },
+        { name: "refresh", description: "刷新当前渠道的模型列表" },
+        { name: "use", argument: "模型名", description: "按名称切换主控模型" }
+      ]
+    }),
     command("tasks", "任务", "分身任务", "查看项目分身的运行和完成状态。"),
     command("task", "任务", "任务详情", "查看指定任务。用法 /task <ID>。"),
     command("cancel", "任务", "取消任务", "取消指定任务。用法 /cancel <ID>。"),
@@ -141,13 +148,21 @@ export function listKeybindingGroups() {
   return Array.from(grouped, ([category, keybindings]) => ({ category, keybindings }));
 }
 
-function command(name: string, category: string, title: string, description: string, options: { aliases?: string[]; keybind?: string; disabledReason?: string; action?: string; panel?: unknown } = {}) {
+type Subcommand = { name: string; description: string; argument?: string };
+
+function command(name: string, category: string, title: string, description: string, options: { aliases?: string[]; subcommands?: Subcommand[]; keybind?: string; disabledReason?: string; action?: string; panel?: unknown } = {}) {
+  const subcommands = options.subcommands?.map((item) => {
+    const fullName = name + " " + item.name;
+    const usage = "/" + fullName + (item.argument ? " <" + item.argument + ">" : "") + " " + item.description;
+    return { ...item, name: fullName, usage };
+  });
   return {
     id: `slash.${name}`,
     name,
     title,
     category,
     description,
+    ...(subcommands ? { subcommands } : {}),
     aliases: options.aliases ?? [],
     keybind: options.keybind ?? null,
     disabledReason: options.disabledReason ?? null,

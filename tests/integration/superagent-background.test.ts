@@ -270,10 +270,22 @@ test("SuperAgent lists global Config V2 channels and routes a shared model to th
   assert.match(await command("/context 32k"), /有效窗口 32000/);
   assert.match(await command("/context threshold 85%"), /提前压缩 85%/);
   assert.match(await command("/context auto"), /有效窗口 48000/);
-  assert.match(await command("/model default current"), /first-only/);
+  assert.match(await command("/model default current"), /默认模型（下次启动后台时使用）.*first-only/);
   assert.match(await command("/effort default medium"), /medium/);
-  assert.match(await command("/model role worker --channel second shared/model --effort high"), /second · shared\/model · high/);
-  assert.match(await command("/model role worker auto"), /继承/);
+  const roles = await command("/model role worker --channel second shared/model --effort high");
+  assert.match(roles, /worker  分身执行任务 · second · shared\/model · high/);
+  assert.match(roles, /report  汇报任务结果 · 继承主控模型/);
+  assert.match(roles, /compact  压缩主控对话 · 继承主控模型/);
+  assert.match(roles, /clone:<ID>  指定克隆体 · 默认继承分身模型/);
+  const forRoles = await connected.call<ControllerModelCatalog>({ action: "models", value: "role" });
+  assert.deepEqual(forRoles.roleModels?.worker, { provider: "second", model: "shared/model", effort: "high" });
+  assert.deepEqual(forRoles.models.filter((item) => item.id === "shared/model").map((item) => item.effortLevels), [["low"], ["high"]]);
+  assert.equal(forRoles.current, "first-only");
+  await assert.rejects(sendSuperagentInput(connected, "/model role worker auto", {
+    cwd: root, id: "readonly-role", permissions: { readonly: true }
+  }), /只读模式/);
+  assert.match(await command("/model role worker auto"), /分身执行任务 · 继承主控模型/);
+  assert.deepEqual((await connected.call<ControllerModelCatalog>({ action: "models", value: "role" })).roleModels, {});
   assert.match(await command("/usage"), /分身/);
   await command("/model use dashboard-added");
   await command("/model use --channel second shared/model");

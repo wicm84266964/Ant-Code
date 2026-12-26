@@ -157,6 +157,7 @@ export type TuiPendingApproval = {
 export type TuiPendingQuestion = {
   localForm?: boolean;
   remoteQuestionId?: string;
+  scrollOffset?: number | "focus";
   focusedIndex?: number;
   choices?: TuiQuestionChoice[];
   allowCustom?: boolean;

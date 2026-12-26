@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { listSuperagentCommands } from "../../src/commands/registry.ts";
 import {
   fileMentionState,
   insertFileMention,
@@ -24,6 +25,21 @@ test("slash palette exposes disabled reasons for deferred commands", () => {
   const theme = palette.commands.find((command) => command.name === "theme");
 
   assert.match(theme.disabledReason, /主题注册表/);
+});
+
+test("model subcommands are distinct slash choices and preserve typed model arguments", () => {
+  const available = listSuperagentCommands({ tui: true });
+  const choices = (draft: string) => slashPaletteState(draft, available)?.commands.map((item) => item.name) ?? [];
+  assert.deepEqual(choices("/model"), [
+    "model", "model default", "model role", "model default current", "model list", "model refresh", "model use"
+  ]);
+  assert.deepEqual(choices("/model r"), ["model role", "model refresh"]);
+  assert.deepEqual(choices("/model default"), ["model default", "model default current"]);
+  assert.deepEqual(choices("/model default cur"), []);
+  assert.deepEqual(choices("/model role worker auto"), []);
+  assert.deepEqual(choices("/model use my-model"), []);
+  assert.deepEqual(choices("/").filter((name) => name.startsWith("model")), ["model"]);
+  assert.deepEqual(slashPaletteState("/model")?.commands.map((item) => item.name), ["model"]);
 });
 
 test("file mention state detects only the active trailing token", () => {

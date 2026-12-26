@@ -113,6 +113,8 @@ type TuiActivity = {
 type SlashCommandItem = {
   name: string;
   description: string;
+  usage?: string;
+  argument?: string;
   disabledReason?: string | null;
   aliases?: string[];
   title?: string;
@@ -887,7 +889,7 @@ export function SlashPalette({ palette, index = 0, width, height, visibleRows, t
     return null;
   }
   const rowBudget = Math.max(5, Number(visibleRows ?? height) || 11);
-  const itemBudget = Math.max(1, rowBudget - 4);
+  const itemBudget = Math.max(1, rowBudget - (palette.commands.length > rowBudget - 4 ? 5 : 4));
   const start = Math.min(Math.max(0, index - Math.max(0, itemBudget - 2)), Math.max(0, palette.commands.length - itemBudget));
   const visible = palette.commands.slice(start, start + itemBudget);
   return h(Box, { flexDirection: "column", width, height: rowBudget, flexShrink: 0, borderStyle: "round", borderColor: themeColor(theme, "command", "cyan"), paddingX: 1 },
@@ -895,7 +897,8 @@ export function SlashPalette({ palette, index = 0, width, height, visibleRows, t
       h(Text, { color: themeColor(theme, "command", "cyan"), bold: true, wrap: "truncate" }, `斜杠命令${palette.query ? `: ${palette.query}` : ""}`),
       h(EscapeAction, { theme, label: "Esc 关闭" })
     ),
-    h(Text, { color: themeColor(theme, "warning", "yellow"), wrap: "truncate" }, "↑/↓ 选择，Enter 执行；继续输入可过滤命令。"),
+    h(Text, { color: themeColor(theme, "warning", "yellow"), wrap: "truncate" },
+      palette.commands[index]?.argument ? `↑/↓ 选择，Enter 填写${palette.commands[index].argument}` : "↑/↓ 选择，Enter 执行，继续输入可过滤命令。"),
     ...visible.map((command, itemIndex) => {
       const absoluteIndex = start + itemIndex;
       const focused = absoluteIndex === index;
@@ -906,9 +909,9 @@ export function SlashPalette({ palette, index = 0, width, height, visibleRows, t
         wrap: "truncate",
         color: focused ? themeColor(theme, "selection", "cyan") : disabled ? themeColor(theme, "warning", "yellow") : undefined,
         dimColor: !focused && disabled
-      }, `${marker} /${command.name} - ${command.description}${disabled ? ` (${command.disabledReason})` : ""}`);
+      }, marker + " " + (command.usage ?? `/${command.name} - ${command.description}${disabled ? ` (${command.disabledReason})` : ""}`));
     }),
-    palette.commands.length > visible.length
+    palette.commands.length > visible.length && rowBudget > 5
       ? h(Text, { dimColor: true }, `  ${start + 1}-${start + visible.length} / ${palette.commands.length}`)
       : null
   );
@@ -969,7 +972,7 @@ export function ModelPicker({ effortPicker, models, currentModel, currentModelPr
   const visible = list.slice(start, start + itemBudget);
   return h(Box, { flexDirection: "column", width, height: rowBudget, flexShrink: 0, borderStyle: "round", borderColor: themeColor(theme, "model", "green"), paddingX: 1 },
     h(Box, { justifyContent: "space-between" },
-      h(Text, { color: themeColor(theme, "model", "green"), wrap: "truncate" }, effortPicker ? "选择思考强度" : "选择模型"),
+      h(Text, { color: themeColor(theme, "model", "green"), wrap: "truncate" }, effortPicker ? "选择模型思考档位" : "选择模型"),
       h(Text, { ...secondaryTextStyle(theme, superagent), wrap: "truncate" }, "Enter 切换 | Esc 关闭")
     ),
     ...visible.map((model, itemIndex) => {

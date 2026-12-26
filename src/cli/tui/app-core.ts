@@ -83,6 +83,7 @@ import {
   permissionModeDescription,
   permissionModeLabel,
   promptLines,
+  questionPromptViewport,
   streamingViewport,
   summarizeInput,
   transcriptEntriesWithThinkingVisibility,
@@ -107,7 +108,7 @@ import {
   shouldUseScrollbackMode,
   topPopover
 } from "./interaction.ts";
-import { resolveScrollTarget, resolveTuiFrame } from "./layout.ts";
+import { contains, resolveScrollTarget, resolveTuiFrame, type TuiFrameBox } from "./layout.ts";
 import {
   createCompactPanel,
   createContextPanel,
@@ -628,9 +629,25 @@ export function useTuiAppCore(props: TuiAppProps) {
     return true;
   }, [scrollOverlayBy, scrollSidePanelBy, scrollStreamBy, scrollTranscriptBy]);
 
+  const scrollQuestion = useCallback((direction: number, current: TuiUiState, box: TuiFrameBox, rows?: number) => {
+    const { questionBuffer, questionCursor, questionVisibleStart } = current;
+    setPendingQuestion((pending) => {
+      if (!pending) return pending;
+      const { offset, maxOffset, visibleRows } = questionPromptViewport(questionBuffer, {
+        pendingQuestion: pending, questionCursor, questionVisibleStart,
+        draftColumns: box.width - 4, maxPromptLines: box.height - 2
+      });
+      const step = Math.min(rows ?? visibleRows, visibleRows);
+      const scrollOffset = Math.max(0, Math.min(maxOffset, offset - direction * step));
+      return scrollOffset === offset ? pending : { ...pending, scrollOffset };
+    });
+    return true;
+  }, []);
+
   const applyVisibleScroll = useCallback((direction: number, current: TuiUiState = stateRef.current, rows: number = 4, target: string = "transcript") => (
-    applyTargetScroll(target, direction, current, rows)
-  ), [applyTargetScroll]);
+    current.pendingQuestion ? scrollQuestion(direction, current, frameForState(current).regions.prompt)
+      : applyTargetScroll(target, direction, current, rows)
+  ), [applyTargetScroll, scrollQuestion]);
 
   const applyMouseWheelScroll = useCallback((event: TuiRuntimeEvent, current: TuiUiState = stateRef.current, rows: number = 4) => {
     transcriptDragRef.current = null;
@@ -643,10 +660,13 @@ export function useTuiAppCore(props: TuiAppProps) {
     if (isSelectableDetail(current.commandPanel)) {
       return applyTargetScroll("overlay", Number(event.direction) || 0, current, rows);
     }
+    const frame = frameForState(current);
+    if (current.pendingQuestion && contains(frame.regions.prompt, event)) {
+      return scrollQuestion(Number(event.direction), current, frame.regions.prompt, rows);
+    }
     if (current.controllerSidebarOpen && current.terminalSize.columns < 108) {
       return applyTargetScroll("side", Number(event.direction) || 0, current, rows);
     }
-    const frame = frameForState(current);
     let target = resolveScrollTarget(event, frame, {
       activeOverlay: Boolean(activeOverlayKind(current)),
       defaultTarget: "transcript"
@@ -655,7 +675,7 @@ export function useTuiAppCore(props: TuiAppProps) {
       target = transcriptSubtargetForMouse(event, current, frame);
     }
     return applyTargetScroll(target, Number(event.direction) || 0, current, rows);
-  }, [applyTargetScroll]);
+  }, [applyTargetScroll, scrollQuestion]);
 
   const insertPastedText = useCallback((value: string, current: TuiUiState = stateRef.current) => {
     const text = sanitizeComposerText(value);
@@ -770,12 +790,8 @@ export function useTuiAppCore(props: TuiAppProps) {
   const modelOptions = controller ? controller.modelCatalog?.models ?? [] : localModelOptions;
 
   useEffect(() => {
-    if (!slashPalette) {
-      setSlashPaletteIndex(0);
-      return;
-    }
-    setSlashPaletteIndex((value) => Math.min(value, Math.max(0, slashPalette.commands.length - 1)));
-  }, [slashPalette]);
+    setSlashPaletteIndex(0);
+  }, [slashPalette?.query]);
 
   useEffect(() => {
     if (!fileMention) {

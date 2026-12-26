@@ -39,16 +39,24 @@ export function slashPaletteState(draft: string, available = listSlashCommands()
         || command.name.includes(query)
         || String(command.title ?? "").toLowerCase().includes(query)
         || command.description.toLowerCase().includes(query)
+        || command.subcommands?.some((item) => item.usage.toLowerCase().includes(query))
         || aliases.some((alias) => String(alias).toLowerCase().includes(query));
     })
     .map((command: SlashCommand) => ({
       ...command,
       disabledReason: command.disabledReason ?? null
     }));
-  return {
-    query,
-    commands
-  };
+  const parent = commands.length === 1 ? commands[0] : undefined;
+  if (parent?.subcommands) {
+    const typingSubcommand = query.startsWith(parent.name + " ");
+    // Once a command has an argument, keep the user's text (e.g. a model named "cur").
+    if (parent.subcommands.some((item) => query.startsWith(item.name + " "))) return null;
+    const items = typingSubcommand
+      ? parent.subcommands.filter((item) => item.name.startsWith(query))
+      : [parent, ...parent.subcommands];
+    return { query, commands: items };
+  }
+  return { query, commands };
 }
 
 /**

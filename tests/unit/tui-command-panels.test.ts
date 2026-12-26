@@ -34,6 +34,14 @@ test("help panel exposes slash command tabs without dumping plain command output
   assert.match(text, /Left\/Right 或 Tab/);
 });
 
+test("SuperAgent help separates the default model and per-purpose models", () => {
+  const tabIndex = createHelpPanel({ superagent: true }).tabs.indexOf("配置");
+  const panel = createHelpPanel({ superagent: true, tabIndex });
+  const rows = panel.lines.map((item) => item.text.trim()).filter((text) => text.startsWith("/model "));
+  assert.ok(rows.some((text) => text.startsWith("/model default ") && text.includes("下次启动")));
+  assert.ok(rows.some((text) => text.startsWith("/model role ") && text.includes("分身、汇报、对话压缩和克隆体")));
+});
+
 test("status and permission panels summarize local runtime state", () => {
   const session = fakeSession();
   const status = createStatusPanel({

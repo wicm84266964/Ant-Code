@@ -30,7 +30,8 @@ export async function sendSuperagentInput(
   switch (token) {
     case "/context": case "/usage": case "/compact": return setting(token.slice(1), argument);
     case "/help":
-      return listSuperagentCommands({ tui: Boolean(options.onProjectOpened) }).map(({ name, description }) => `/${name}  ${description}`).join("\n");
+      return listSuperagentCommands({ tui: Boolean(options.onProjectOpened) }).flatMap(({ name, description, subcommands }) =>
+        [`/${name}  ${description}`, ...(subcommands ?? []).map((item) => "  " + item.usage)]).join("\n");
     case "/status": {
       const state = await connection.snapshot(AbortSignal.timeout(2000));
       return `主控${state.stopping ? "正在关闭" : state.pending ? "回复中" : "就绪"} · 项目 ${state.projectCount ?? (await connection.call<ProjectRegistration[]>({ action: "projects" })).length} · 在途任务 ${state.activeTasks} · 待审批 ${state.pendingApprovals}`;
