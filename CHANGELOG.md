@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.2.3 - 2026-12-26
+
+- 在 SuperAgent 终端输入 `/model`，用方向键和 Enter 选择操作。通过 `/model role` 在底部确认栏为分身、任务汇报、对话压缩或指定克隆体选模型，支持按渠道区分同名模型和设置思考档位。
+- 需求确认框可用滚轮或 PgUp、PgDn 翻阅长问题和选项，回答区和确认按钮保持可见。
+- 从总览进入的任务完成时，右栏自动回到顶部。主控草稿保留，回看历史和全屏阅读不受打断。
+- 升级请使用 Node.js 24 运行 `npm ci`。等在途任务完成后选择「关闭后台」，再启动 `ant-code`。现有配置和会话无需迁移。
+
+[2.2.3 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.2.3/docs/releases/2.2.3-superagent-terminal-controls_zh.md)
+
 ## 2.2.2 - 2026-12-18
 
 北京时间 11:46:04 发布稳定版 [v2.2.2](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.2)。[PR #130](https://github.com/wicm84266964/Ant-Code/pull/130) 合并后，标签指向 `7beaa1e89feefd1e82985ad8682ab2372928d0b7`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/50218584780)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/50219175376) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/50219602652) 均通过。

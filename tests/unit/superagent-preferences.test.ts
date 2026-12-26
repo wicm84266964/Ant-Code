@@ -47,7 +47,10 @@ test("preferences survive restart, isolate channels and do not overwrite Dashboa
   assert.equal(restored.modelProviderId, "second");
   assert.equal(restored.reasoningEffort, "low");
   assert.equal(restored.usage.contextTokens, 32000);
-  assert.match(await restored.preference("role", ""), /report · first · shared · high/);
+  assert.match(await restored.preference("role", ""), /report  汇报任务结果 · first · shared · high/);
+  assert.deepEqual((await restored.modelCatalog(true)).roleModels?.report, {
+    provider: "first", model: "shared", effort: "high"
+  });
   assert.equal(await fs.readFile(file, "utf8"), settings);
   await restored.close();
 });

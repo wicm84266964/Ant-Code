@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import type { AgentSession } from "../../core/session.ts";
 import { toolLabel } from "../../tools/labels.ts";
 import { composerSegments, displayWidth, graphemeWidth, toChars } from "./input-editor.ts";
@@ -153,6 +154,7 @@ type QuestionChoice = {
 
 type QuestionPrompt = {
   header?: string;
+  scrollOffset?: number | "focus";
   question?: string;
   prompt?: string;
   choices?: unknown[];
@@ -674,13 +676,7 @@ export function promptLines(
     ];
   }
   if (mode === "question") {
-    return questionPromptLines(questionBuffer ?? "", options.questionCursor, {
-      pendingQuestion: options.pendingQuestion,
-      showCursor,
-      draftColumns,
-      maxPromptLines,
-      visibleStart: options.questionVisibleStart
-    });
+    return questionPromptViewport(questionBuffer ?? "", { ...options, draftColumns, maxPromptLines }).lines;
   }
   if (busy) {
     const queued = Array.isArray(options.queuedPrompts) ? options.queuedPrompts : [];
@@ -737,64 +733,50 @@ export function normalizeQuestionPrompt(pendingQuestion: QuestionPrompt | null |
   };
 }
 
-function questionPromptLines(questionBuffer: string, questionCursor: number | undefined, options: PromptLineOptions & { visibleStart?: number | null } = EMPTY_PROMPT_OPTIONS) {
+export function questionPromptViewport(questionBuffer: string, options: PromptLineOptions) {
   const prompt = normalizeQuestionPrompt(options.pendingQuestion ?? EMPTY_QUESTION_PROMPT);
-  const showCursor = options.showCursor !== false;
-  const maxPromptLines = typeof options.maxPromptLines === "number" && Number.isFinite(options.maxPromptLines)
-    ? Math.max(1, Math.floor(options.maxPromptLines))
-    : null;
-  const draftPrompt = prompt.choices.length > 0 ? "自定义>" : "回答>";
-  const draftLines = prompt.allowCustom
-    ? promptDraftLines(draftPrompt, questionBuffer, questionCursor, showCursor, options.draftColumns ?? null, maxPromptLines, options.visibleStart)
-    : [];
-  if (prompt.choices.length === 0) {
-    const lines = [
-      line(`${prompt.header}：${truncate(prompt.question, 96)}`, false, "cyan"),
-      ...draftLines,
-      questionSubmitLine(prompt.confirmLabel, "Enter 提交；Shift/Alt+Enter 或 Ctrl+J 换行；Esc 取消。")
-    ];
-    return fitQuestionLines(lines, maxPromptLines);
+  const width = options.draftColumns ?? Infinity;
+  const wrap = (text: string, columns: number) => stripVTControlCharacters(text).replace(/\t/g, "    ")
+    .split(/\r\n?|\n/).flatMap((row) => wrapDisplayLine(line(row || " "), columns));
+  const body = wrap(`${prompt.header}：${prompt.question}`, width).map((row) => line(row.text, false, "cyan"));
+  let focusStart = 0;
+  for (const [index, choice] of prompt.choices.entries()) {
+    const focused = index === prompt.focusedIndex;
+    if (focused) focusStart = body.length;
+    const selected = prompt.selectedIndices.includes(index);
+    const marker = prompt.multiple ? `[${selected ? "x" : " "}]` : `(${selected || focused ? "x" : " "})`;
+    const prefix = `${focused ? ">" : " "} ${marker} `;
+    const text = choice.description ? choice.label + " - " + choice.description : choice.label;
+    for (const [part, row] of wrap(text, width - prefix.length).entries()) {
+      body.push(line((part ? " ".repeat(prefix.length) : prefix) + row.text, false, focused ? "cyan" : undefined,
+        { sidebarAction: { kind: "question-choice", value: String(index) } }));
+    }
   }
-  const visibleChoices = visibleQuestionChoices(prompt);
-  const lines = [
-    line(`${prompt.header}：${truncate(prompt.question, 96)}`, false, "cyan"),
-    ...visibleChoices.map(({ choice, index }) => {
-      const focused = index === prompt.focusedIndex;
-      const selected = prompt.selectedIndices.includes(index);
-      const marker = prompt.multiple ? `[${selected ? "x" : " "}]` : `(${selected || focused ? "x" : " "})`;
-      const description = choice.description ? ` - ${choice.description}` : "";
-      return line(`${focused ? ">" : " "} ${marker} ${truncate(`${choice.label}${description}`, 90)}`, false,
-        focused ? "cyan" : undefined, { sidebarAction: { kind: "question-choice", value: String(index) } });
-    }),
-    ...(prompt.choices.length > visibleChoices.length ? [line(`... 共 ${prompt.choices.length} 项，用方向键查看更多`, true)] : []),
-    ...(prompt.allowCustom ? draftLines : []),
-    questionSubmitLine(prompt.confirmLabel, (prompt.multiple ? "↑/↓ 选择，Space 勾选，" : "↑/↓ 选择，")
-      + "Enter " + prompt.confirmLabel + "；Esc 取消。")
-  ];
-  return fitQuestionLines(lines, maxPromptLines);
-}
 
-function fitQuestionLines(lines: TuiLine[], maxLines: number | null) {
-  return maxLines && lines.length > maxLines ? [...lines.slice(0, maxLines - 1), lines[lines.length - 1]] : lines;
+  // Keep the answer cursor and submit button visible while the question and choices scroll together.
+  const limit = options.maxPromptLines;
+  const draftRows = limit ? Math.max(1, limit - 1 - Math.min(body.length, Math.ceil(limit / 2))) : null;
+  const draftPrompt = prompt.choices.length > 0 ? "自定义>" : "回答>";
+  const draftLines = prompt.allowCustom && (!limit || limit > 1)
+    ? promptDraftLines(draftPrompt, questionBuffer, options.questionCursor, options.showCursor !== false,
+      options.draftColumns, draftRows, options.questionVisibleStart)
+    : [];
+  const visibleRows = limit ? limit - draftLines.length - 1 : body.length;
+  const maxOffset = Math.max(0, body.length - visibleRows);
+  const requested = options.pendingQuestion?.scrollOffset ?? 0;
+  const offset = Math.max(0, Math.min(maxOffset, requested === "focus" ? focusStart : requested));
+  const range = maxOffset ? `PgUp/PgDn ${offset + 1}-${offset + visibleRows}/${body.length}  ` : "";
+  const help = prompt.choices.length ? "↑↓ 选择  " + (prompt.multiple ? "Space 勾选  " : "") : "Shift/Alt+Enter 或 Ctrl+J 换行  ";
+  let submit = questionSubmitLine(prompt.confirmLabel, range + help + "Enter 提交  Esc 取消");
+  if (displayWidth(submit.text) > width) {
+    const keys = prompt.choices.length ? (prompt.multiple ? "↑↓ Space 勾选" : "↑↓ 选择") : "Ctrl+J 换行";
+    submit = questionSubmitLine(prompt.confirmLabel, range + keys + " Enter Esc 取消");
+  }
+  return { lines: [...body.slice(offset, offset + visibleRows), ...draftLines, submit], offset, maxOffset, visibleRows };
 }
 
 function questionSubmitLine(label: string, guidance: string) {
   return line("[" + label + "]  " + guidance, false, "cyan", { sidebarAction: { kind: "question-submit", value: label } });
-}
-
-function visibleQuestionChoices(prompt: NormalizedQuestionPrompt) {
-  const maxVisible = prompt.choices.length > 4 ? 3 : 4;
-  if (prompt.choices.length <= maxVisible) {
-    return prompt.choices.map((choice, index) => ({ choice, index }));
-  }
-  const start = Math.min(
-    Math.max(0, prompt.focusedIndex - 1),
-    Math.max(0, prompt.choices.length - maxVisible)
-  );
-  return prompt.choices.slice(start, start + maxVisible).map((choice, offset) => ({
-    choice,
-    index: start + offset
-  }));
 }
 
 function normalizeQuestionChoice(choice: unknown): QuestionChoice | null {

@@ -137,7 +137,11 @@ test("the model picker jumps channels and submits the channel of a shared model"
     if (call.action === "select-provider-model") return model.id;
   });
   try {
-    terminal.stdin.write("/model\r");
+    terminal.resize(60, 20);
+    terminal.stdin.write("/model");
+    await until(() => terminal.frame.includes("/model default 查看后台下次启动时的默认模型"));
+    assert.match(terminal.frame, /\/model role 为分身、汇报、对话压缩和克隆体分别选模型/);
+    terminal.stdin.write("\r");
     await until(() => terminal.frame.includes("> 第一渠道 · shared/model"));
     terminal.stdin.write("\x1b[C");
     await until(() => terminal.frame.includes("> 第二渠道 · shared/model"));
@@ -145,6 +149,162 @@ test("the model picker jumps channels and submits the channel of a shared model"
     terminal.stdin.write("\r");
     await until(() => terminal.frame.includes("主控模型已切换为 shared/model · second"));
     assert.deepEqual(calls, [{ action: "models" }, { action: "select-provider-model", id: "second", value: model.id }]);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("model slash menu navigates each action, scrolls on a short screen and leaves the model name editable", async () => {
+  const calls: LocalCall[] = [];
+  const terminal = renderController(undefined, async (call) => {
+    calls.push(call);
+    if (call.action === "startup") return call.value ? "已设为默认" : "下次启动使用模型 A";
+    if (call.action === "models") return { current: "example", models: [] };
+    if (call.action === "refresh-models") return "已刷新模型目录";
+    if (call.action === "select-model") return call.value;
+  });
+  const select = async (key: string, label: string) => {
+    terminal.stdin.write(key);
+    await until(() => terminal.frame.includes("> /model " + label));
+  };
+  const down = "\x1b[B", up = "\x1b[A";
+  try {
+    terminal.resize(60, 18);
+    await select("/model", "- 选择当前主控模型");
+    await select(down, "default 查看");
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("下次启动使用模型 A"));
+    assert.equal(calls[0].action, "startup");
+    assert.equal(calls[0].value, "");
+
+    await select("/model", "- 选择当前主控模型");
+    await select(up, "use <模型名>");
+    assert.match(terminal.frame, /Enter 填写模型名/);
+    await select(up, "refresh 刷新");
+    await select(up, "list 列出");
+    await select(up, "default current 将当前");
+    assert.equal(calls.length, 1);
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("已设为默认"));
+    assert.equal(calls[1].action, "startup");
+    assert.equal(calls[1].value, "current");
+
+    await select("/model", "- 选择当前主控模型");
+    await select(up, "use <模型名>");
+    terminal.stdin.write("\r");
+    await until(() => !terminal.frame.includes("斜杠命令") && terminal.frame.includes("> /model use "));
+    assert.equal(calls.length, 2);
+    terminal.stdin.write("example");
+    await until(() => terminal.frame.includes("> /model use example"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("主控模型已切换为 example"));
+    assert.deepEqual(calls[2], { action: "select-model", value: "example" });
+
+    await select("/model r", "role 为分身");
+    await select(down, "refresh 刷新");
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("已刷新模型目录"));
+    assert.equal(calls[3].action, "refresh-models");
+    await select("/model", "- 选择当前主控模型");
+    await select(up, "use <模型名>");
+    await select(" list", "list 列出");
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("主控模型 example"));
+    assert.deepEqual(calls.slice(4), [{ action: "models" }]);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("model role form resolves typed names by channel and saves only the chosen purpose and effort", async () => {
+  const calls: LocalCall[] = [];
+  const terminal = renderController(undefined, async (call) => {
+    calls.push(call);
+    if (call.action === "models") return {
+      current: "main", roleModels: { worker: { model: "shared", provider: "first", effort: "low" } },
+      models: [
+        { id: "shared", provider: { id: "first", label: "第一渠道" }, effortLevels: ["low"] },
+        { id: "shared", provider: { id: "second", label: "第二渠道" }, effortLevels: ["medium", "high"] }
+      ]
+    };
+    return "已保存";
+  });
+  try {
+    terminal.resize(68, 22);
+    terminal.stdin.write("/model");
+    await until(() => terminal.frame.includes("> /model - "));
+    terminal.stdin.write("\x1b[B");
+    await until(() => terminal.frame.includes("> /model default 查看"));
+    terminal.stdin.write("\x1b[B");
+    await until(() => terminal.frame.includes("> /model role "));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("按用途设置模型"));
+    assert.match(terminal.frame, /分身执行任务 - 第一渠道 · shared · low/);
+    assert.match(terminal.frame, /汇报任务结果 - 继承主控模型/);
+    terminal.click("汇报任务结果");
+    await until(() => terminal.frame.includes("> (x) 汇报任务结果"));
+    terminal.click("[下一步]");
+    await until(() => terminal.frame.includes("选择模型，或输入模型名"));
+    terminal.stdin.write("shared\r");
+    await until(() => terminal.frame.includes("多个渠道提供该模型"));
+    terminal.stdin.write("\x1b[B");
+    await until(() => terminal.frame.includes("> (x) 第二渠道 · shared"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("选择模型思考档位"));
+    assert.match(terminal.frame, /第二渠道 · shared/);
+    assert.doesNotMatch(terminal.frame, /\( \) low/);
+    terminal.click("high");
+    await until(() => terminal.frame.includes("> (x) high"));
+    assert.deepEqual(calls, [{ action: "models", value: "role" }]);
+    terminal.click("[保存]");
+    await until(() => terminal.frame.includes("已保存 · 汇报任务结果 · 第二渠道 · shared · high"));
+    assert.deepEqual(calls.slice(1), [{ action: "role", value: "report --channel second shared --effort high", permissions: {} }]);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("model role form recovers from an unknown model, cancels without saving and restores clone inheritance", async () => {
+  const writes: LocalCall[] = [];
+  const terminal = renderController({
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false,
+    clones: [{ id: "c1", scope: "general", name: "整理资料", duty: "整理", status: "active", running: 0, queued: 0 }]
+  }, async (call) => {
+    if (call.action === "models") return {
+      current: "main", roleModels: { "clone:c1": { model: "small", effort: "low" } },
+      models: [{ id: "small", effortLevels: ["low"] }, { id: "large", effortLevels: ["high"] }]
+    };
+    writes.push(call);
+    return "已保存";
+  });
+  try {
+    const open = async () => {
+      terminal.stdin.write("/model role\r");
+      await until(() => terminal.frame.includes("克隆体 · 整理资料（通用） - small · low"));
+      terminal.click("克隆体 · 整理资料");
+      await until(() => terminal.frame.includes("> (x) 克隆体"));
+      terminal.stdin.write("\r");
+      await until(() => terminal.frame.includes("继承分身模型"));
+    };
+    await open();
+    terminal.stdin.write("unknown\r");
+    await until(() => terminal.frame.includes("找不到该模型"));
+    terminal.click("small - 当前");
+    await until(() => !terminal.frame.includes("unknown"));
+    terminal.click("[确定]");
+    await until(() => terminal.frame.includes("> (x) low"));
+    terminal.stdin.write("\x1b");
+    await until(() => !terminal.frame.includes("[保存]"));
+    assert.deepEqual(writes, []);
+    await open();
+    terminal.click("继承分身模型");
+    await until(() => terminal.frame.includes("> (x) 继承分身模型"));
+    terminal.click("[确定]");
+    await until(() => terminal.frame.includes("已保存 · 克隆体"));
+    assert.deepEqual(writes, [{ action: "role", value: "clone:c1 auto", permissions: {} }]);
+    terminal.stdin.write("/model role compact small\r");
+    await until(() => writes.length === 2);
+    assert.equal(writes[1].value, "compact small");
   } finally {
     terminal.app.unmount();
   }
@@ -160,8 +320,10 @@ test("effort picker shows the active level and submits the selected effort", asy
   });
   try {
     await until(() => terminal.frame.includes("example · high"));
-    terminal.stdin.write("/effort\r");
-    await until(() => terminal.frame.includes("选择思考强度") && terminal.frame.includes("> high"));
+    terminal.stdin.write("/effort");
+    await until(() => terminal.frame.includes("/effort - 设置模型思考档位"));
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("选择模型思考档位") && terminal.frame.includes("> high"));
     terminal.stdin.write("\x1b[B");
     await until(() => terminal.frame.includes("> xhigh"));
     terminal.stdin.write("\r");
@@ -838,6 +1000,51 @@ test("a task question sends a clicked answer and an explicit cancellation back t
   }
 });
 
+test("long task questions page independently and wrapped descriptions select the original choice", async () => {
+  const question = [...Array.from({ length: 8 }, (_, i) => "核对实验数据范围 " + i), "问题末行"].join("\n");
+  const state: LocalSnapshot = {
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false,
+    questions: [{ id: "long", taskId: "task", title: "核对", project: "alpha", request: {
+      question, choices: ["只看汇总", { label: "核对明细", description: "记录".repeat(48) + "\n说明末行" }]
+    } }]
+  };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async (call) => {
+    calls.push(call);
+    state.questions = [];
+    return true;
+  });
+  try {
+    terminal.resize(64, 20);
+    await until(() => terminal.frame.includes("[侧栏]") && terminal.frame.includes("[需求确认 1]"));
+    terminal.click("[需求确认 1]");
+    await until(() => terminal.frame.includes("PgUp/PgDn 1-6/"));
+    const submit = terminal.point("[确认]");
+    terminal.stdin.write("\x1b[6~");
+    await until(() => terminal.frame.includes("PgUp/PgDn 7-12/") && terminal.frame.includes("问题末行"));
+    terminal.stdin.write("\x1b[5~");
+    await until(() => terminal.frame.includes("PgUp/PgDn 1-6/"));
+    terminal.stdin.write("\x1b[B");
+    await until(() => terminal.frame.includes("> (x) 核对明细") && terminal.frame.includes("说明末行"));
+    terminal.stdin.write("\x1b[A");
+    await until(() => terminal.frame.includes("> (x) 只看汇总"));
+    terminal.mouse("[确认]", 64);
+    await until(() => !terminal.frame.includes("说明末行"));
+    terminal.mouse("[确认]", 65);
+    await until(() => terminal.frame.includes("说明末行"));
+    assert.deepEqual(terminal.point("[确认]"), submit);
+    assert.match(terminal.frame, /自定义>/);
+    terminal.click("说明末行");
+    await until(() => terminal.frame.includes("> (x) 核对明细"));
+    terminal.click("[确认]");
+    await until(() => calls.length === 1 && !terminal.frame.includes("[确认]"));
+    assert.equal(calls[0].value, "long");
+    assert.deepEqual(calls[0].answer?.selectedChoices, ["核对明细"]);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("the close control and granted full access use the red danger color", async (t) => {
   enableTestColor(t, 3);
   const terminal = renderController({
@@ -1068,6 +1275,64 @@ test("task and child details support dragging the scrollbar and jumping on its t
     childOutput += "\n\n随后输出";
     await until(() => /1-19\/\d+/.test(terminal.frame) && !terminal.frame.includes(counter));
     assert.doesNotMatch(terminal.frame, /新增输出|随后输出/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("finishing the viewed task resets the sidebar to the top of the overview with the next task", async () => {
+  const task = { id: "follow", projectId: "alpha", project: "alpha", title: "跟进本次核查",
+    mode: "quick", modeLabel: "快速", status: "running", reason: "核对", createdAt: "2026-12-01" } as const;
+  const others = Array.from({ length: 9 }, (_, i) => ({ ...task, id: "other-" + i, title: "并行任务 " + i }));
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0,
+    activeTasks: 10, stopping: false, tasks: [...others, task] };
+  const terminal = renderController(state, async () => ({ task: state.tasks!.find((item) => item.id === task.id) }));
+  try {
+    await until(() => terminal.frame.includes("[下页]"));
+    terminal.click("[下页]");
+    await until(() => terminal.frame.includes(task.title));
+    terminal.click(task.title);
+    await until(() => terminal.frame.includes("[查看分身详情]"));
+    terminal.stdin.write("主控草稿");
+    state.tasks![0] = { ...others[0], status: "completed" };
+    state.activeTasks = 9;
+    await until(() => terminal.frame.includes("任务 9 ·") && terminal.frame.includes("主控草稿"));
+    assert.match(terminal.frame, /查看分身详情/);
+    state.tasks = [{ ...task, id: "next", title: "新启动的任务" }, { ...task, status: "completed" }, ...state.tasks!.slice(0, -1)];
+    await until(() => terminal.frame.includes("在途任务 9") && terminal.frame.includes("新启动的任务"));
+    assert.doesNotMatch(terminal.frame, /查看分身详情|\[上页\]/);
+    assert.match(terminal.frame, /主控草稿/);
+    terminal.click("[下页]");
+    await until(() => terminal.frame.includes(task.title));
+    terminal.click(task.title);
+    await until(() => terminal.frame.includes("[查看分身详情]"));
+    state.tasks[0] = { ...state.tasks[0], status: "completed" };
+    state.activeTasks = 8;
+    await until(() => terminal.frame.includes("任务 8 ·"));
+    assert.match(terminal.frame, /查看分身详情/);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("a live task leaving the overview keeps its full-screen reader until the user returns", async () => {
+  const task = { id: "old", projectId: "alpha", project: "alpha", title: "较早排队的任务",
+    mode: "quick", modeLabel: "快速", status: "queued", reason: "核对", createdAt: "2026-12-01" } as const;
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0,
+    activeTasks: 1, stopping: false, tasks: [task], tasksBefore: "earlier" };
+  const terminal = renderController(state, async () => ({ task: state.tasks![0] ?? { ...task, status: "completed" },
+    output: state.activeTasks ? "等待开始" : "历史任务输出" }));
+  try {
+    await until(() => terminal.frame.includes(task.title));
+    terminal.click(task.title);
+    await until(() => terminal.frame.includes("[查看分身详情]"));
+    terminal.click("[查看分身详情]");
+    await until(() => terminal.frame.includes("等待开始"));
+    state.activeTasks = 0;
+    state.tasks = [];
+    await until(() => terminal.frame.includes("历史任务输出"));
+    terminal.click("[返回]");
+    await until(() => terminal.frame.includes("暂无在途任务") && terminal.frame.includes("[更早]"));
   } finally {
     terminal.app.unmount();
   }

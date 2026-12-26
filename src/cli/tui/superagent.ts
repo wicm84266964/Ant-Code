@@ -230,6 +230,26 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   }, [snapshot?.projectOpening, snapshot?.pending, options?.permissions.readonly, updatePanel]);
 
   const readingExecution = reader?.kind === "task" || reader?.kind === "child";
+  const selectedTask = snapshot?.tasks?.find((item) => item.id === taskId);
+  const followedTask = useRef("");
+  const { setOffset } = sidebarScroll;
+  useEffect(() => {
+    // Only follow live activity. Opening a completed task is a request to read its history.
+    if (tab !== "activity") {
+      followedTask.current = "";
+    } else if (selectedTask?.status === "running" || selectedTask?.status === "queued") {
+      followedTask.current = taskId;
+    } else if (taskId && followedTask.current === taskId && !readingExecution &&
+      (selectedTask?.status === "completed" || !selectedTask)) {
+      // Older running tasks can fall off the first history page on completion.
+      followedTask.current = "";
+      setTab("overview");
+      setOffset(0);
+      setTaskId("");
+      setDetail(undefined);
+      setFiles(undefined);
+    }
+  }, [tab, taskId, selectedTask?.status, readingExecution, setOffset, setDetail, setFiles]);
   const detailTaskId = reader?.kind === "task" ? reader.id : taskId;
   // Idle panels need one read per state change. Active work and legacy
   // services still need independent refreshes for streaming detail.
@@ -399,7 +419,6 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
   const projects = snapshot.projects ?? [];
   const clones = snapshot.clones ?? [];
   const currentProject = projects.find((item) => item.id === snapshot.currentProjectId);
-  const selectedTask = tasks.find((item) => item.id === taskId);
   const showingChildTask = tab === "children" && selectedTask && (viewingChildren || childParents?.includes(taskId));
   const showingFileTask = tab === "files" && selectedTask && Boolean(files?.length);
   const showingTask = showingChildTask || showingFileTask;
@@ -730,6 +749,9 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     },
     sidebar: { view: tab === "clones" ? (generalClones ? "overview" : "projects") : tab === "activity" ? "overview" : tab, tabs, pinned, rows }, submit, select, backSidebar,
     mutateClone, runClone, control,
+    loadRoleModels() {
+      return connection.call<ControllerModelCatalog>({ action: "models", value: "role" }, AbortSignal.timeout(5000));
+    },
     async loadModels(effortPicker = false) {
       if (effortPicker) {
         const { current, levels } = await connection.call<ControllerEfforts>({ action: "efforts" }, AbortSignal.timeout(5000));

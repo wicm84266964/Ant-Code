@@ -118,20 +118,11 @@ export function handleQuestionInput(inputValue: unknown, key: InkKey, current: T
     });
     return;
   }
-  if (hasChoices && key.upArrow) {
-    const nextIndex = (prompt.focusedIndex - 1 + prompt.choices.length) % prompt.choices.length;
-    setPendingQuestion((pending: TuiUiState["pendingQuestion"]) => pending ? { ...pending, focusedIndex: nextIndex } : pending);
-    return;
-  }
-  if (hasChoices && key.downArrow) {
-    const nextIndex = (prompt.focusedIndex + 1) % prompt.choices.length;
-    setPendingQuestion((pending: TuiUiState["pendingQuestion"]) => pending ? { ...pending, focusedIndex: nextIndex } : pending);
-    return;
-  }
-  if (hasChoices && key.tab) {
-    const delta = key.shift ? -1 : 1;
+  if (hasChoices && (key.upArrow || key.downArrow || key.tab)) {
+    const delta = key.upArrow || (key.tab && key.shift) ? -1 : 1;
     const nextIndex = (prompt.focusedIndex + delta + prompt.choices.length) % prompt.choices.length;
-    setPendingQuestion((pending: TuiUiState["pendingQuestion"]) => pending ? { ...pending, focusedIndex: nextIndex } : pending);
+    if (current.pendingQuestion.localForm && current.questionBuffer) replaceQuestionDraft("");
+    setPendingQuestion((pending) => pending && { ...pending, focusedIndex: nextIndex, scrollOffset: "focus" });
     return;
   }
   if (hasChoices && inputValue === " " && (!prompt.allowCustom || current.questionBuffer.length === 0)) {
@@ -142,9 +133,9 @@ export function handleQuestionInput(inputValue: unknown, key: InkKey, current: T
       } else {
         selected.add(prompt.focusedIndex);
       }
-      setPendingQuestion((pending: TuiUiState["pendingQuestion"]) => pending ? { ...pending, selectedIndices: [...selected] } : pending);
-    } else {
-      setPendingQuestion((pending: TuiUiState["pendingQuestion"]) => pending ? { ...pending, selectedIndices: [prompt.focusedIndex] } : pending);
+      setPendingQuestion((pending) => pending && { ...pending, selectedIndices: [...selected], scrollOffset: "focus" });
+    } else if (!current.pendingQuestion.localForm) {
+      setPendingQuestion((pending) => pending && { ...pending, selectedIndices: [prompt.focusedIndex], scrollOffset: "focus" });
     }
     return;
   }
@@ -202,7 +193,8 @@ export function handleQuestionInput(inputValue: unknown, key: InkKey, current: T
     replaceQuestionDraft("");
     setMode("input");
     if (pending.localForm) {
-      pending.resolve?.({ answer, selectedChoice: null });
+      const choice = !customAnswer && prompt.choices[prompt.focusedIndex];
+      pending.resolve?.({ answer, selectedChoice: choice ? choice.value : null, customAnswer: customAnswer || null });
       return;
     }
     addEntry("answer", "你已回答", answer || "[空]");

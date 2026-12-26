@@ -756,12 +756,8 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       && !current.modelPickerOpen
       && !current.fileMention
       && !current.slashPalette;
-    if (canScrollConversation && key.pageUp) {
-      applyVisibleScroll(1, current, 10);
-      return;
-    }
-    if (canScrollConversation && key.pageDown) {
-      applyVisibleScroll(-1, current, 10);
+    if ((canScrollConversation || current.pendingQuestion) && (key.pageUp || key.pageDown)) {
+      applyVisibleScroll(key.pageUp ? 1 : -1, current, 10);
       return;
     }
     if (canScrollConversation && !key.ctrl && (key.upArrow || key.downArrow) && current.inputBuffer) {
@@ -972,6 +968,16 @@ export function useTuiAppKeys(s: ReturnType<typeof useTuiAppTurn>) {
       if (key.return) {
         const commandText = current.inputBuffer.trim();
         const selected = current.slashPalette.commands[current.slashPaletteIndex];
+        if (selected && "usage" in selected) {
+          if (selected.argument) {
+            replaceInputDraft(`/${selected.name} `);
+            setSlashPaletteDismissed(true);
+            setHistoryIndex(null);
+          } else {
+            void submitInput(`/${selected.name}`);
+          }
+          return;
+        }
         const exact = current.slashPalette.commands.some(({ name }) => name === commandText.slice(1).toLowerCase());
         if (selected && !exact && !/\s/u.test(commandText.slice(1))) {
           void submitInput(`/${selected.name}`);

@@ -261,6 +261,7 @@ export function createHelpPanel(options: { tabIndex?: number; superagent?: boole
       line(group.category, false, "cyan"),
       ...group.commands.flatMap((command: SlashCommand) => [
         line(`/${command.name} ${command.title ? `(${command.title})` : ""} - ${command.description}${command.keybind ? ` [${command.keybind}]` : ""}${command.disabledReason ? " [已禁用]" : ""}`, Boolean(command.disabledReason), command.disabledReason ? "yellow" : undefined),
+        ...(command.subcommands ?? []).map((item) => line("  " + item.usage)),
         ...(command.aliases?.length ? [line(`  别名：${command.aliases.join(", ")}`, true)] : []),
         ...(command.disabledReason ? [line(`  原因：${command.disabledReason}`, true)] : [])
       ]),

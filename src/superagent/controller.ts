@@ -230,7 +230,7 @@ export async function createSuperagent(options: Options) {
       config = resolveTarget(config, { ...startup, effort: defaults?.effort ?? startup.effort }, options.notify);
     } catch (error) {
       invalidStartup = true;
-      options.notify("启动模型不可用，请用 /model 选择。" + errorText(error));
+      options.notify("默认模型不可用，请用 /model 重新选择。" + errorText(error));
     }
   }
   function budgetFor(source: LabAgentConfig) {
@@ -238,7 +238,7 @@ export async function createSuperagent(options: Options) {
   }
   async function refreshConfig() {
     const settings = await readSettings();
-    if (invalidStartup) throw new Error("启动模型不可用，请用 /model 选择。");
+    if (invalidStartup) throw new Error("默认模型不可用，请用 /model 重新选择。");
     config = resolveTarget(settings, targetOf(config), options.notify);
     controllerUsage = { ...controllerUsage, contextTokens: budgetFor(config).contextTokens };
     return config;
@@ -1452,17 +1452,34 @@ export async function createSuperagent(options: Options) {
         }
       } else if (kind === "role" && role) {
         if (!["worker", "report", "compact"].includes(role) && !state.clones.some(c => role === "clone:" + c.id)) {
-          throw new Error("角色可用 worker、report、compact 或 clone:<克隆体 ID>。");
+          throw new Error("请指定用途。worker 执行分身任务，report 汇报结果，compact 压缩对话，clone:<ID> 指定克隆体。");
         }
         if (value === "auto") delete next.roles?.[role];
         else if (value) (next.roles ??= {})[role] = parseTarget(settings, value, current);
       } else if (kind === "context" && value) changeContext(next, key, value);
       if (value) await store.write(next, revision);
       prefs = next;
-      if (kind === "startup") return "启动模型 " + (next.startup ? describeTarget(next.startup) : "继承 " + describeTarget(targetOf(settings))) +
-        "\n/model default current 保存当前模型 · /model default auto 恢复继承";
-      if (kind === "role") return ["角色模型 · 未指定时继承", ...Object.entries(next.roles ?? {}).map(([id, t]) => id + " · " + describeTarget(t)),
-        "/model role worker|report|compact|clone:<ID> [--channel 渠道] <模型|auto> [--effort 档位]"].join("\n");
+      if (kind === "startup") return [
+        "默认模型（下次启动后台时使用）  " + (next.startup ? describeTarget(next.startup) : "沿用配置 · " + describeTarget(targetOf(settings))),
+        "/model default current 将当前主控模型设为默认模型",
+        "/model default <模型名> 指定默认模型",
+        "/model default auto 恢复使用配置中的默认模型"
+      ].join("\n");
+      if (kind === "role") {
+        const modelFor = (id: string) => next.roles?.[id] ? describeTarget(next.roles[id]) : "继承主控模型";
+        return [
+          "按用途指定模型",
+          "worker  分身执行任务 · " + modelFor("worker"),
+          "report  汇报任务结果 · " + modelFor("report"),
+          "compact  压缩主控对话 · " + modelFor("compact"),
+          "clone:<ID>  指定克隆体 · 默认继承分身模型",
+          ...Object.entries(next.roles ?? {}).filter(([id]) => id.startsWith("clone:"))
+            .map(([id, target]) => "  " + id + " · " + describeTarget(target)),
+          "/model role <用途> [--channel 渠道] <模型名> [--effort 档位]",
+          "/model role worker <模型名> 为分身选模型",
+          "/model role <用途> auto 恢复继承"
+        ].join("\n");
+      }
       const entry = next.models?.[key];
       if (kind === "default-effort") return "默认思考强度 " + (entry?.effort ?? "继承模型设置") + "\n/effort default high 保存档位 · /effort default auto 恢复继承";
       await refreshConfig();
@@ -1532,15 +1549,17 @@ export async function createSuperagent(options: Options) {
       });
       return "已刷新「" + (profile.label || providerId) + "」，新增 " + added + " 个模型。用 /model 查看。";
     },
-    async modelCatalog(): Promise<ControllerModelCatalog> {
+    async modelCatalog(forRoles = false): Promise<ControllerModelCatalog> {
       const configured = await readSettings();
       const [active, ...others] = controllerModelChannels(config, configured);
       return {
         current: config.modelAlias,
         currentProvider: active.provider,
+        ...(forRoles ? { roleModels: prefs.roles ?? {} } : {}),
         models: [active, ...others].flatMap(({ source, provider }) =>
-          listConfiguredModels(source).map(({ id, label, description, thinking, contextTokens }) =>
-            ({ id, label, description, thinking, contextTokens, provider })))
+          listConfiguredModels(source).map(({ id, label, description, thinking, contextTokens, reasoningEfforts }) =>
+            ({ id, label, description, thinking, contextTokens, provider,
+              ...(forRoles ? { effortLevels: selectableReasoningEffortIds(id, reasoningEfforts) } : {}) })))
       };
     },
     async selectModel(requested: string, providerId?: string) {

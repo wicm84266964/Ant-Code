@@ -3,6 +3,7 @@ import { userConfigDir } from "../permissions/workspace-trust.ts";
 import type { ProjectClone, ProjectRegistration, ProjectTask } from "./state.ts";
 import type { ExecutionChild, ExecutionOperation } from "./project-records.ts";
 import type { LabModel } from "../model-gateway/models.ts";
+import type { Preferences } from "./preferences.ts";
 
 export const SERVICE_FLAG = "--superagent-service";
 export const SERVICE_VERSION = 1;
@@ -15,9 +16,13 @@ export type SuperagentPermissions = { readonly?: boolean; approveWorkspace?: boo
 export type ControllerModelProvider = { id: string; label: string };
 export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens"> & {
   provider?: ControllerModelProvider;
+  effortLevels?: string[];
 };
 export type ControllerEfforts = { current: string | null; levels: string[] };
-export type ControllerModelCatalog = { effortPicker?: boolean; current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[] };
+export type ControllerModelCatalog = {
+  effortPicker?: boolean; current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[];
+  roleModels?: Preferences["roles"];
+};
 export type LocalEndpoint = { version: number; port: number; token: string; pid: number };
 export type ChatMessage = { projectState?: string; taskId?: string; role: "user" | "assistant"; content: string; timelineLabel?: string; id?: number; at?: string; projectId?: string };
 export type ControllerTaskReportDraft = { id: string; text: string };

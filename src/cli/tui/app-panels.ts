@@ -1456,6 +1456,11 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       if (action === "question-choice") {
         const prompt = normalizeQuestionPrompt(current.pendingQuestion);
         const index = Number(value);
+        if (current.pendingQuestion?.localForm) {
+          replaceQuestionDraft("");
+          setPendingQuestion((pending) => pending && { ...pending, focusedIndex: index });
+          return true;
+        }
         const selected = new Set(prompt.multiple ? prompt.selectedIndices : []);
         if (selected.has(index)) selected.delete(index);
         else selected.add(index);

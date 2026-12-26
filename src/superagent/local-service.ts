@@ -260,7 +260,7 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "refresh-models":
           if (call.permissions?.readonly) throw new Error("只读模式无法保存模型。请用 /model 查看已配置的模型。");
           return controller.refreshModels();
-        case "models": return controller.modelCatalog();
+        case "models": return controller.modelCatalog(value === "role");
         case "select-model": return controller.selectModel(value);
         case "select-provider-model":
           if (!call.id) throw new Error("请提供渠道 ID。");

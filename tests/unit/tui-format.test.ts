@@ -13,6 +13,7 @@ import {
   permissionModeDescription,
   permissionModeLabel,
   promptLines,
+  questionPromptViewport,
   startupBannerLines,
   startupConfirmLines,
   sliceEntriesForRows,
@@ -26,6 +27,7 @@ import {
   transcriptBlockLines,
   trustDialogLines
 } from "../../src/cli/tui/format.ts";
+import { displayWidth } from "../../src/cli/tui/input-editor.ts";
 import { assertTerminalBounds } from "../helpers/terminal-snapshot.ts";
 
 test("startup banner exposes Ant Code identity and local execution boundary", () => {
@@ -339,6 +341,30 @@ test("question prompt renders selectable choices and custom answer guidance", ()
   assert.match(text, /自定义>/);
   assert.match(text, /Space 勾选/);
   assert.match(text, /Esc 取消/);
+});
+
+test("question pages preserve long text, choice targets and the editable answer on narrow terminals", () => {
+  const question = "核对 A 组🧪".repeat(32) + "\n问题末行";
+  const choice = { label: "检查样本".repeat(25), description: "包含全部记录".repeat(22) + "说明末尾" };
+  const answer = "多行草稿\n".repeat(12) + "光标位置";
+  const body = [];
+  for (let scrollOffset = 0; ; ) {
+    const page = questionPromptViewport(answer, {
+      pendingQuestion: { header: "范围", question, choices: [choice], multiple: true, scrollOffset },
+      draftColumns: 56, maxPromptLines: 7
+    });
+    assert.equal(page.lines.length, 7);
+    for (const row of page.lines) assert.ok(displayWidth(row.text) <= 56, row.text);
+    assert.match(page.lines.at(-2)!.text, /光标位置/);
+    assert.match(page.lines.at(-1)!.text, /\[确认\].*PgUp\/PgDn.*Space 勾选.*Esc 取消/);
+    body.push(...page.lines.slice(body.length - page.offset, page.visibleRows));
+    if (page.offset === page.maxOffset) break;
+    scrollOffset += page.visibleRows;
+  }
+  assert.equal(body.filter((row) => !row.sidebarAction).map((row) => row.text).join(""), "范围：" + question.replace("\n", ""));
+  const choiceRows = body.filter((row) => row.sidebarAction?.kind === "question-choice");
+  assert.ok(choiceRows.every((row) => row.sidebarAction?.value === "0"));
+  assert.equal(choiceRows.map((row) => row.text.slice(6)).join(""), choice.label + " - " + choice.description);
 });
 
 test("prompt keeps a real editable window while transcript compacts large pasted text", () => {
