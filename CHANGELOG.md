@@ -4,6 +4,10 @@
 
 ## 2.2.3 - 2026-12-26
 
+北京时间 14:19:34 发布稳定版 [v2.2.3](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.3)。[PR #132](https://github.com/wicm84266964/Ant-Code/pull/132) 合并后，标签指向 `57b0ad3dbac9dbb1faa726d3167eecd87141ba4e`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51907491707)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51907914239) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/51908319307) 均通过。
+
+Windows 单元与集成测试 1,728 项通过，无跳过。Linux 主分支同套件 1,719 项通过、9 项跳过。两端 Dashboard 浏览器测试均为 49 项通过，无跳过。
+
 - 在 SuperAgent 终端输入 `/model`，用方向键和 Enter 选择操作。通过 `/model role` 在底部确认栏为分身、任务汇报、对话压缩或指定克隆体选模型，支持按渠道区分同名模型和设置思考档位。
 - 需求确认框可用滚轮或 PgUp、PgDn 翻阅长问题和选项，回答区和确认按钮保持可见。
 - 从总览进入的任务完成时，右栏自动回到顶部。主控草稿保留，回看历史和全屏阅读不受打断。
