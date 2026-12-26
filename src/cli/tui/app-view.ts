@@ -609,6 +609,7 @@ export function renderTuiAppView(s: ReturnType<typeof useTuiAppKeys>) {
     if (s.clipboardFeedback?.tone === "danger") return s.clipboardFeedback;
     if (feedback?.tone === "danger") return feedback;
     if (pendingActionStatus) return { text: pendingActionStatus, tone: "warning" } as const;
+    if (snapshot.controllerUsage?.compacting) return { text: "主控压缩中", tone: "running" } as const;
     if (snapshot.pendingApprovals) return { text: "等待审批", tone: "warning" } as const;
     if (snapshot.pending?.steering) return { text: "收到补充，等当前步骤结束", tone: "warning" } as const;
     if (snapshot.pending || snapshot.taskReportDraft) {

@@ -46,8 +46,17 @@ test("real dispatch, report and manual compaction use their own configured model
   } };
   await fs.writeFile(path.join(root, "settings.json"), JSON.stringify(settings));
   await trustWorkspace({ cwd, env });
-  const agent = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {} });
+  let observe = () => {};
+  const agent = await createSuperagent({ directory: path.join(root, "superagent"), env, notify() {}, onUpdate() { observe(); } });
+  const changes: boolean[] = [];
+  observe = () => {
+    const active = Boolean(agent.usage.compacting);
+    if (active !== (changes.at(-1) ?? false)) changes.push(active);
+    if (active) assert.equal(agent.usage.compaction, undefined);
+  };
   t.after(() => agent.close());
+  assert.match(await agent.compact("", new AbortController().signal), /暂无可进一步压缩/);
+  assert.deepEqual(changes.splice(0), [true, false]);
   await agent.register(cwd);
   for (const role of ["worker", "report", "compact"]) await agent.preference("role", role + " " + role);
   assert.match(await agent.chat("派发"), /已交给分身/);
@@ -60,7 +69,11 @@ test("real dispatch, report and manual compaction use their own configured model
   for (let i = 0; i < 8; i++) await agent.chat("原始记录" + i + "决定".repeat(300));
   const original = agent.conversationId;
   assert.equal(Object.hasOwn(agent.usage, "compaction"), false);
+  assert.deepEqual(changes, []);
+  await assert.rejects(agent.compact("", AbortSignal.abort()), { name: "AbortError" });
+  assert.deepEqual(changes.splice(0), [true, false]);
   assert.match(await agent.compact("保留决定", new AbortController().signal), /模型摘要/);
+  assert.deepEqual(changes.splice(0), [true, false]);
   assert.match(agent.usage.compaction ?? "", /模型摘要/);
   assert.equal(calls.at(-1)?.model, "compact");
   assert.match(calls.at(-1)!.body, /保留决定/);
@@ -68,4 +81,12 @@ test("real dispatch, report and manual compaction use their own configured model
   assert.equal(agent.conversationId, original);
   assert.ok((await agent.searchHistory("原始记录0")).length);
   assert.match(agent.usageReport(), /压缩 1 次/);
+  for (let i = 0; i < 8; i++) await agent.chat("补充记录" + i + "进度".repeat(150));
+  await agent.preference("context", "32k");
+  await agent.preference("context", "threshold 1%");
+  assert.deepEqual(changes, []);
+  await agent.chat("接着说");
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(calls.at(-2)?.model, "compact");
+  assert.equal(calls.at(-1)?.model, "main");
 });

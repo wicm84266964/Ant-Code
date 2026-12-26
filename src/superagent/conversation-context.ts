@@ -52,7 +52,7 @@ export async function prepareControllerHistory(options: {
   localOnly?: boolean; force?: boolean; focus?: string; onUsage?: (value: unknown) => void;
   summaryBudget?: ReturnType<typeof controllerPromptBudget>;
   history: History; gateway: ReturnType<typeof createLabModelGateway>; budget: ReturnType<typeof controllerPromptBudget>;
-  system: Message; turn: Message[]; signal?: AbortSignal; onCompactionSaveError?: () => void;
+  system: Message; turn: Message[]; signal?: AbortSignal; onCompactionStart?: () => void; onCompactionSaveError?: () => void;
 }) {
   const { history, gateway, budget, system, turn, signal } = options;
   const conversationId = history.id;
@@ -91,6 +91,7 @@ export async function prepareControllerHistory(options: {
   if (through === undefined) {
     return full;
   }
+  options.onCompactionStart?.();
   const tail = renderRows(rows.slice(rows.length - kept));
   const summaryLimit = Math.min(12_000, budget.window.summaryBytes, Math.max(300, Math.floor(budget.tokenLimit / 2)));
   const source = older.map(({ id, role, content, projectId }) => ({

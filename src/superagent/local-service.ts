@@ -257,9 +257,11 @@ export async function runSuperagentService(env: NodeJS.ProcessEnv) {
         case "detect-efforts":
           if (call.permissions?.readonly) throw new Error("只读模式无法保存检测结果。");
           return controller.detectEfforts();
-        case "refresh-models":
+        case "refresh-models": {
           if (call.permissions?.readonly) throw new Error("只读模式无法保存模型。请用 /model 查看已配置的模型。");
-          return controller.refreshModels();
+          const refreshed = await controller.refreshModels();
+          return value === "picker" ? refreshed : refreshed.message + "用 /model 查看。";
+        }
         case "models": return controller.modelCatalog(value === "role");
         case "select-model": return controller.selectModel(value);
         case "select-provider-model":

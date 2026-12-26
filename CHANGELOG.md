@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.2.4 - 2026-12-26
+
+- 子智能体提前整理阶段汇报时，进度会说明具体原因，例如运行超时、工具输出超限或联网搜索失败。主控和其他任务可继续运行。
+- 在 SuperAgent 终端执行 `/model refresh`，刷新当前渠道后直接打开模型选择器，定位到首个新增模型。左右键切换渠道，上下键选择模型，按 Enter 才切换主控模型。等待期间已开始输入时会保留草稿。
+- 手动执行 `/compact` 或自动压缩对话时，底栏和 `/status` 显示「主控压缩中」。
+- 使用 Node.js 24 在新版目录运行 `npm ci`。等在途任务完成后选择「关闭后台」，再启动 `ant-code`。现有配置和会话无需迁移。
+
+[2.2.4 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.2.4/docs/releases/2.2.4-superagent-progress-and-model-refresh_zh.md)
+
 ## 2.2.3 - 2026-12-26
 
 北京时间 14:19:34 发布稳定版 [v2.2.3](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.3)。[PR #132](https://github.com/wicm84266964/Ant-Code/pull/132) 合并后，标签指向 `57b0ad3dbac9dbb1faa726d3167eecd87141ba4e`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51907491707)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51907914239) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/51908319307) 均通过。

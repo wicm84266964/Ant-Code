@@ -17,7 +17,9 @@ export type ControllerModelProvider = { id: string; label: string };
 export type ControllerModelOption = Pick<LabModel, "id" | "label" | "description" | "thinking" | "contextTokens"> & {
   provider?: ControllerModelProvider;
   effortLevels?: string[];
+  newlyAdded?: boolean;
 };
+export type ControllerModelRefresh = { providerId: string; addedIds: string[]; message: string };
 export type ControllerEfforts = { current: string | null; levels: string[] };
 export type ControllerModelCatalog = {
   effortPicker?: boolean; current: string; currentProvider?: ControllerModelProvider; models: ControllerModelOption[];
@@ -44,6 +46,7 @@ export type ControllerUsage = {
   cachePercent?: number;
   cumulativePercent?: number;
   requesting?: boolean;
+  compacting?: boolean;
   compaction?: string;
   cachedPromptTokens?: number;
   providerInputTokens?: number;

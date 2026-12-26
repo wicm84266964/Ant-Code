@@ -119,6 +119,89 @@ test("footer distinguishes dispatch receipts, waiting and errors, including reco
   } finally { terminal.app.unmount(); }
 });
 
+test("the footer shows manual and automatic compaction until the service resumes", async () => {
+  const state: LocalSnapshot = { conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 0,
+    projectCount: 0, stopping: false, controllerUsage: { contextTokens: 32000 } };
+  const done = Promise.withResolvers<void>();
+  const terminal = renderController(state, async call => {
+    if (call.action !== "compact") return;
+    state.controllerUsage = { contextTokens: 32000, compacting: true };
+    await done.promise;
+    state.controllerUsage = { contextTokens: 32000, compaction: "模型摘要" };
+    return "已保留原始历史";
+  });
+  try {
+    terminal.stdin.write("/compact 保留决定\r");
+    await until(() => terminal.frame.includes("主控压缩中"));
+    assert.doesNotMatch(terminal.frame, /主控就绪/);
+    terminal.stdin.write("/status\r");
+    await until(() => terminal.frame.includes("主控压缩中 · 项目 0"));
+    done.resolve();
+    await until(() => terminal.frame.includes("主控就绪 · 模型摘要") && terminal.frame.includes("已保留原始历史"));
+    state.pending = { id: "chat", prompt: "继续" };
+    state.controllerUsage = { contextTokens: 32000, compacting: true };
+    const footer = () => terminal.frame.trimEnd().split("\n").at(-1)!;
+    await until(() => footer().includes("主控压缩中"));
+    assert.doesNotMatch(footer(), /模型摘要|主控回复中/);
+    state.controllerUsage = { contextTokens: 32000, requesting: true };
+    await until(() => footer().includes("主控回复中"));
+  } finally { done.resolve(); terminal.app.unmount(); }
+});
+
+test("refresh opens the updated channel at the first new model without switching on its own", async () => {
+  const first = { id: "first", label: "甲渠道" };
+  const second = { id: "second", label: "乙渠道" };
+  const state: LocalSnapshot = { model: "original", modelProviderId: first.id, conversation: [],
+    pending: null, notices: [], pendingApprovals: 0, activeTasks: 0, stopping: false };
+  const done = Promise.withResolvers<void>();
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async call => {
+    calls.push(call);
+    if (call.action === "refresh-models") {
+      await done.promise;
+      return { providerId: first.id, addedIds: ["fresh"], message: "已刷新「甲渠道」，新增 1 个模型。" };
+    }
+    if (call.action === "models") return {
+      current: "original", currentProvider: first,
+      models: [{ id: "original", provider: first }, ...Array.from({ length: 15 }, (_, i) => ({ id: "old" + i, provider: first })),
+        { id: "fresh", provider: first }, { id: "fresh", provider: second }]
+    };
+    if (call.action === "select-provider-model") return call.value;
+  });
+  try {
+    terminal.resize(60, 18);
+    terminal.stdin.write("/model refresh\r");
+    await until(() => terminal.frame.includes("正在刷新当前渠道的模型"));
+    done.resolve();
+    await until(() => terminal.frame.includes("> 甲渠道 · fresh · 新增"));
+    assert.match(terminal.frame, /←→ 渠道  ↑↓ 模型/);
+    assert.doesNotMatch(terminal.frame, /乙渠道 · fresh · 新增/);
+    assert.deepEqual(calls, [{ action: "refresh-models", value: "picker", permissions: {} }, { action: "models" }]);
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("主控模型已切换为 fresh · first"));
+    assert.deepEqual(calls.at(-1), { action: "select-provider-model", id: "first", value: "fresh" });
+  } finally { done.resolve(); terminal.app.unmount(); }
+});
+
+test("refresh leaves a new draft intact while the channel responds", async () => {
+  const done = Promise.withResolvers<void>();
+  const terminal = renderController(undefined, async call => {
+    if (call.action !== "refresh-models") return;
+    await done.promise;
+    return { providerId: "first", addedIds: [], message: "已刷新「甲渠道」，新增 0 个模型。" };
+  });
+  try {
+    terminal.stdin.write("/model refresh\r");
+    await until(() => terminal.frame.includes("正在刷新当前渠道的模型"));
+    terminal.stdin.write("新的问题");
+    await until(() => terminal.frame.includes("> 新的问题"));
+    done.resolve();
+    await until(() => terminal.frame.includes("已刷新「甲渠道」"));
+    assert.match(terminal.frame, /> 新的问题/);
+    assert.doesNotMatch(terminal.frame, /选择模型|正在刷新|读取失败/);
+  } finally { done.resolve(); terminal.app.unmount(); }
+});
+
 test("the model picker jumps channels and submits the channel of a shared model", async () => {
   const first = { id: "first", label: "第一渠道" };
   const second = { id: "second", label: "第二渠道" };
@@ -159,7 +242,7 @@ test("model slash menu navigates each action, scrolls on a short screen and leav
   const terminal = renderController(undefined, async (call) => {
     calls.push(call);
     if (call.action === "startup") return call.value ? "已设为默认" : "下次启动使用模型 A";
-    if (call.action === "models") return { current: "example", models: [] };
+    if (call.action === "models") return { current: "example", models: [{ id: "example", label: "example" }] };
     if (call.action === "refresh-models") return "已刷新模型目录";
     if (call.action === "select-model") return call.value;
   });
@@ -203,14 +286,16 @@ test("model slash menu navigates each action, scrolls on a short screen and leav
     await select("/model r", "role 为分身");
     await select(down, "refresh 刷新");
     terminal.stdin.write("\r");
-    await until(() => terminal.frame.includes("已刷新模型目录"));
+    await until(() => terminal.frame.includes("> example"));
     assert.equal(calls[3].action, "refresh-models");
+    terminal.stdin.write("\x1b");
+    await until(() => terminal.frame.includes("已刷新模型目录") && !terminal.frame.includes("选择模型"));
     await select("/model", "- 选择当前主控模型");
     await select(up, "use <模型名>");
     await select(" list", "list 列出");
     terminal.stdin.write("\r");
     await until(() => terminal.frame.includes("主控模型 example"));
-    assert.deepEqual(calls.slice(4), [{ action: "models" }]);
+    assert.deepEqual(calls.slice(4), [{ action: "models" }, { action: "models" }]);
   } finally {
     terminal.app.unmount();
   }

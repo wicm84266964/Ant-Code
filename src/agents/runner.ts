@@ -343,6 +343,7 @@ export async function runSubagent(options: {
     finishedAt: new Date().toISOString(),
     latestProgress: persistedPlanPackage?.ok
       ? `子智能体已完成；计划包已保存到 ${persistedPlanPackage.path}`
+      : result.metadata?.stagedReportReason ? `${result.metadata.stagedReportReason}，已生成阶段汇报`
       : result.partial ? "子智能体阶段性暂停，可继续" : result.ok ? "子智能体已完成" : result.interrupted ? "子智能体已中断，已保留工具记录和草稿" : (isPlainObject(result.error) ? String(result.error.message ?? "子智能体失败") : "子智能体失败"),
     toolCalls: result.tools ?? [],
     outputSummary: summarizeAgentOutput(result),
@@ -596,7 +597,7 @@ async function runModelSubagent(options: {
           }
           if (event.type === "context_compacted" || event.type === "tool_results_summarized") {
             await options.taskStore?.updateTask(options.taskId, {
-              latestProgress: "子任务上下文已压缩"
+              latestProgress: finalReportReason ? finalReportProgressText(finalReportReason) : "子任务上下文已压缩"
             });
           }
         }
@@ -707,7 +708,7 @@ async function runModelSubagent(options: {
         query: options.query,
         reason: {
           kind: "finalReportToolLoop",
-          message: "工具预算保护阀已触发，但模型仍请求继续调用工具，因此阶段性暂停，避免空转。",
+          message: `${finalReportCause(finalReportReason)}，模型仍请求调用工具，子任务已暂停。`,
           limit: budgetTracker.toolCalls
         },
         budget: asBudgetRecord(budget),
@@ -732,6 +733,7 @@ async function runModelSubagent(options: {
         outputFull: output.full,
         outputBytes: output.bytes,
         outputTruncated: output.truncated,
+        ...(finalReportReason ? { metadata: { stagedReportReason: finalReportCause(finalReportReason) } } : {}),
         contract: {
           type: contractSummary.type,
           summary: contractSummary.summary,
@@ -1420,11 +1422,22 @@ function formatFinalReportAfterBudgetPrompt(reason: BudgetReason) {
   ].join("\n");
 }
 
-function finalReportProgressText(reason: BudgetReason) {
-  if (canSoftLandBudgetHit(reason)) {
-    return "子任务已触发保护阀，正在停止工具并生成阶段汇报";
+function finalReportCause(reason: BudgetReason | null) {
+  const limit = Number(reason?.limit);
+  switch (reason?.kind) {
+    case "maxDurationMs": return limit % 60_000 === 0 ? `运行超过 ${limit / 60_000} 分钟` : `运行超过 ${limit / 1000} 秒`;
+    case "maxOutputBytes": return limit % 1000 === 0 ? `工具输出超过 ${limit / 1000} KB` : `工具输出超过 ${limit} 字节`;
+    case "maxRounds": return `已达 ${limit} 轮上限`;
+    case "maxToolCalls": return `工具调用将超过 ${limit} 次`;
+    case "maxConsecutiveFailures": return `工具连续失败 ${limit} 次`;
+    case "maxPermissionDenials": return `权限被拒 ${limit} 次`;
+    case "webSearchUnavailable": return "联网搜索失败，已停止重试";
+    default: return "子任务已达运行上限";
   }
-  return "网页来源失败已达到保护阀，正在基于已有结果生成最终汇报";
+}
+
+function finalReportProgressText(reason: BudgetReason) {
+  return `${finalReportCause(reason)}，正在整理阶段汇报`;
 }
 
 function skippedToolExecutionAfterGuardrail(name: string, reason: BudgetReason) {
