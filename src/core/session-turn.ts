@@ -3,7 +3,7 @@ import { toolResultBudget } from "./tool-delivery.ts";
 import { readToolEvidence } from "./tool-summary.ts";
 import { toolActivityTranscriptMessage } from "./session-tools.ts";
 import { toolLabel } from "../tools/labels.ts";
-import { buildInitialContext, formatProjectMemory } from "../context/builder.ts";
+import { formatProjectMemory, workerDirective } from "../context/builder.ts";
 import { loadConfig, type LabAgentConfig } from "../config/load-config.ts";
 import {
   applyRuntimeModelSelection,
@@ -22,6 +22,7 @@ import { createSessionStore } from "../storage/session-store.ts";
 import { serializeToolResult } from "../tools/result.ts";
 import { countLineChanges } from "../tools/diff.ts";
 import { createToolRuntime } from "../tools/runtime.ts";
+import { ESCALATE_TASK } from "../tools/definitions.ts";
 import { createWorkflowState, formatWorkflowContext, summarizeWorkflow, syncWorkflowCompletionOnFinal, type WorkflowState } from "../tools/workflow-tools.ts";
 import { getAgentProfile } from "../agents/profiles.ts";
 import { resolveMaxParallelReadonlyAgentRuns } from "../agents/orchestration-config.ts";
@@ -87,6 +88,7 @@ import {
   toolRoundLimitMessage,
   mainToolRoundLimitReached,
   contextOverflowMessage,
+  hasCurrentWorkerDirective,
   preparePromptBudgetForGateway,
   executeToolCalls
 } from "./session-health.ts";
@@ -131,9 +133,12 @@ import {
 
 export async function runSessionTurn(session: AgentSession, options: RunSessionTurnOptions) {
   const previousChanges = new Set(session.workflow.changes);
-  const quickMode = options.quickMode === true && !session.goal?.enabled;
+  let quickMode = options.quickMode === true && !session.goal?.enabled;
+  let workerMode = options.workerMode;
   const workSummary = options.projectWorkSummary;
-  const systemText = quickMode ? [
+  if (workSummary && (workerMode || !quickMode) && !session.context.system.includes(workSummary)) session.context.system.push(workSummary);
+  // Quick compaction stays local. Pass exactly the same system text as full mode.
+  let systemText = quickMode ? workerMode ? session.context.system.join("\n").trim() : [
     QUICK_SYSTEM_PROMPT,
     `Client surface: ${session.clientSurface}. Network mode: ${session.networkMode}. Sensitivity: ${session.sensitivity}.`,
     session.workspaceDiagnostic?.warning,
@@ -141,9 +146,22 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     ...formatProjectMemory(session.cwd, session.context.memory),
     workSummary
   ].filter(Boolean).join("\n") : undefined;
-  if (workSummary && !quickMode && !session.context.system.includes(workSummary)) session.context.system.push(workSummary);
   const quickSources = quickMode ? createQuickSources() : undefined;
-  const tools = quickMode ? session.context.tools.filter((tool) => !QUICK_EXCLUDED_TOOLS.has(String(tool.name))) : session.context.tools;
+  const tools = quickMode && !workerMode
+    ? session.context.tools.filter(tool => !QUICK_EXCLUDED_TOOLS.has(tool.name)) : session.context.tools;
+  const canUpgrade = () => workerMode === "solo" && options.prepareUpgrade !== undefined && (quickMode || !options.forbidDelegation);
+  function enabled(name: string) {
+    if (name === ESCALATE_TASK.name) return canUpgrade();
+    if (quickMode) return !QUICK_EXCLUDED_TOOLS.has(name);
+    return workerMode !== "solo" || name !== "agent_run";
+  }
+  function currentDirective(): SessionMessage | undefined {
+    if (!workerMode) return;
+    const disabled = tools.map(tool => tool.name).filter(name => !enabled(name));
+    return { role: "user", workerDirective: true,
+      content: workerDirective(session, quickMode ? "quick" : workerMode, disabled, !!options.forbidDelegation) };
+  }
+  let directive = currentDirective();
   const displayPrompt = typeof options.displayPrompt === "string" ? options.displayPrompt : options.prompt;
   const ingested = await ingestComposerDocuments({
     cwd: session.cwd,
@@ -216,12 +234,19 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
   });
   session.visualEvidence ??= createVisualEvidenceStore();
   const toolImages = createToolImageInput();
-  const toolRuntime = createToolRuntime({
+  let upgrade: ReturnType<NonNullable<RunSessionTurnOptions["prepareUpgrade"]>> | undefined;
+  let singleCall = false;
+  const makeRuntime = () => createToolRuntime({
     cwd: session.cwd,
     config: session.config,
     env: options.env,
     signal: options.signal,
-    allowedToolNames: quickMode ? new Set(tools.map((tool) => String(tool.name))) : undefined,
+    independentWorker: workerMode === "solo",
+    prepareUpgrade: canUpgrade() ? input => {
+      if (!singleCall) throw new Error("升级请求需单独调用。");
+      upgrade = options.prepareUpgrade!(input);
+    } : undefined,
+    allowedToolNames: quickMode || workerMode ? new Set(tools.map(tool => tool.name).filter(enabled)) : undefined,
     mcpRuntime,
     workflowState: session.workflow,
     visualEvidence: session.visualEvidence,
@@ -233,7 +258,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     parentSessionId: session.id,
     backgroundParentSessionId: session.id,
     hooksTrusted: options.hooksTrusted,
-    collectBackgroundResults: options.collectBackgroundResults,
+    collectBackgroundResults: workerMode === "collaborate" || options.collectBackgroundResults,
     onBackgroundAgentEvent: (event: Record<string, unknown>) => emitEvent(eventOptions, event),
     onBackgroundTerminalEvent: (event: Record<string, unknown>) => emitEvent(eventOptions, event),
     policy: {
@@ -247,16 +272,19 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       }
     }
   });
-  const delegationGuard = quickMode ? undefined : createDelegationGuard({
+  let toolRuntime = makeRuntime();
+  const delegationGuard = quickMode || workerMode ? undefined : createDelegationGuard({
     config: session.config,
     cwd: session.cwd,
     sessionId: session.id,
     prompt: options.prompt
   });
-  const reviewGate = quickMode ? undefined : createReviewGate({
+  const makeReviewGate = () => quickMode ? undefined : createReviewGate({
+    independent: workerMode === "solo",
     config: session.config,
     prompt: options.prompt
   });
+  let reviewGate = makeReviewGate();
   session.turnCount += 1;
   const metadata = createTurnMetadata(session, displayPrompt);
   const sessionStore = createSessionStore({
@@ -276,6 +304,13 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
 
   try {
   const historyBeforeTurn = session.messages.slice();
+  // Persist control data only in the model history. The displayed transcript
+  // and the user's original prompt remain unchanged on follow-up and restart.
+  if (directive && !hasCurrentWorkerDirective(historyBeforeTurn, directive)) {
+    historyBeforeTurn.push(directive);
+    session.messages.push(directive);
+    appendModelContextArchiveMessages(session, [directive]);
+  }
   const archivedUser = persistableUserTurnMessage(options.prompt, options.attachments ?? attachments);
   if (attachmentContext) archivedUser.attachmentContext = attachmentContext;
   session.messages.push(...persistableContextMessages([archivedUser]));
@@ -397,6 +432,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       gateway,
       tools,
       systemText,
+      directive,
       signal: options.signal,
       env: options.env,
       hooksTrusted: options.hooksTrusted,
@@ -605,7 +641,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       finalOutput = formatAssistantOutput(response.data);
       const thinking = thinkingForRound(thinkingCapture, round + 1, response.data);
       const outputHealth = analyzeAssistantOutputHealth(response.data, finalOutput, thinking, {
-        toolNames: tools.map((tool) => String(tool?.name ?? "")).filter(Boolean)
+        toolNames: tools.map(tool => tool.name).filter(enabled)
       });
       if ((!quickMode && OUTPUT_HEALTH_CHECK_ENABLED) || outputHealth.mustRetry) {
         const retryOutput = !quickMode && !outputHealth.ok && shouldRetryOutputHealth(outputHealth, outputHealthRetries);
@@ -783,6 +819,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       bytes: promptEstimate.bytes + assistantBytes, tokens: promptEstimate.tokens + Math.ceil(assistantBytes / 4)
     }, response.data.toolCalls.length, configuredToolLimit);
     let checkpointedResponseBatches = 0;
+    singleCall = response.data.toolCalls.length === 1;
     toolResults = await executeToolCalls(response.data.toolCalls, toolRuntime, {
       ...eventOptions,
       delivery: { session, env: options.env, maxBytes, canRead: tools.some(tool => tool.name === "tool_result_read") },
@@ -844,6 +881,21 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
         content: [{ type: "text", text: result.content }]
       };
       messages.push(toolMessage);
+    }
+    if (upgrade) {
+      // Keep the checkpointed call and its result adjacent. Never rewrite the
+      // prefix or restart a turn just to change the execution policy.
+      workerMode = await upgrade();
+      upgrade = undefined;
+      quickMode = false;
+      systemText = undefined;
+      toolRuntime = makeRuntime();
+      reviewGate = makeReviewGate();
+      directive = currentDirective();
+      if (directive) {
+        messages.push(directive);
+        turnMessages.push(directive);
+      }
     }
   }
 

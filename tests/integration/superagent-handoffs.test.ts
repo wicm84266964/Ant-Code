@@ -34,7 +34,8 @@ for (const scenario of ["any", "all", "stop-child", "guide-running", "general"])
       message.tool_calls = [tool("guide", "control_project_task", { taskId: controller.listTasks()[0].id, action: "guide", guidance: "CHANGE-DIRECTION" })];
     } else if (names.includes("dispatch_task")) {
       message.tool_calls = [tool("start", "dispatch_task", { title: "pair", projectId, cloneId, resumeTaskId,
-        objective: resumeTaskId ? "fix-review" : "run both", delivery: "code" })];
+        objective: resumeTaskId ? "fix-review" : "run both", delivery: "code", work: "investigate",
+        delegation: "parallel", assignment: "Check A and B independently for this integration." })];
     } else if (names.includes("agent_run")) {
       requests.push({ raw, affinity: req.headers["x-session-affinity"] });
       if (scenario === "guide-running") {
@@ -139,6 +140,13 @@ for (const scenario of ["any", "all", "stop-child", "guide-running", "general"])
     assert.equal(controller.listTasks().length, 1);
     assert.equal(current().sessionId, original.sessionId);
     assert.equal(requests.at(-1).affinity, original.sessionId);
+    const initial = JSON.parse(requests[0].raw);
+    for (const request of requests) {
+      const body = JSON.parse(request.raw);
+      assert.equal(request.affinity, original.sessionId);
+      assert.deepEqual(body.tools, initial.tools);
+      assert.deepEqual(body.messages[0], initial.messages[0]);
+    }
     assert.match(requests.at(-1).raw, /pair-delivered/);
     assert.ok((await controller.getActivity(current(), true)).operations.some(item => item.label === "上次交付"));
   } finally {

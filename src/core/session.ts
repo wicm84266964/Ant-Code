@@ -79,7 +79,7 @@ import { createVisualEvidenceStore } from "./visual-evidence.ts";
 export async function createSession(options: CreateSessionOptions): Promise<AgentSession> {
   let config = options.config ?? await loadConfig({ cwd: options.cwd, env: options.env });
   const clientSurface = normalizeClientSurfaceValue(options.clientSurface ?? (options.mode === "print" ? "print" : "tui"));
-  let context = await buildInitialContext({ cwd: options.cwd, config, env: options.env, clientSurface });
+  let context = await buildInitialContext({ cwd: options.cwd, config, env: options.env, clientSurface, workerMode: options.workerMode });
   const workspaceDiagnostic = await diagnoseWorkspace(options.cwd);
   const resumeResult = options.resume
     ? await resolveResumeMetadata({
@@ -94,7 +94,7 @@ export async function createSession(options: CreateSessionOptions): Promise<Agen
   const resumed = resumeResult?.metadata ?? null;
   if (resumeResult?.config && resumeResult.config !== config) {
     config = resumeResult.config;
-    context = await buildInitialContext({ cwd: options.cwd, config, env: options.env, clientSurface });
+    context = await buildInitialContext({ cwd: options.cwd, config, env: options.env, clientSurface, workerMode: options.workerMode });
   }
   applyModelContextBudget(config, config, contextTokensForConfig(config));
   const contextWindow = createContextWindow(config);

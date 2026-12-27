@@ -219,9 +219,12 @@ export function mergeModelArchiveIntoBase(baseMessages: unknown, modelMessages: 
   if (base.length === 0) {
     return model;
   }
-  const first = model[0];
+  // A worker policy precedes the real request in the model archive only.
+  // Align on that request so reopening doesn't prepend a second transcript.
+  const first = model[0]?.workerDirective ? model[1] : model[0];
   if (first?.role === "user") {
-    const index = findLastMessageIndex(base, first);
+    const index = model[0]?.workerDirective && stableMessageKey(base[0]) === stableMessageKey(first)
+      ? 0 : findLastMessageIndex(base, first);
     if (index >= 0) {
       return restorePersistedContextMessages(base.slice(0, index).concat(model), context);
     }

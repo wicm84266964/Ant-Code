@@ -14,7 +14,7 @@ import type { SubagentResult } from "../agents/runner.ts";
 import { collectHookTargetPaths } from "../hooks/events.ts";
 import { runHooks } from "../hooks/runner.ts";
 import { loadSkills, readSkill, runSkill } from "../skills/registry.ts";
-import { BUILT_IN_TOOLS } from "./definitions.ts";
+import { BUILT_IN_TOOLS, ESCALATE_TASK } from "./definitions.ts";
 import { documentIntakeTool } from "./document-tools.ts";
 import { editFileTool, globTool, grepTool, listFilesTool, readFileTool, readImageTool, writeFileTool } from "./file-tools.ts";
 import {
@@ -175,6 +175,8 @@ const EMPTY_RECORD: Record<string, unknown> = {};
 const TERMINAL_AGENT_TASK_STATUSES = new Set(["completed", "failed", "partial", "blocked", "cancelled", "interrupted"]);
 
 export type ToolRuntimeOptions = {
+  prepareUpgrade?: (input: Record<string, unknown>) => void;
+  independentWorker?: boolean;
   cwd: string;
   config?: ToolRuntimeConfig;
   env?: NodeJS.ProcessEnv;
@@ -228,7 +230,8 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
      * @param {Record<string, any>} input
      */
     async execute(name: string, input: Record<string, unknown>): Promise<unknown> {
-      const definition = tools.get(name) as ToolDefinition | undefined;
+      const definition: ToolDefinition | undefined = name === ESCALATE_TASK.name && options.prepareUpgrade
+        ? ESCALATE_TASK : tools.get(name);
       if (!definition) {
         return { ok: false, error: { code: "TOOL_NOT_FOUND", message: `Unknown tool: ${name}` } };
       }
@@ -258,6 +261,18 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
         return finishTool(options, name, input, definition, interruptedToolExecution(name, input, definition));
       }
 
+      if (name === ESCALATE_TASK.name && options.prepareUpgrade) {
+        try {
+          options.prepareUpgrade(input);
+        } catch (error) {
+          return finishTool(options, name, input, definition, { ok: false, error: {
+            code: "UPGRADE_UNAVAILABLE", message: error instanceof Error ? error.message : String(error)
+          } });
+        }
+        return finishTool(options, name, input, definition, { ok: true, result: {
+          message: "执行策略已调整。在原任务中继续，复用已有证据，不要重复写入。", assignment: input.assignment
+        } });
+      }
       if (name === "mcp_list") {
         if (!options.mcpRuntime) {
           return finishTool(options, name, input, definition, { ok: false, error: { code: "MCP_NOT_CONFIGURED", message: "MCP runtime is not available" } });
@@ -588,6 +603,7 @@ async function runSkillForTool(options: ToolRuntimeOptions, input: Record<string
   }
   const skill = result.skill as SkillRecord;
   if ("execution" in result && result.execution === "fork-ready") {
+    if (options.independentWorker) return blockedScope("SKILL_FORK_UNAVAILABLE", "该技能需要子智能体。可用 skill_read 查看说明。");
     const subagent = await runSkillSubagent(options, skill, String(input.message ?? ""));
     return {
       ok: subagent.ok === true,

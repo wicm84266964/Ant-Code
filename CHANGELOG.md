@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.2.5 - 2026-12-27
+
+- SuperAgent 按本次工作量分派任务。局部改动可用快速影分身，排查和修复由克隆体独立处理，需要分工时才启用子智能体。
+- 工作范围扩大时可在原会话升级，返工只需小改时可以切回快速执行。切换时保留已有消息前缀和工具目录，继续按当前权限执行。
+- 项目和通用任务的需求确认会在主控输入区空闲时自动打开。多个问题依次显示，答复后保留主控草稿，无需进入项目查找。
+- 使用 Node.js 24 在新版目录运行 `npm ci`。等在途任务结束后选择「关闭后台」，再启动 `ant-code`。现有配置和会话无需迁移。
+
+[2.2.5 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.2.5/docs/releases/2.2.5-superagent-task-routing_zh.md)
+
 ## 2.2.4 - 2026-12-26
 
 北京时间 16:03:21 发布稳定版 [v2.2.4](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.4)。[PR #134](https://github.com/wicm84266964/Ant-Code/pull/134) 合并后，标签指向 `f8f870a4a2a0e08d188d4e1910bfa5585369391e`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51918243545)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/51918670227) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/51919156768) 均通过。

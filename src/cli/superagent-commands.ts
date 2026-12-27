@@ -146,7 +146,7 @@ export async function sendSuperagentInput(
     case "/task": {
       if (!argument) throw new Error("用法 /task <任务 ID>。");
       const { task, output } = await connection.call<{ task: ProjectTask; output?: string }>({ action: "task", value: argument });
-      return [[task.title, task.id, executionModeLabel(task.mode), taskStatusLabel(task.status), task.reason].filter(Boolean).join(" · "),
+      return [[task.title, task.id, executionModeLabel(task), taskStatusLabel(task.status), task.reason].filter(Boolean).join(" · "),
         task.sessionId && `会话 ${task.sessionId}`, output].filter(Boolean).join("\n");
     }
     case "/cancel":

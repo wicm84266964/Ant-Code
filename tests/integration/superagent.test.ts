@@ -21,6 +21,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
   const followUp = "我换个目录";
   const requests = new Map<string, string[]>();
   const modelContexts = new Map<string, string>();
+  const modes = new Map<string, string>();
   const projectIds = new Map<string, string>();
   const gate = Promise.withResolvers<void>();
   const routineConclusion = "ROUTINE_JOB done，发现 2 项待处理记录。";
@@ -186,6 +187,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     } else {
       const job = JSON.stringify(prompt).includes("ROUTINE_JOB") ? "ROUTINE_JOB" : "CODE_JOB";
       requests.set(job, toolNames);
+      modes.set(job, body.messages.find(item => String(item.content).startsWith("[Ant Code worker]"))?.content);
       modelContexts.set(job, JSON.stringify(body.messages[0].content));
       await gate.promise;
       message.content = job === "ROUTINE_JOB" ? routineReport : job + " done";
@@ -240,8 +242,9 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.match(await controller.manageMemory("history", ""), /旧核验规则/);
     await controller.chat("执行日常检索和代码修改");
     await until(() => requests.size === 2);
-    assert.equal(requests.get("ROUTINE_JOB")?.includes("agent_run"), false);
-    assert.equal(requests.get("CODE_JOB")?.includes("agent_run"), true);
+    assert.deepEqual(requests.get("ROUTINE_JOB"), requests.get("CODE_JOB"));
+    assert.match(modes.get("ROUTINE_JOB") ?? "", /mode=quick\nUnavailable tools: .*agent_run/);
+    assert.match(modes.get("CODE_JOB") ?? "", /mode=solo\nUnavailable tools: .*agent_run/);
     assert.match(modelContexts.get("ROUTINE_JOB") ?? "", /使用已确认的新核验规则/);
     assert.doesNotMatch(modelContexts.get("ROUTINE_JOB") ?? "", /旧核验规则/);
     assert.doesNotMatch(modelContexts.get("CODE_JOB") ?? "", /使用已确认的新核验规则/);
@@ -624,7 +627,8 @@ async function testQuickImageTool(currentModel: string) {
     assert.deepEqual(await agent.listChildTaskParents(), []);
     const visionCalls = requests.filter(({ model }) => model === "vision-model");
     const executor = requests.filter(({ tools }) => tools.includes("read_image"));
-    assert.ok(executor.every(({ tools, model }) => model === currentModel && !tools.includes("agent_run")));
+    assert.ok(executor.every(({ messages, model }) => model === currentModel &&
+      messages.some(m => /mode=quick\nUnavailable tools: .*agent_run/.test(String(m.content)))));
     assert.equal(visionCalls.length, useCurrentModel ? 0 : 1);
     assert.equal(executor.length, useCurrentModel ? 3 : 2);
     if (useCurrentModel) {

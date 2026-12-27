@@ -827,6 +827,7 @@ export function persistableMessage(message: unknown, options: Record<string, unk
   if (role === "user" && typeof message.attachmentContext === "string" && message.attachmentContext) {
     persisted.attachmentContext = redactPersistedText(message.attachmentContext);
   }
+  if (role === "user" && message.workerDirective === true) persisted.workerDirective = true;
   if (message.interruptedDraft === true) {
     persisted.interruptedDraft = true;
   }
