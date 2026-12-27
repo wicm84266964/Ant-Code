@@ -4,6 +4,10 @@
 
 ## 2.2.5 - 2026-12-27
 
+北京时间 16:24:33 发布稳定版 [v2.2.5](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.5)。[PR #136](https://github.com/wicm84266964/Ant-Code/pull/136) 合并后，标签指向 `7ba6b000c183bc311733cee9b0d688de4082b44c`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52080108831)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52080575558) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/52081044652) 均通过。
+
+Windows 正式仓单元与集成测试 1,736 项通过，无跳过。Linux 主分支同套件 1,727 项通过、9 项跳过。两端 Dashboard 浏览器测试均为 49 项通过，无跳过。
+
 - SuperAgent 按本次工作量分派任务。局部改动可用快速影分身，排查和修复由克隆体独立处理，需要分工时才启用子智能体。
 - 工作范围扩大时可在原会话升级，返工只需小改时可以切回快速执行。切换时保留已有消息前缀和工具目录，继续按当前权限执行。
 - 项目和通用任务的需求确认会在主控输入区空闲时自动打开。多个问题依次显示，答复后保留主控草稿，无需进入项目查找。
