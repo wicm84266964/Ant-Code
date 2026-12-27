@@ -481,6 +481,13 @@ export function contextOverflowMessage(
   ].join("");
 }
 
+export function hasCurrentWorkerDirective(messages: SessionMessage[], directive: SessionMessage) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].workerDirective) return messages[i].content === directive.content;
+  }
+  return false;
+}
+
 type PromptBudgetInput = {
   session: AgentSession;
   prompt: string;
@@ -497,6 +504,7 @@ type PromptBudgetInput = {
   toolImageMessage?: SessionMessage;
   tools?: AgentSession["context"]["tools"];
   systemText?: string;
+  directive?: SessionMessage;
 };
 
 function estimateGatewayPrompt(input: PromptBudgetInput, messages: SessionMessage[]) {
@@ -631,6 +639,9 @@ async function compactHistoryForGateway(
   dropToolResultsNotInMessages(input.toolResults, input.session.messages);
 
   let nextMessages = rebuildCompactedGatewayMessages(input.session, input.systemText);
+  if (input.directive && !hasCurrentWorkerDirective(nextMessages, input.directive)) {
+    nextMessages.push(input.directive);
+  }
   if (!input.systemText) nextMessages = appendCompactContinueMessage(nextMessages);
   if (promptEstimateOverBudget(estimateGatewayPrompt(input, nextMessages), input.session.contextWindow)) {
     nextMessages = await compactInflightForGateway(input, nextMessages, true);

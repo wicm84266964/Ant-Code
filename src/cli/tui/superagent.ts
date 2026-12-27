@@ -3,6 +3,7 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { redactText } from "../../core/events.ts";
 import { dispatchStatusText, taskStatusLabel } from "../../superagent/controller.ts";
+import { canResumeTask, executionModeLabel } from "../../superagent/routing.ts";
 import type { SuperagentConnection } from "../../superagent/local-client.ts";
 import { STATE_HEARTBEAT_MS, TUI_CHAT_PAGE_SIZE, type ChatHistoryPage, type ChatMessage, type CloneDetail, type CloneSummary, type ControllerEfforts, type ControllerModelCatalog, type ControllerModelRefresh, type DispatchReceipt, type LocalSnapshot, type ShutdownConfirmation, type SuperagentPermissions, type TaskCommand, type TaskDetail, type TaskFile, type TaskHistoryPage, type TaskQuestionAnswer } from "../../superagent/local-protocol.ts";
 import type { ProjectRegistration } from "../../superagent/state.ts";
@@ -325,7 +326,7 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       }
       if (parent.status === "running" || parent.status === "queued") {
         if (parent.control !== "stopping") actions.push({ label: "[停止任务]", kind: "controller-halt", value });
-      } else if ((parent.mode === "high" || parent.scope === "general") && parent.sessionId && !options?.permissions.readonly && !taskDetail?.archiveOnly) {
+      } else if (canResumeTask(parent) && !options?.permissions.readonly && !taskDetail?.archiveOnly) {
         actions.push({ label: "[接续任务]", kind: "controller-reopen", value });
       }
     } else if (reader.kind === "child" && child?.stoppable) {
@@ -338,7 +339,8 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
       title,
       lines: [
         ...(readingExecution && parent ? [
-          line("◆  " + [reader.kind === "child" ? child?.profile || "子智能体" : parent.mode === "high" ? "克隆体任务" : parent.cloneId ? "克隆体维护" : "影分身",
+          line("◆  " + [reader.kind === "child" ? child?.profile || "子智能体" : parent.route || parent.mode === "high"
+            ? executionModeLabel(parent) : parent.cloneId ? "克隆体维护" : "影分身",
             reader.kind === "child" ? parent.title : task?.project, parent.id.slice(0, 8)].filter(Boolean).join("  ·  "), false, "yellow", { bold: true })
         ] : []),
         ...(readingExecution && error ? [line("无法读取任务详情 · " + stripVTControlCharacters(error).replace(/[\r\n]+/g, " "), false, "yellow")] : []),
@@ -794,12 +796,15 @@ export function useSuperagentState(options: TuiSuperagentOptions | undefined, cw
     async answerQuestion(id: string, answer: TaskQuestionAnswer) {
       try {
         const accepted = await connection.call<boolean>({ action: "answer-question", value: id, answer }, AbortSignal.timeout(5000));
+        patchSnapshot(current => ({ ...current, questions: current.questions?.filter(item => item.id !== id) }));
         const concurrency = snapshot.questions?.some((question) => question.id === id && question.kind === "concurrency");
         notify(!accepted ? "该问题已回答或取消" : concurrency
           ? answer.cancelled ? "已取消立即启动" : "已提交并发决定"
           : answer.cancelled ? "已取消回答，任务已收到" : "已提交回答，任务继续");
+        return true;
       } catch (error) {
         report(error);
+        return false;
       }
     },
     interrupt() {

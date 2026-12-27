@@ -896,6 +896,10 @@ test("fork skills run through a hidden local subagent and create a task record",
     }
   });
 
+  const solo = createToolRuntime({ cwd, config: runtime.config, env: {}, independentWorker: true });
+  const blocked = await solo.execute("skill_run", { name: "demo-fork", message: "find ForkSkill" });
+  assert.equal(blocked.error.code, "SKILL_FORK_UNAVAILABLE");
+  assert.equal((await solo.execute("skill_read", { name: "demo-fork" })).ok, true);
   const result = await runtime.execute("skill_run", {
     name: "demo-fork",
     message: "find ForkSkill"

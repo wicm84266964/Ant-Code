@@ -1064,7 +1064,8 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   const pendingRemoteQuestionId = pendingQuestion?.remoteQuestionId;
   const remoteQuestions = s.controller?.snapshot.questions;
   const answerRemoteQuestion = s.controller?.answerQuestion;
-  const shownConcurrencyQuestions = useRef(new Set<string>());
+  const submittedQuestions = useRef(new Set<string>());
+  const [retryQuestion, setRetryQuestion] = useState<{ id: string; draft: string }>();
   const shownApprovals = useRef(new Set<string>());
   const remoteApprovals = s.controller?.snapshot.approvals;
   const reader = commandPanel?.controllerReader;
@@ -1096,14 +1097,20 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   const openRemoteQuestion = useCallback((question: NonNullable<typeof remoteQuestions>[number]) => {
     if (!answerRemoteQuestion) return;
     const prompt = normalizeQuestionPrompt(question.request);
-    const header = question.title + " · " + prompt.header;
+    const header = [question.project, question.title, prompt.header].filter(Boolean).join(" · ");
     addEntry("question", header, prompt.question);
     setCommandPanel(null);
     replaceQuestionDraft("");
     setMode("question");
     setPendingQuestion({
       ...prompt, header, remoteQuestionId: question.id,
-      resolve: (answer) => { void answerRemoteQuestion(question.id, answer); },
+      resolve: async (answer) => {
+        submittedQuestions.current.add(question.id);
+        if (!await answerRemoteQuestion(question.id, answer)) {
+          submittedQuestions.current.delete(question.id);
+          setRetryQuestion({ id: question.id, draft: answer.answer });
+        }
+      },
     });
   }, [addEntry, answerRemoteQuestion, replaceQuestionDraft, setCommandPanel, setMode, setPendingQuestion]);
 
@@ -1116,17 +1123,24 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   }, [pendingRemoteQuestionId, remoteQuestions, replaceQuestionDraft, setMode, setPendingQuestion]);
 
   useEffect(() => {
-    const shown = shownConcurrencyQuestions.current;
-    for (const id of shown) {
-      if (!remoteQuestions?.some((question) => question.id === id)) shown.delete(id);
+    const submitted = submittedQuestions.current;
+    for (const id of submitted) {
+      if (!remoteQuestions?.some((question) => question.id === id)) submitted.delete(id);
     }
-    if (!startupConfirmed || !trusted || mode !== "input" || pendingQuestion || pendingApproval || commandPanel || nextApproval) return;
-    const question = remoteQuestions?.find((item) => item.kind === "concurrency" && !shown.has(item.id));
+    if (!startupConfirmed || !trusted || mode !== "input" || pendingQuestion || pendingApproval || commandPanel ||
+        nextApproval || modelPickerOpen || s.controller?.snapshot.projectOpening) return;
+    const retry = remoteQuestions?.find(item => item.id === retryQuestion?.id);
+    if (inputBuffer && !retry) return;
+    const question = retry ?? remoteQuestions?.find((item) => !submitted.has(item.id));
     if (question) {
-      shown.add(question.id);
       openRemoteQuestion(question);
+      if (retryQuestion?.id === question.id) {
+        replaceQuestionDraft(retryQuestion.draft);
+        setRetryQuestion(undefined);
+      }
     }
-  }, [startupConfirmed, trusted, mode, pendingQuestion, pendingApproval, commandPanel, remoteQuestions, openRemoteQuestion, nextApproval]);
+  }, [startupConfirmed, trusted, mode, pendingQuestion, pendingApproval, commandPanel, remoteQuestions, openRemoteQuestion,
+    nextApproval, modelPickerOpen, s.controller?.snapshot.projectOpening, inputBuffer, retryQuestion, replaceQuestionDraft]);
 
   function openCloneInput(id: string, action: string) {
     const controller = s.controller;
@@ -1447,8 +1461,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
       }
       if (action === "controller-question") {
         const question = remoteQuestions?.find((item) => item.id === value);
-        if (question && !current.pendingQuestion && !current.pendingApproval) {
-          if (question.kind === "concurrency") shownConcurrencyQuestions.current.add(question.id);
+        if (question && !submittedQuestions.current.has(question.id) && !current.pendingQuestion && !current.pendingApproval) {
           openRemoteQuestion(question);
         }
         return true;

@@ -45,6 +45,7 @@ export const DEFAULT_RESUME_CONTEXT_TOKENS = 200_000;
 export const DEFAULT_RESUME_CONTEXT_BYTES = 1_000_000;
 
 export type CreateSessionOptions = {
+  workerMode?: "solo" | "collaborate";
   cwd: string;
   config?: LabAgentConfig;
   mode: "interactive" | "print";
@@ -70,6 +71,7 @@ export type SessionAttachmentChip = {
 
 export type SessionMessage = {
   role: string;
+  workerDirective?: true;
   content?: unknown;
   thinking?: unknown;
   name?: string;
@@ -174,6 +176,9 @@ export type TurnChangeTracker = {
 };
 
 export type RunSessionTurnOptions = {
+  workerMode?: "solo" | "collaborate";
+  forbidDelegation?: boolean;
+  prepareUpgrade?: (input: Record<string, unknown>) => () => Promise<"solo" | "collaborate">;
   collectBackgroundResults?: boolean;
   prompt: string;
   projectWorkSummary?: string;

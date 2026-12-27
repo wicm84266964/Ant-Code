@@ -76,7 +76,7 @@ export function shouldRequestReview(options: { routeDecision?: Record<string, un
   };
 }
 
-export function createReviewGate(options: { config?: unknown; prompt?: unknown } = {}) {
+export function createReviewGate(options: { config?: unknown; prompt?: unknown; independent?: boolean } = {}) {
   const config = normalizeReviewGateConfig(options.config);
   const state: ReviewGateState = {
     config,
@@ -130,6 +130,13 @@ export function createReviewGate(options: { config?: unknown; prompt?: unknown }
       if (isImplementationTool(name)) {
         state.executionStarted = true;
       }
+      if (options.independent) {
+        if (name === "edit_file" || name === "write_file") state.verifierSeen = false;
+        else if (exec.ok === true && (name === "ts_diagnostics" ||
+          (["powershell", "bash"].includes(name) && /\b(?:test|verify|check|tsc|pytest|vitest|jest)\b/iu.test(String(input.command))))) {
+          state.verifierSeen = true;
+        }
+      }
       if (name === "todo_write") {
         state.workflow.todo = workflowStatsFromItems(asRecord(exec.result).todos ?? input.items ?? input.todos ?? input.tasks ?? input.list);
       }
@@ -156,7 +163,7 @@ export function createReviewGate(options: { config?: unknown; prompt?: unknown }
       return {
         level: state.config.mode === "require" ? "require" : "remind",
         reasons,
-        text: [
+        text: options.independent ? "核对尚未验证的改动。自行完成必要检查，已通过的无需重复，无法验证时说明原因。" : [
           "[Ant Code review gate]",
           `当前任务进入${reviewGateLabel(reasons)}，但尚未看到 reviewer/verifier 结果。`,
           `触发原因：${reasons.join("；")}。`,

@@ -1,3 +1,16 @@
+// Offered only to a SuperAgent worker with an active upgrade handler.
+export const ESCALATE_TASK = {
+  name: "escalate_task",
+  description: "Call alone only when evidence shows the current tools are insufficient. Continue the same task after the switch. Never use for retry, permission denial, routine validation or file count.",
+  risk: "read", supportsAbort: false,
+  inputSchema: { type: "object", required: ["evidence"], properties: {
+    evidence: { type: "string", description: "Observed fact and missing capability." },
+    work: { type: "string", enum: ["investigate", "extended", "impact"], description: "Switch from quick to independent full workflow." },
+    delegation: { type: "string", enum: ["parallel", "review", "specialist"], description: "Only for a genuinely independent deliverable." },
+    assignment: { type: "string", description: "Specific evidence or output expected of the child." }
+  } }
+};
+
 export const BUILT_IN_TOOLS = Object.freeze([
   {
     name: "tool_result_read",
@@ -743,6 +756,18 @@ export const BUILT_IN_TOOLS = Object.freeze([
   }
 ]);
 
-export function getToolDefinitions() {
+export function getToolDefinitions(): Array<{
+  name: string; description: string; risk: string; supportsAbort: boolean;
+  inputSchema: { type: string; properties: Record<string, unknown>; required?: string[]; [key: string]: unknown };
+}> {
   return BUILT_IN_TOOLS.map((tool) => ({ ...tool, inputSchema: { ...tool.inputSchema } }));
+}
+
+// The order and schemas are part of the worker's cached prefix. Keep execution
+// authorization separate, and avoid advertising automatic delegation.
+export function getWorkerToolDefinitions() {
+  const tools = getToolDefinitions();
+  const agent = tools.find(tool => tool.name === "agent_run");
+  if (agent) agent.description = "Collaborate mode only. Run the assigned specialist. For edits supply writeScope and acceptance. Use the same waitForGroup and wakeParent across a group.";
+  return [...tools, ESCALATE_TASK];
 }

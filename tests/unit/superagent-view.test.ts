@@ -1048,6 +1048,73 @@ test("the controller shows its usage below the input and opens each concurrency 
   }
 });
 
+test("the main chat opens remote questions in order and keeps the draft while other tasks update", async () => {
+  const state: LocalSnapshot = {
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 2, stopping: false,
+    questions: [
+      { id: "first", taskId: "a", title: "迁移数据", project: "alpha", request: { question: "输入字段名" } },
+      { id: "second", taskId: "b", title: "核对输出", project: "beta", request: { question: "选择输出格式", choices: ["CSV", "JSON"] } }
+    ]
+  };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async call => {
+    calls.push(call);
+    state.questions = state.questions?.filter(q => q.id !== call.value);
+    return true;
+  });
+  try {
+    await until(() => terminal.frame.includes("回答>") && terminal.frame.includes("alpha"));
+    terminal.stdin.write("field123");
+    await until(() => terminal.frame.includes("field123"));
+    state.conversation = [{ role: "assistant", content: "另一个项目已完成" }];
+    state.activeTasks = 1;
+    await until(() => terminal.frame.includes("另一个项目已完成"));
+    assert.match(terminal.frame, /field123/);
+    terminal.stdin.write("\r");
+    await until(() => terminal.frame.includes("beta") && terminal.frame.includes("选择输出格式"));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].value, "first");
+    assert.equal(calls[0].answer?.answer, "field123");
+    state.questions = [];
+    await until(() => !terminal.frame.includes("[确认]") && !terminal.frame.includes("[需求确认"));
+    assert.equal(calls.length, 1);
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
+test("pending questions preserve the main composer, and a failed reply restores the answer", async () => {
+  const state: LocalSnapshot = {
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false, questions: []
+  };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async call => {
+    calls.push(call);
+    if (calls.length === 1) throw new Error("提交失败，请重试");
+    state.questions = [];
+    return true;
+  });
+  try {
+    await until(() => terminal.frame.includes("主控就绪"));
+    terminal.stdin.write("draft123");
+    await until(() => terminal.frame.includes("draft123"));
+    state.questions = [{ id: "retry", taskId: "a", project: "alpha", title: "迁移", request: { question: "输入列名" } }];
+    await until(() => terminal.frame.includes("[需求确认 1]"));
+    assert.match(terminal.frame, /draft123/);
+    terminal.click("[需求确认 1]");
+    await until(() => terminal.frame.includes("回答>"));
+    terminal.stdin.write("col456");
+    await until(() => terminal.frame.includes("回答> col456"));
+    terminal.stdin.write("\r");
+    await until(() => calls.length === 1 && terminal.frame.includes("回答> col456"));
+    terminal.stdin.write("\r");
+    await until(() => calls.length === 2 && terminal.frame.includes("draft123") && !terminal.frame.includes("[需求确认"));
+    assert.ok(calls.every(call => call.value === "retry" && call.answer?.answer === "col456"));
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("a task question sends a clicked answer and an explicit cancellation back to the right question", async () => {
   const state: LocalSnapshot = {
     conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false,
@@ -1062,9 +1129,7 @@ test("a task question sends a clicked answer and an explicit cancellation back t
   });
   try {
     terminal.resize(64, 20);
-    await until(() => terminal.frame.includes("[侧栏]") && terminal.frame.includes("[需求确认 1]"));
-    terminal.click("[需求确认 1]");
-    await until(() => terminal.frame.includes("[确认]"));
+    await until(() => terminal.frame.includes("[侧栏]") && terminal.frame.includes("[需求确认 1]") && terminal.frame.includes("[确认]"));
     terminal.click("加上实验记录");
     await until(() => terminal.frame.includes("> (x) 加上实验记录"));
     terminal.click("[确认]");
@@ -1073,8 +1138,6 @@ test("a task question sends a clicked answer and an explicit cancellation back t
     assert.equal(calls[0].value, "q1");
     assert.deepEqual(calls[0].answer?.selectedChoices, ["加上实验记录"]);
     state.questions = [{ id: "q2", taskId: "t2", title: "另一任务", project: "alpha", request: { question: "请提供名称" } }];
-    await until(() => terminal.frame.includes("[需求确认 1]"));
-    terminal.click("[需求确认 1]");
     await until(() => terminal.frame.includes("回答>"));
     terminal.stdin.write("\x1b");
     await until(() => calls.length === 2 && !terminal.frame.includes("回答>"));

@@ -1005,7 +1005,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
   const forceExitTui = useCallback((reason: string) => {
     const current = stateRef.current;
     current.pendingApproval?.resolve?.(false);
-    current.pendingQuestion?.resolve?.({ answer: "", selectedChoice: null });
+    if (!current.pendingQuestion?.remoteQuestionId) current.pendingQuestion?.resolve?.({ answer: "", selectedChoice: null });
     interruptCurrentTurn(reason);
     for (const controller of backgroundControllersRef.current.values()) {
       if (!controller.signal.aborted) {
@@ -1207,7 +1207,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     if (action === "exit") {
       setExitConfirmUntilValue(0);
       current.pendingApproval?.resolve?.(false);
-      current.pendingQuestion?.resolve?.({ answer: "", selectedChoice: null });
+      if (!current.pendingQuestion?.remoteQuestionId) current.pendingQuestion?.resolve?.({ answer: "", selectedChoice: null });
       interruptCurrentTurn("ctrl-c-exit");
       exit();
       return;

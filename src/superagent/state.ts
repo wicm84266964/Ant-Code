@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteFile } from "../storage/durable-file.ts";
 import { nextCloneRun, type CloneSchedule } from "./clone-schedule.ts";
-import { resolveCloneRoute, type resolveDeliveryRoute } from "./routing.ts";
+import { canResumeTask, resolveCloneRoute, type DeliveryType, type TaskRoute } from "./routing.ts";
 
 export type ProjectRegistration = { id: string; name: string; cwd: string; fullAccessGranted?: boolean; sourceTaskId?: string };
 // Existing records have projectId and no scope. General work never enters the registry.
@@ -23,7 +23,8 @@ type TaskStatus = "queued" | "running" | "completed" | "failed" | "interrupted";
 export type ProjectTask = TaskScope & {
   id: string;
   title?: string;
-  delivery?: ReturnType<typeof resolveDeliveryRoute>["delivery"];
+  delivery?: DeliveryType;
+  route?: TaskRoute;
   mode: "quick" | "high";
   reason: string;
   status: TaskStatus;
@@ -203,10 +204,10 @@ export async function openSuperagentState(directory: string) {
         if (clone?.schedule && clone.status === "active" && clone.nextRunAt === dueAt) clone.nextRunAt = nextCloneRun(clone.schedule);
       });
     },
-    async createTask(projectId: string | undefined, title: string, route: Pick<ProjectTask, "delivery" | "mode" | "reason">, taskId: string = randomUUID(),
+    async createTask(projectId: string | undefined, title: string, route: Pick<ProjectTask, "delivery" | "mode" | "reason" | "route">, taskId: string = randomUUID(),
       cloneId?: string, dueAt?: string, queuedCloneInput?: string, worker?: ProjectTask["worker"]) {
       const task: ProjectTask = {
-        id: taskId, ...taskScope(projectId), title, delivery: route.delivery, mode: route.mode, reason: route.reason,
+        id: taskId, ...taskScope(projectId), title, delivery: route.delivery, mode: route.mode, reason: route.reason, route: route.route,
         status: "queued", createdAt: new Date().toISOString(), cloneId, queuedCloneInput, worker, cloneTask: route.mode === "high"
       };
       return mutate((snapshot) => {
@@ -223,12 +224,22 @@ export async function openSuperagentState(directory: string) {
         return { ...task };
       });
     },
-    async reopenTask(id: string, queuedCloneInput?: string) {
+    async updateRoute(task: ProjectTask, change: Pick<ProjectTask, "mode" | "route" | "reason" | "cloneTask">) {
+      await mutate(snapshot => {
+        const record = snapshot.tasks.find(item => item.id === task.id);
+        if (!record || record.status !== "running") throw new Error("任务已停止。");
+        Object.assign(record, change);
+      });
+      Object.assign(task, change);
+    },
+    async reopenTask(id: string, queuedCloneInput?: string, next?: Pick<ProjectTask, "delivery" | "mode" | "reason" | "route">) {
       return mutate((snapshot) => {
         const task = snapshot.tasks.find((item) => item.id === id);
-        if (!task?.sessionId || (task.mode !== "high" && task.scope !== "general") || ["queued", "running"].includes(task.status)) {
-          throw new Error("只能续办已结束的通用任务或项目克隆体任务。");
+        if (!task || !canResumeTask(task) || ["queued", "running"].includes(task.status)) {
+          throw new Error("只能接续有可用会话且已经结束的任务。");
         }
+        if (next) Object.assign(task, { mode: next.mode, delivery: next.delivery, reason: next.reason,
+          route: next.route, cloneTask: next.mode === "high" });
         task.status = "queued";
         task.queuedCloneInput = queuedCloneInput;
         delete task.verification;
