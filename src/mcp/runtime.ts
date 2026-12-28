@@ -1,3 +1,4 @@
+import { createHttpTransport } from "./http.ts";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { decidePermission, type PermissionRequest } from "../permissions/policy-engine.ts";
@@ -24,6 +25,10 @@ type McpServer = {
   description: string;
   enabled: boolean;
   transport: unknown;
+  url: string;
+  token?: string;
+  authMissing: boolean;
+  startupTimeoutMs: number;
   command: string;
   args: string[];
   cwd: string | null;
@@ -37,7 +42,9 @@ type McpServer = {
 type StdioSession = {
   name: string;
   status: string;
-  child: import("node:child_process").ChildProcessWithoutNullStreams;
+  startupMs?: number;
+  revision?: number;
+  child?: import("node:child_process").ChildProcessWithoutNullStreams;
   lines: McpLineReader | null;
   stderr: string;
   scrubbedEnv: string[];
@@ -45,7 +52,7 @@ type StdioSession = {
   lastError: McpSessionError | null;
   serverInfo: Record<string, unknown> | null;
   request: (method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
-  notify: (method: string, params: Record<string, unknown>) => void;
+  notify: (method: string, params: Record<string, unknown>) => void | Promise<void>;
   close: () => void;
 };
 
@@ -99,13 +106,62 @@ function mcpServersFromConfig(config: Record<string, unknown> | undefined): unkn
  * }} options
  */
 export function createMcpRuntime(options: {
+  sessions?: Map<string, StdioSession>;
   cwd: string;
   config?: Record<string, unknown>;
   policy?: Record<string, unknown>;
   approve?: (request: { toolName: string; input: Record<string, unknown>; decision: Record<string, unknown>; definition: Record<string, unknown> }) => Promise<boolean> | boolean;
 } = { cwd: process.cwd() }) {
   const servers = normalizeServers(mcpServersFromConfig(options.config));
-  const sessions = new Map<string, StdioSession>();
+  const sessions = options.sessions ?? new Map<string, StdioSession>();
+  async function open(serverName: unknown, signal?: AbortSignal, endpointApproved = false): Promise<SessionResult> {
+    const selected = findServer(servers, serverName);
+    if (!selected.ok) return selected;
+    const server = selected.server;
+    if (server.transport === "http" && !endpointApproved) {
+      const decision = decidePermission({
+        cwd: options.cwd, toolName: "mcp:" + server.name, risk: "network", networkHosts: [server.url], summary: "Connect to MCP server " + server.name
+      }, { workspace: options.cwd, ...options.policy });
+      if (decision.decision !== "allow" && !(decision.decision === "ask" && await options.approve?.({
+        toolName: "mcp_call", input: { server: server.name, tool: "connect", arguments: { url: new URL(server.url).origin } },
+        decision, definition: { risk: "network", description: "Connect to " + new URL(server.url).origin }
+      }))) return { ok: false, blocked: true, decision, error: { code: "MCP_NETWORK_DENIED", message: decision.reason } };
+    }
+    if (signal?.aborted) return interrupted();
+    const connection = ensureSession(server, options.cwd, sessions, options.config);
+    if (!signal) return connection;
+    // Cancellation detaches one subscriber without cancelling a shared startup.
+    return new Promise<SessionResult>((resolve, reject) => {
+      const onAbort = () => resolve(interrupted());
+      signal.addEventListener("abort", onAbort, { once: true });
+      connection.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+  }
+
+  async function list(serverName: unknown, field: "tools" | "resources" | "prompts", signal?: AbortSignal, refresh = false) {
+    const connected = await open(serverName, signal);
+    if (!connected.ok) return connected;
+    const { session } = connected;
+    if (field === "tools" && refresh) invalidateTools(session);
+    if (field === "tools" && session.toolsCache) return { ok: true as const, rows: session.toolsCache, cached: true };
+    const revision = session.revision;
+    const rows: unknown[] = [];
+    const seen = new Set<string>();
+    let cursor = "";
+    do {
+      const page = await requestFromSession(session, field + "/list", cursor ? { cursor } : {}, signal);
+      if (!page.ok) return page;
+      const data = asRecord(page.result);
+      const entries = data[field];
+      if (!Array.isArray(entries)) return { ok: false as const, error: { code: "MCP_INVALID_RESPONSE", message: "Missing " + field } };
+      for (const item of entries) rows.push(item);
+      cursor = typeof data.nextCursor === "string" ? data.nextCursor : "";
+      if (cursor && seen.has(cursor)) return { ok: false as const, error: { code: "MCP_CURSOR_LOOP", message: "Repeated pagination cursor" } };
+      seen.add(cursor);
+    } while (cursor);
+    if (field === "tools" && session.revision === revision) session.toolsCache = rows;
+    return { ok: true as const, rows, cached: false };
+  }
 
   return {
     listServers() {
@@ -137,6 +193,7 @@ export function createMcpRuntime(options: {
             transport: server.transport,
             status: sessionStatus(session, server),
             cachedTools: session?.toolsCache?.length ?? 0,
+            startupMs: session?.startupMs,
             scrubbedEnv: session?.scrubbedEnv ?? [],
             stderr: summarizeStderr(session?.stderr ?? ""),
             lastError: session?.lastError ?? null
@@ -152,7 +209,7 @@ export function createMcpRuntime(options: {
       }
       closeStoredSession(sessions.get(server.server.name));
       sessions.delete(server.server.name);
-      const connected = await ensureSession(server.server, options.cwd, sessions, options.config);
+      const connected = await open(serverName);
       return connected.ok
         ? { ok: true, server: server.server.name, status: "connected" }
         : connected;
@@ -168,49 +225,27 @@ export function createMcpRuntime(options: {
       return { ok: true, server: server.server.name, status: "disconnected" };
     },
 
-    /**
-     * @param {string} serverName
-     */
-    async listTools(serverName: string) {
-      const connected = await readySession(servers, serverName, options.cwd, sessions, options.config);
-      if (!connected.ok) {
-        return connected;
-      }
-      if (connected.session.toolsCache) {
-        return { ok: true, tools: connected.session.toolsCache, cached: true };
-      }
-      const response = await requestFromSession(connected.session, "tools/list", {});
-      if (!response.ok) {
-        return response;
-      }
-      connected.session.toolsCache = Array.isArray(asRecord(response.result).tools) ? asRecord(response.result).tools as unknown[] : [];
-      return { ok: true, tools: connected.session.toolsCache, cached: false };
+    async listTools(serverName: string, refresh = false, signal?: AbortSignal) {
+      const res = await list(serverName, "tools", signal, refresh);
+      return res.ok ? { ok: true as const, tools: res.rows, cached: res.cached } : res;
     },
 
-    async listPrompts(serverName: unknown) {
-      const connected = await readySession(servers, serverName, options.cwd, sessions, options.config);
-      if (!connected.ok) {
-        return connected;
-      }
-      const response = await requestFromSession(connected.session, "prompts/list", {});
-      return response.ok ? { ok: true, prompts: Array.isArray(asRecord(response.result).prompts) ? asRecord(response.result).prompts : [] } : response;
+    async listPrompts(serverName: unknown, signal?: AbortSignal) {
+      const res = await list(serverName, "prompts", signal);
+      return res.ok ? { ok: true as const, prompts: res.rows } : res;
     },
 
-    async listResources(serverName: unknown) {
-      const connected = await readySession(servers, serverName, options.cwd, sessions, options.config);
-      if (!connected.ok) {
-        return connected;
-      }
-      const response = await requestFromSession(connected.session, "resources/list", {});
-      return response.ok ? { ok: true, resources: Array.isArray(asRecord(response.result).resources) ? asRecord(response.result).resources : [] } : response;
+    async listResources(serverName: unknown, signal?: AbortSignal) {
+      const res = await list(serverName, "resources", signal);
+      return res.ok ? { ok: true as const, resources: res.rows } : res;
     },
 
-    async readResource(serverName: unknown, uri: unknown) {
-      const connected = await readySession(servers, serverName, options.cwd, sessions, options.config);
+    async readResource(serverName: unknown, uri: unknown, signal?: AbortSignal) {
+      const connected = await open(serverName, signal);
       if (!connected.ok) {
         return connected;
       }
-      const response = await requestFromSession(connected.session, "resources/read", { uri });
+      const response = await requestFromSession(connected.session, "resources/read", { uri }, signal);
       return response.ok ? { ok: true, resource: response.result } : response;
     },
 
@@ -259,30 +294,17 @@ export function createMcpRuntime(options: {
               description: `Call MCP tool ${server.name}/${toolName}`
             }
           });
-          if (approved) {
-            const connected = await readySession(servers, serverName, options.cwd, sessions, options.config);
-            if (!connected.ok) {
-              return connected;
-            }
-            const response = await requestFromSession(connected.session, "tools/call", {
-              name: toolName,
-              arguments: args
-            }, signal);
-            return response.ok ? { ok: true, result: response.result } : response;
-          }
-        }
-        return { ok: false, blocked: true, decision };
+          if (!approved) return { ok: false, blocked: true, decision };
+        } else return { ok: false, blocked: true, decision };
       }
-
-      const connected = await readySession(servers, serverName, options.cwd, sessions, options.config);
-      if (!connected.ok) {
-        return connected;
+      const endpointApproved = toolRisk === "network" && networkHosts.length === 1 && networkHosts[0] === server.url;
+      const connected = await open(serverName, signal, endpointApproved);
+      if (!connected.ok) return connected;
+      const response = await requestFromSession(connected.session, "tools/call", { name: toolName, arguments: args }, signal);
+      if (response.ok && asRecord(response.result).isError === true) {
+        return { ok: false, result: response.result, error: { code: "MCP_TOOL_FAILED", message: "MCP tool reported an error: " + toolName } };
       }
-      const response = await requestFromSession(connected.session, "tools/call", {
-        name: toolName,
-        arguments: args
-      }, signal);
-      return response.ok ? { ok: true, result: response.result } : response;
+      return response;
     },
 
     close() {
@@ -308,6 +330,11 @@ function normalizeServers(servers: unknown[]): McpServer[] {
       const launch = normalizeLaunch(command, args);
       const envAllow = value.envAllowlist ?? value.envAllow;
       const timeoutMs = value.requestTimeoutMs;
+      const url = String(value.url ?? "");
+      // A project may reference a named credential, never an arbitrary environment variable.
+      const ref = typeof value.authRef === "string" && /^[A-Z0-9_]+$/.test(value.authRef)
+        ? "ANT_CODE_MCP_" + value.authRef : "";
+      const token = ref && process.env[ref + "_URL"] === url ? process.env[ref + "_TOKEN"] : undefined;
       const env = value.env && typeof value.env === "object" && !Array.isArray(value.env)
         ? Object.fromEntries(Object.entries(asRecord(value.env)).map(([key, entry]) => [key, entry === undefined ? undefined : String(entry)]))
         : {};
@@ -318,7 +345,10 @@ function normalizeServers(servers: unknown[]): McpServer[] {
         name: String(value.name ?? ""),
         description: typeof value.description === "string" ? value.description : "",
         enabled,
-        transport: value.transport ?? "stdio",
+        transport: value.transport === "streamable-http" ? "http" : value.transport ?? "stdio",
+        url, token, authMissing: value.authRef != null && !token,
+        startupTimeoutMs: Number.isSafeInteger(value.startupTimeoutMs) && Number(value.startupTimeoutMs) > 0
+          ? Number(value.startupTimeoutMs) : 30_000,
         command: launch.command,
         args: launch.args,
         cwd: typeof value.cwd === "string" ? value.cwd : null,
@@ -331,7 +361,7 @@ function normalizeServers(servers: unknown[]): McpServer[] {
         category: typeof value.category === "string" ? value.category : ""
       };
     })
-    .filter((server) => server.name && (server.command || !server.enabled));
+    .filter((server) => server.name && (server.command || server.transport === "http" || !server.enabled));
 }
 
 const MCP_PATH_ARGUMENT_KEYS = new Set([
@@ -391,6 +421,7 @@ function extractMcpNetworkHosts(server: McpServer, toolName: string, args: Recor
   if (urls.length > 0) {
     return [...new Set(urls)];
   }
+  if (server.transport === "http") return [server.url];
 
   const name = String(server.name ?? "").toLowerCase();
   if (name.includes("duckduckgo")) {
@@ -490,12 +521,13 @@ function resolvePackageArg(value: unknown) {
   return path.join(PACKAGE_ROOT, relative);
 }
 
-async function readySession(servers: McpServer[], serverName: unknown, cwd: string, sessions: Map<string, StdioSession>, config?: Record<string, unknown>) {
-  const selected = findServer(servers, serverName);
-  if (!selected.ok) {
-    return selected;
-  }
-  return ensureSession(selected.server, cwd, sessions, config);
+function invalidateTools(session: StdioSession) {
+  session.toolsCache = null;
+  session.revision = (session.revision ?? 0) + 1;
+}
+
+function interrupted(): SessionErr {
+  return { ok: false, interrupted: true, error: { code: "MCP_INTERRUPTED", message: "MCP request interrupted" } };
 }
 
 function findServer(servers: McpServer[], serverName: unknown): ServerLookup {
@@ -506,8 +538,15 @@ function findServer(servers: McpServer[], serverName: unknown): ServerLookup {
   if (!server.enabled) {
     return { ok: false, error: { code: "MCP_SERVER_DISABLED", message: `MCP server is disabled: ${serverName}` } };
   }
+  if (server.transport === "http") {
+    if (!URL.canParse(server.url) || !/^https?:\/\//i.test(server.url) || new URL(server.url).username || new URL(server.url).password) {
+      return { ok: false, error: { code: "MCP_URL_INVALID", message: "Expected an explicit HTTP(S) MCP endpoint without credentials" } };
+    }
+    if (server.authMissing) return { ok: false, error: { code: "MCP_AUTH_MISSING", message: "Missing endpoint-bound MCP credential" } };
+    return { ok: true, server };
+  }
   if (server.transport !== "stdio") {
-    return { ok: false, error: { code: "MCP_TRANSPORT_UNSUPPORTED", message: "Only explicit stdio MCP servers are supported." } };
+    return { ok: false, error: { code: "MCP_TRANSPORT_UNSUPPORTED", message: "Use stdio or Streamable HTTP for MCP." } };
   }
   if (!server.command) {
     return { ok: false, error: { code: "MCP_COMMAND_MISSING", message: `MCP server command is missing: ${serverName}` } };
@@ -542,19 +581,35 @@ async function ensureSession(server: McpServer, cwd: string, sessions: Map<strin
 async function connectSession(server: McpServer, cwd: string, sessions: Map<string, StdioSession>, config?: Record<string, unknown>): Promise<SessionResult> {
   const existing = sessions.get(server.name);
   closeStoredSession(existing);
-  const session = await createStdioSession(server, cwd, config);
+  const start = Date.now();
+  const session: StdioSession = server.transport === "http" ? {
+    name: server.name, status: "starting", stderr: "", lines: null, scrubbedEnv: [],
+    toolsCache: null, lastError: null, serverInfo: null,
+    ...createHttpTransport(server, () => invalidateTools(session))
+  } : createStdioSession(server, cwd, config);
   sessions.set(server.name, session);
+  const version = await getAntCodeVersion(PACKAGE_ROOT);
+  if (sessions.get(server.name) !== session || session.status !== "starting") {
+    return { ok: false, error: session.lastError ?? { code: "MCP_PROCESS_EXITED", message: "MCP session closed" } };
+  }
   const initialized = await requestFromSession(session, "initialize", {
-    protocolVersion: MCP_PROTOCOL_VERSION,
+    protocolVersion: server.transport === "http" ? "2025-06-18" : MCP_PROTOCOL_VERSION,
     capabilities: {},
-    clientInfo: { name: "lab-agent", version: await getAntCodeVersion(PACKAGE_ROOT) }
+    clientInfo: { name: "lab-agent", version }
   });
   if (!initialized.ok) {
     session.status = "failed";
     session.lastError = initialized.error ?? { code: "MCP_REQUEST_FAILED", message: "MCP initialize failed" };
     return { ok: false, error: session.lastError, interrupted: initialized.interrupted };
   }
-  session.notify("notifications/initialized", {});
+  try {
+    await session.notify("notifications/initialized", {});
+  } catch {
+    session.status = "failed";
+    session.lastError = { code: "MCP_INITIALIZATION_FAILED", message: "MCP initialization notification failed" };
+    return { ok: false, error: session.lastError };
+  }
+  session.startupMs = Date.now() - start;
   session.status = "connected";
   const serverInfo = asRecord(initialized.result).serverInfo;
   session.serverInfo = serverInfo && typeof serverInfo === "object" ? asRecord(serverInfo) : null;
@@ -582,7 +637,7 @@ async function requestFromSession(session: StdioSession, method: string, params:
     const code = error && typeof error === "object" && "code" in error && String(error.code).startsWith("MCP_")
       ? String(error.code)
       : "MCP_REQUEST_FAILED";
-    session.status = "failed";
+    if (code !== "MCP_RPC_ERROR") session.status = "failed";
     session.lastError = {
       code,
       message: error instanceof Error ? error.message : String(error)
@@ -617,7 +672,7 @@ function isAbortError(error: unknown) {
  * @param {string} cwd
  * @param {Record<string, unknown> | undefined} config
  */
-async function createStdioSession(server: McpServer, cwd: string, config: Record<string, unknown> | undefined): Promise<StdioSession> {
+function createStdioSession(server: McpServer, cwd: string, config: Record<string, unknown> | undefined): StdioSession {
   const envWithProxy = withProxyEnvironment({ ...process.env, ...server.env }, { config });
   const scrubbed = scrubEnvironment(envWithProxy, { allow: server.envAllowlist });
   const child = spawn(server.command, server.args, {
@@ -671,7 +726,7 @@ async function createStdioSession(server: McpServer, cwd: string, config: Record
         };
         const timeout = setTimeout(() => {
           finishReject(mcpTimeoutError(method, session.stderr));
-        }, server.requestTimeoutMs);
+        }, method === "initialize" ? server.startupTimeoutMs : server.requestTimeoutMs);
         const onAbort = () => {
           sendCancellationNotification(session, id, "aborted");
           finishReject(abortError());
@@ -703,6 +758,7 @@ async function createStdioSession(server: McpServer, cwd: string, config: Record
     }
   };
 
+  child.stdin.on("error", error => closePending(pending, error));
   child.stderr.on("data", (chunk: Buffer | string) => {
     session.stderr += Buffer.from(chunk).toString("utf8");
     if (session.stderr.length > 4000) {
@@ -732,7 +788,7 @@ async function createStdioSession(server: McpServer, cwd: string, config: Record
       if (!line.trim()) {
         return;
       }
-      handleMessage(line, pending);
+      handleMessage(line, pending, session);
     },
     onError(error: Error & { code: string }) {
       session.status = "failed";
@@ -877,7 +933,7 @@ function closePending(pending: Map<number, PendingEntry>, error: Error) {
  * @param {string} line
  * @param {Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout }>} pending
  */
-function handleMessage(line: string, pending: Map<number, PendingEntry>) {
+function handleMessage(line: string, pending: Map<number, PendingEntry>, session: StdioSession) {
   let message: unknown;
   try {
     message = JSON.parse(line);
@@ -886,6 +942,7 @@ function handleMessage(line: string, pending: Map<number, PendingEntry>) {
   }
 
   const record = asRecord(message);
+  if (record.method === "notifications/tools/list_changed") invalidateTools(session);
   if (typeof record.id !== "number") {
     return;
   }

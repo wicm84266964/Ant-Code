@@ -1097,6 +1097,7 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
   const openRemoteQuestion = useCallback((question: NonNullable<typeof remoteQuestions>[number]) => {
     if (!answerRemoteQuestion) return;
     const prompt = normalizeQuestionPrompt(question.request);
+    const takeover = question.kind === "computer-takeover";
     const header = [question.project, question.title, prompt.header].filter(Boolean).join(" · ");
     addEntry("question", header, prompt.question);
     setCommandPanel(null);
@@ -1104,15 +1105,21 @@ export function useTuiAppPanels(s: ReturnType<typeof useTuiAppCore>) {
     setMode("question");
     setPendingQuestion({
       ...prompt, header, remoteQuestionId: question.id,
+      allowCustom: takeover || prompt.allowCustom,
       resolve: async (answer) => {
         submittedQuestions.current.add(question.id);
+        if (takeover && answer.customAnswer) {
+          // Free text goes to the controller. Only an explicit choice goes to the worker.
+          await runPromptDirectRef.current?.(answer.customAnswer);
+          return;
+        }
         if (!await answerRemoteQuestion(question.id, answer)) {
           submittedQuestions.current.delete(question.id);
           setRetryQuestion({ id: question.id, draft: answer.answer });
         }
       },
     });
-  }, [addEntry, answerRemoteQuestion, replaceQuestionDraft, setCommandPanel, setMode, setPendingQuestion]);
+  }, [addEntry, answerRemoteQuestion, replaceQuestionDraft, runPromptDirectRef, setCommandPanel, setMode, setPendingQuestion]);
 
   useEffect(() => {
     if (pendingRemoteQuestionId && !remoteQuestions?.some((question) => question.id === pendingRemoteQuestionId)) {

@@ -17,6 +17,11 @@
   --running: #78d88b;
   --success: #8fd89c;
   --shadow: 0 24px 80px rgba(0, 0, 0, 0.28);
+  --radius-panel: 18px;
+  --radius-control: 12px;
+  --radius-pill: 999px;
+  --menu-hover: rgba(255, 255, 255, 0.07);
+  --menu-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
   --preview-width: 360px;
   --display: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
   --fs-caption: 12px;
@@ -305,7 +310,7 @@ button {
 .brand-version button {
   background: transparent;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font-size: var(--fs-caption);
@@ -315,7 +320,7 @@ button {
 .source-update-dialog {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   box-shadow: var(--shadow);
   color: var(--text-soft);
   font: inherit;
@@ -350,7 +355,7 @@ button {
 .source-update-dialog button {
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   min-height: 36px;
   padding: 6px 12px;
@@ -384,7 +389,7 @@ button {
 #source-update-proxy {
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--text);
   font: inherit;
   min-height: 40px;
@@ -411,7 +416,7 @@ button {
 .source-update-recovery {
   background: var(--panel-2);
   border: 1px solid var(--line-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 12px;
 }
 
@@ -587,7 +592,7 @@ button {
 .project-path {
   background: var(--panel);
   border: 1px solid var(--line-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -599,7 +604,7 @@ button {
 .project-path-copy {
   background: transparent;
   border: 1px solid rgba(232, 197, 71, 0.28);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--text);
   cursor: pointer;
   flex: 0 0 auto;
@@ -616,8 +621,8 @@ button {
 }
 
 .project-path-copy:disabled {
+  color: var(--text-muted);
   cursor: default;
-  opacity: 0.45;
 }
 
 .icon-button {
@@ -661,7 +666,7 @@ button {
 .thread-search input {
   background: var(--panel);
   border: 1px solid var(--line-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--text);
   font: inherit;
   font-size: var(--fs-body);
@@ -699,7 +704,7 @@ button {
 .content-search-hit {
   background: #1a160e;
   border: 1px solid rgba(232, 197, 71, 0.22);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--text);
   cursor: pointer;
   display: grid;
@@ -813,7 +818,7 @@ button {
 .thread-item {
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: grid;
   gap: 8px;
   padding: 6px;
@@ -969,9 +974,112 @@ button {
   line-height: 1.45;
 }
 
+.computer-actions {
+  position: relative;
+  margin-bottom: 8px;
+}
+
+.computer-actions button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  cursor: pointer;
+  color: var(--text-soft);
+}
+
+.computer-actions svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#computer-control {
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 32px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-weight: 600;
+}
+
+.computer-chevron {
+  position: absolute;
+  right: 15px;
+  color: var(--text-muted);
+}
+
+#computer-control:hover,
+#computer-control[aria-expanded="true"] {
+  background: var(--panel-2);
+  border-color: rgba(232, 197, 71, 0.42);
+  color: var(--text);
+}
+
+#computer-control[aria-expanded="true"] .computer-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+#computer-menu {
+  position: absolute;
+  z-index: 6;
+  inset: auto 0 calc(100% + 8px);
+  max-height: calc(100dvh - 200px);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--menu-shadow);
+}
+
+#computer-menu button {
+  gap: 11px;
+  min-height: 40px;
+  padding: 8px 13px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+}
+
+#computer-menu button:hover,
+#computer-menu button:focus-visible {
+  background: var(--menu-hover);
+  color: var(--text);
+}
+
+.computer-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+#computer-menu [role="separator"] {
+  height: 1px;
+  background: var(--line);
+  margin: 5px 12px;
+}
+
+#computer-menu button[value="stop"] {
+  color: var(--danger);
+}
+
+#computer-menu button[value="stop"]:hover {
+  background: rgba(255, 133, 133, 0.08);
+}
+
 .sidebar-footer {
   border-top: 1px solid var(--line-soft);
   padding-top: 12px;
+}
+
+.sidebar-footer:has(#computer-control[aria-expanded="true"]) {
+  border-top-color: transparent;
 }
 
 .shutdown-button {
@@ -1460,7 +1568,7 @@ button {
 .transcript-unloaded button {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   flex: 0 0 auto;
@@ -1811,7 +1919,7 @@ button {
 .md-copy-code {
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.075);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font-size: var(--fs-ui);
@@ -2110,7 +2218,7 @@ button {
 .data-copy {
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.075);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font-size: var(--fs-ui);
@@ -2687,7 +2795,7 @@ button {
 .source-add-form select {
   background: #232323;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--text);
   height: 38px;
@@ -2727,7 +2835,7 @@ button {
 .source-agent-form select {
   background: #232323;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--text);
   height: 36px;
@@ -2746,7 +2854,7 @@ button {
 .source-card button {
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   justify-self: start;
@@ -2778,7 +2886,7 @@ button {
 .settings-official-source button {
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font: inherit;
@@ -2807,7 +2915,7 @@ button {
 
 .schedule-item {
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   display: grid;
   gap: 4px;
   padding: 8px 10px;
@@ -2840,7 +2948,7 @@ button {
 .schedule-actions button {
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font: inherit;
@@ -3114,7 +3222,7 @@ button {
 .approval-panel {
   background: rgba(22, 22, 22, 0.92);
   border: 1px solid rgba(232, 197, 71, 0.28);
-  border-radius: 18px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
   margin: 0 auto 12px;
   max-width: 860px;
@@ -3146,7 +3254,7 @@ body > .approval-panel:not(.hidden),
 .queue-panel {
   background: rgba(22, 22, 22, 0.9);
   border: 1px solid rgba(232, 197, 71, 0.18);
-  border-radius: 18px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
   margin: 0 auto 12px;
   max-width: 860px;
@@ -3407,7 +3515,7 @@ body > .approval-panel:not(.hidden),
 .question-panel {
   background: rgba(22, 22, 22, 0.94);
   border: 1px solid rgba(232, 197, 71, 0.2);
-  border-radius: 18px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
   margin: 0 auto 12px;
   max-width: 860px;
@@ -3603,7 +3711,7 @@ body > .approval-panel:not(.hidden),
   align-items: center;
   background: rgba(22, 22, 22, 0.94);
   border: 1px solid rgba(255, 133, 133, 0.28);
-  border-radius: 18px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
   display: flex;
   gap: 14px;
@@ -3903,7 +4011,7 @@ body > .approval-panel:not(.hidden),
 #goal-text-panel textarea {
   background: var(--surface-2, #1b1d22);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: inherit;
   font: inherit;
   margin-top: 8px;
@@ -3920,7 +4028,7 @@ body > .approval-panel:not(.hidden),
 .composer {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
   display: grid;
   gap: 8px;
@@ -3942,7 +4050,7 @@ body > .approval-panel:not(.hidden),
   align-items: center;
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.075);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--text-soft);
   display: grid;
   gap: 7px;
@@ -4024,7 +4132,7 @@ body > .approval-panel:not(.hidden),
   align-items: center;
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.075);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   display: flex;
@@ -4193,6 +4301,11 @@ body > .approval-panel:not(.hidden),
   padding: 0 5px 0 8px;
 }
 
+.reasoning-effort-control:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .reasoning-effort-control.disabled {
   opacity: 0.58;
 }
@@ -4280,11 +4393,11 @@ body > .approval-panel:not(.hidden),
 }
 
 .model-panel {
-  background: rgba(25, 25, 24, 0.98);
+  background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
   bottom: 78px;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.38);
+  box-shadow: var(--menu-shadow);
   left: max(18px, calc(50% - 430px));
   max-height: min(360px, 52vh);
   max-width: min(420px, calc(100vw - 36px));
@@ -4346,18 +4459,23 @@ body > .approval-panel:not(.hidden),
 .model-source-list button {
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--text);
   cursor: pointer;
   font: inherit;
-  padding: 7px 8px;
+  padding: 9px 12px;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
-.model-source-list button:hover,
+.model-source-list button:hover:not(:disabled),
+.model-source-list button:focus-visible {
+  background: var(--menu-hover);
+}
+
 .model-source-list button.active {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+  background: rgba(232, 197, 71, 0.09);
+  color: var(--accent);
 }
 
 .model-source-list button:disabled {
@@ -4385,7 +4503,7 @@ body > .approval-panel:not(.hidden),
   align-items: center;
   background: rgba(255, 255, 255, 0.035);
   border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 7px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   display: inline-flex;
   font-size: var(--fs-ui);
@@ -4421,7 +4539,7 @@ body > .approval-panel:not(.hidden),
   align-items: center;
   background: rgba(255, 255, 255, 0.035);
   border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--text);
   cursor: pointer;
   display: grid;
@@ -4435,7 +4553,7 @@ body > .approval-panel:not(.hidden),
   align-self: stretch;
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   cursor: pointer;
   font: inherit;
@@ -4483,7 +4601,7 @@ body > .approval-panel:not(.hidden),
 .model-manage-button {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text);
   cursor: pointer;
   flex: 0 0 auto;
@@ -4530,7 +4648,7 @@ body > .approval-panel:not(.hidden),
 .model-config-card {
   background: rgba(25, 25, 24, 0.99);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 22px 80px rgba(0, 0, 0, 0.48);
   color: var(--text);
   display: grid;
@@ -4566,7 +4684,7 @@ body > .approval-panel:not(.hidden),
 
 .model-config-scope {
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: grid;
   gap: 8px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4592,7 +4710,7 @@ body > .approval-panel:not(.hidden),
   align-items: flex-start;
   background: rgba(255, 255, 255, 0.035);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   cursor: pointer;
   display: flex;
   gap: 8px;
@@ -4652,7 +4770,7 @@ body > .approval-panel:not(.hidden),
 .model-config-grid select {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.105);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--text);
   font: inherit;
@@ -4673,7 +4791,7 @@ body > .approval-panel:not(.hidden),
 
 .agent-model-config {
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   margin: 0;
   min-width: 0;
   padding: 10px;
@@ -4718,7 +4836,7 @@ body > .approval-panel:not(.hidden),
 .agent-model-picker input {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.105);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--text);
   font: inherit;
   font-size: var(--fs-ui);
@@ -4773,7 +4891,7 @@ body > .approval-panel:not(.hidden),
 .gateway-probe-row > button {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.11);
-  border-radius: 7px;
+  border-radius: var(--radius-pill);
   color: var(--text);
   cursor: pointer;
   font: inherit;
@@ -4824,7 +4942,7 @@ body > .approval-panel:not(.hidden),
 .gateway-probe-models button {
   background: rgba(143, 216, 156, 0.08);
   border: 1px solid rgba(143, 216, 156, 0.2);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font: inherit;
@@ -4846,7 +4964,7 @@ body > .approval-panel:not(.hidden),
 .model-reasoning-config {
   align-items: end;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: grid;
   gap: 12px;
   grid-template-columns: minmax(0, 1fr) minmax(150px, 0.45fr);
@@ -4890,7 +5008,7 @@ body > .approval-panel:not(.hidden),
 .model-reasoning-discovery-actions button {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.105);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font: inherit;
@@ -4928,7 +5046,7 @@ body > .approval-panel:not(.hidden),
 .model-reasoning-default select {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.105);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--text);
   font: inherit;
   font-size: var(--fs-ui);
@@ -4998,7 +5116,7 @@ body > .approval-panel:not(.hidden),
 .model-config-actions button {
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 7px;
+  border-radius: var(--radius-pill);
   color: var(--text);
   cursor: pointer;
   font: inherit;
@@ -5040,7 +5158,7 @@ body > .approval-panel:not(.hidden),
   align-items: stretch;
   background: rgba(255, 255, 255, 0.035);
   border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   display: grid;
   gap: 6px;
   grid-template-areas: "model edit delete";
@@ -5069,7 +5187,7 @@ body > .approval-panel:not(.hidden),
   grid-area: model;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--text);
   cursor: pointer;
   display: grid;
@@ -5089,7 +5207,7 @@ body > .approval-panel:not(.hidden),
   align-self: center;
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   cursor: pointer;
   font: inherit;
@@ -5318,7 +5436,7 @@ textarea:focus {
 .file-item {
   background: rgba(39, 41, 40, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   cursor: pointer;
   padding: 10px;
 }
@@ -5667,7 +5785,7 @@ textarea:focus {
 .table-sheet-rail button {
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.075);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   cursor: pointer;
   font: inherit;
@@ -5753,7 +5871,7 @@ textarea:focus {
     linear-gradient(180deg, rgba(255, 255, 255, 0.04), transparent 70%),
     rgba(29, 29, 29, 0.98);
   border: 1px solid rgba(213, 215, 212, 0.14);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
   display: grid;
   grid-template-rows: auto 1fr;
@@ -5800,7 +5918,7 @@ textarea:focus {
 
 .lightbox-open {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   font-size: var(--fs-ui);
   padding: 6px 9px;
@@ -5917,7 +6035,7 @@ textarea:focus {
   align-items: center;
   background: transparent;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   display: inline-flex;
@@ -5978,7 +6096,7 @@ textarea:focus {
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--text);
   cursor: pointer;
   display: flex;
@@ -6112,12 +6230,12 @@ textarea:focus {
 }
 
 .settings-default-scope-picker button:first-of-type {
-  border-radius: 6px 0 0 6px;
+  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
 }
 
 .settings-default-scope-picker button:last-of-type {
   border-left: 0;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
 }
 
 .settings-default-scope-picker button[aria-pressed="true"] {
@@ -6300,7 +6418,7 @@ textarea:focus {
 .settings-row-actions button {
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   color: var(--text-soft);
   cursor: pointer;
   font: inherit;
@@ -6359,7 +6477,7 @@ textarea:focus {
 .settings-model-context input {
   background-color: #232323;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--text);
   font: inherit;
   font-size: var(--fs-ui);
@@ -6409,9 +6527,55 @@ textarea:focus {
   font-size: var(--fs-caption);
 }
 
+.settings-control-title {
+  padding: 14px 2px 10px;
+  font-size: var(--fs-body);
+}
+
+.settings-toggle-row:has(input:enabled) {
+  cursor: pointer;
+}
+
 .settings-toggle-row input {
-  height: 18px;
+  flex: none;
+  margin: 0;
   width: 18px;
+  height: 18px;
+}
+
+@media (forced-colors: none) {
+  .settings-toggle-row input {
+    appearance: none;
+    width: 36px;
+    height: 21px;
+    padding: 3px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: #626262;
+    cursor: inherit;
+  }
+
+  .settings-toggle-row input::before {
+    content: "";
+    display: block;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--text);
+  }
+
+  .settings-toggle-row:has(input:enabled):hover input {
+    box-shadow: 0 0 0 3px rgba(232, 197, 71, 0.12);
+  }
+
+  .settings-toggle-row input:checked {
+    background: var(--accent);
+  }
+
+  .settings-toggle-row input:checked::before {
+    transform: translateX(15px);
+    background: var(--chrome);
+  }
 }
 
 .settings-form {
@@ -6435,6 +6599,7 @@ textarea:focus {
   padding: 11px 2px;
 }
 
+.settings-toggle-row:has(input:enabled):hover,
 .settings-field-row:focus-within,
 .settings-field-row:hover {
   background: rgba(255, 255, 255, 0.025);
@@ -6471,11 +6636,12 @@ textarea:focus {
 
 .settings-field-row input,
 .settings-field-row select,
+.settings-field-row textarea,
 .settings-field-stack textarea,
 .settings-form-actions select {
   background-color: #232323;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--text);
   font: inherit;
   font-size: var(--fs-ui);
@@ -6503,6 +6669,13 @@ textarea:focus {
 .settings-field-row select option:disabled,
 .settings-form-actions select option:disabled {
   color: var(--text-muted);
+}
+
+.settings-field-row textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  resize: vertical;
 }
 
 .settings-field-stack textarea {
@@ -6635,8 +6808,130 @@ textarea:focus {
   width: 1px !important;
 }
 
+/* Keep the native form, keyboard and fallback picker on older browsers. */
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select:not([multiple]),
+  select:not([multiple])::picker(select) {
+    appearance: base-select;
+  }
+
+  select:not([multiple]) {
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  select:enabled {
+    cursor: pointer;
+  }
+
+  select::picker-icon {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: none;
+    margin: 0 4px 3px auto;
+    border: solid var(--text-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+
+  select:open::picker-icon {
+    border-color: var(--accent);
+    transform: translateY(3px) rotate(225deg);
+  }
+
+  .agent-model-picker select {
+    /* Reserve the chevron independently of long, unbroken model IDs. */
+    --chevron: var(--text-muted);
+    display: block;
+    padding-right: 32px;
+    overflow: hidden;
+    text-align: left;
+    background-image:
+      linear-gradient(45deg, transparent 42%, var(--chevron) 42% 64%, transparent 64%),
+      linear-gradient(-45deg, transparent 42%, var(--chevron) 42% 64%, transparent 64%);
+    background-position: right 17px center, right 12px center;
+    background-size: 5px 6px;
+    background-repeat: no-repeat;
+  }
+
+  .agent-model-picker select:open {
+    --chevron: var(--accent);
+    background-position: right 12px center, right 17px center;
+  }
+
+  .agent-model-picker select::picker-icon {
+    display: none;
+  }
+
+  select:not([multiple])::picker(select) {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--menu-shadow);
+    color: var(--text);
+    padding: 6px;
+    margin-block: 5px;
+    min-width: max(118px, anchor-size(width));
+    max-width: min(480px, 96vw);
+    max-height: min(360px, 50dvh);
+    overflow: auto;
+  }
+
+  select:not([multiple]) option {
+    background: transparent;
+    border-radius: var(--radius-control);
+    color: var(--text-soft);
+    font-family: inherit;
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    line-height: 1.45;
+    min-height: 36px;
+    padding: 7px 12px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  select:not([multiple]) option:enabled:is(:hover, :focus) {
+    background: var(--menu-hover);
+    color: var(--text);
+  }
+
+  select:not([multiple]) option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  select:not([multiple]) option:checked:enabled {
+    background: rgba(232, 197, 71, 0.09);
+    color: var(--accent);
+  }
+
+  select:not([multiple]) option:disabled {
+    color: var(--text-muted);
+  }
+
+  .agent-model-picker select::picker(select) {
+    width: anchor-size(width);
+  }
+}
+
+.brand-version button:enabled:hover,
+.source-update-dialog button:enabled:hover,
+.file-toolbar button:enabled:hover,
+.schedule-actions button:enabled:hover,
+.settings-default-scope-picker button:enabled:hover,
+.gateway-probe-row > button:enabled:hover,
+.settings-back:hover {
+  border-color: rgba(232, 197, 71, 0.42);
+  background: var(--menu-hover);
+}
+
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 3px solid #f2f2f2;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -6851,7 +7146,7 @@ textarea:focus {
   .responsive-navigation {
     background: rgba(28, 29, 29, 0.98);
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
+    border-radius: var(--radius-panel);
     bottom: max(8px, env(safe-area-inset-bottom));
     box-shadow: 0 10px 36px rgba(0, 0, 0, 0.38);
     display: grid;
@@ -6868,7 +7163,7 @@ textarea:focus {
   .responsive-navigation button {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     color: var(--text-muted);
     cursor: pointer;
     min-height: 44px;
@@ -7450,7 +7745,7 @@ textarea:focus {
   .responsive-navigation button {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     color: var(--text-muted);
     cursor: pointer;
     min-height: 48px;
@@ -7544,7 +7839,19 @@ textarea:focus {
 
 /* File activity and delivery share the same permission-checked preview. */
 .file-toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; }
-.file-toolbar button { color: var(--text); background: transparent; border: 1px solid rgba(255,255,255,.15); border-radius: 6px; padding: 6px 8px; cursor: pointer; }
-.file-toolbar button[aria-pressed="true"] { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.35); }
+.file-toolbar button {
+  color: var(--text-soft);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.file-toolbar button[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgba(232, 197, 71, 0.09);
+  border-color: rgba(232, 197, 71, 0.38);
+}
 .file-toolbar button:last-child { margin-left: auto; }
 .preview-collapsed .file-toolbar { display: none; }

@@ -1,3 +1,5 @@
+import { control } from "../computer/coordinator.ts";
+import { formatToolResultForModel } from "../tools/result-view.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { listAgentProfiles } from "../agents/profiles.ts";
@@ -99,6 +101,9 @@ export async function runSlashCommand(options: SlashCommandOptions) {
     return "请在 TUI 中使用 /mode quick 或 /mode high。";
   }
 
+  if (lowerName === "computer") {
+    return (await control(options.command.args[0] ?? "status")).message;
+  }
   if (lowerName === "status") {
     const json = options.command.args.includes("--json");
     const validationSuggestions = await suggestValidationCommands(options.cwd);
@@ -1468,7 +1473,7 @@ async function runMcpCommand(options: Parameters<typeof runSlashCommand>[0], con
         "当前没有配置 MCP 服务器。",
         "",
         "配置入口：lab-agent.config.json 的 mcp.servers。",
-        "边界：只支持显式本地/lab-approved stdio MCP；不会自动发现 Claude 或 marketplace 后台。"
+        "边界：支持显式配置的 stdio 和 Streamable HTTP MCP；不会自动发现 Claude 或 marketplace 后台。"
       ].join("\n")
       : [
         "Ant Code MCP",
@@ -1553,7 +1558,8 @@ async function runMcpDoctor(config: SlashCommandConfig, runtime: ReturnType<type
       });
       continue;
     }
-    const commandCheck = await checkCommandAvailable(String(raw.command ?? ""));
+    const commandCheck = server.transport === "http"
+      ? { ok: true, message: "Streamable HTTP" } : await checkCommandAvailable(String(raw.command ?? ""));
     if (!commandCheck.ok) {
       checks.push({
         name: server.name,
@@ -1574,6 +1580,7 @@ async function runMcpDoctor(config: SlashCommandConfig, runtime: ReturnType<type
       });
       continue;
     }
+    const started = Date.now();
     const tools = await runtime.listTools(server.name);
     const listedTools = "tools" in tools && Array.isArray(tools.tools) ? tools.tools : [];
     const listedError = "error" in tools ? tools.error : undefined;
@@ -1581,11 +1588,14 @@ async function runMcpDoctor(config: SlashCommandConfig, runtime: ReturnType<type
       && typeof listedError.message === "string"
       ? listedError.message
       : "failed to list tools";
+    const visibleText = formatToolResultForModel("mcp_list", { ok: tools.ok, result: { tools: listedTools } }).content;
+    const visibleCount = listedTools.filter(item => item && typeof item === "object" && "name" in item &&
+      typeof item.name === "string" && visibleText.includes(item.name)).length;
     checks.push({
       name: server.name,
       status: tools.ok ? "ok" : "error",
       command: String(raw.command ?? ""),
-      message: tools.ok ? `${listedTools.length} tool(s) discovered` : listedErrorMessage,
+      message: tools.ok ? `${listedTools.length} tool(s) discovered, ${visibleCount} visible · ${Date.now() - started}ms` : listedErrorMessage,
       tools: tools.ok
         ? listedTools
             .map((tool) => (tool && typeof tool === "object" && "name" in tool && typeof tool.name === "string" ? tool.name : ""))

@@ -1,3 +1,5 @@
+import { endpoints, queryProvider } from "./search-providers.ts";
+import { rankResults, searchDomains, type SearchResult } from "./search-ranking.ts";
 import http from "node:http";
 import tls from "node:tls";
 import { resolveProxyForUrl } from "../net/proxy.ts";
@@ -24,26 +26,22 @@ const MAX_REDIRECTS = 5;
 const RAW_TRUNCATED_RESPONSES = new WeakSet<Response>();
 
 type FetchedBody = {
+  buffer?: Buffer;
   text: string;
   bytes: number;
   truncated: boolean;
 };
 
 type WebFetchOptions = {
+  allowRedirect?: (url: string) => boolean;
   timeoutMs: number;
+  body?: string;
   maxBytes: number;
   truncateOnLimit?: boolean;
   headers?: Record<string, string>;
   config?: Record<string, unknown>;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-};
-
-type SearchResult = {
-  title: string;
-  url: string;
-  snippet: string;
-  engine?: unknown;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -69,6 +67,7 @@ export async function webFetchTool(input: Record<string, unknown>) {
   const maxBytes = requestedMaxBytes ?? WEB_FETCH_DEFAULT_MAX_BYTES;
 
   const { response, body } = await fetchTextWithTimeout(url, {
+    allowRedirect: typeof input.allowRedirect === "function" ? input.allowRedirect as (url: string) => boolean : undefined,
     timeoutMs,
     maxBytes,
     truncateOnLimit: requestedMaxBytes !== null,
@@ -77,20 +76,29 @@ export async function webFetchTool(input: Record<string, unknown>) {
     signal: asAbortSignal(input.signal)
   });
   const contentType = response.headers.get("content-type") ?? "";
-  const htmlLike = contentType.includes("html") || looksLikeHtml(body.text);
-  const content = formatFetchedContent(body.text, format, htmlLike, response.url);
-
-  return {
-    url,
-    finalUrl: response.url,
-    status: response.status,
-    ok: response.ok,
-    contentType,
-    format,
-    bytes: body.bytes,
-    truncated: body.truncated,
-    content
-  };
+  const htmlLike = contentType.includes("html") || (!contentType.includes("json") && looksLikeHtml(body.text));
+  const base = { url, finalUrl: response.url || url, status: response.status, ok: response.ok,
+    contentType, format, bytes: body.bytes, truncated: body.truncated };
+  if (!response.ok) return { ...base, content: "" };
+  if (body.buffer) {
+    if (body.truncated) throw Object.assign(new Error("Incomplete PDF, increase maxBytes"), { code: "WEB_PDF_TRUNCATED" });
+    const { parsePdfTextLayer } = await import("./document-tools.ts");
+    const pdf = await parsePdfTextLayer(body.buffer, { pageStart: input.pageStart });
+    if (!pdf.supported || !pdf.content) throw Object.assign(new Error(pdf.notes.join(" ")), { code: "WEB_PDF_NO_TEXT" });
+    return { ...base, content: pdf.content, pageStart: pdf.pageStart, pageEnd: pdf.pageEnd,
+      totalPages: pdf.totalPages, truncated: pdf.truncated === true };
+  }
+  const text = body.text;
+  const main = htmlLike && format !== "html" ? text.match(/<(main|article)\b[^>]*>([\s\S]*?)<\/\1>/i)?.[2] : undefined;
+  const readable = htmlLike && format !== "html" ? (main || text)
+    .replace(/<(head|nav|footer|aside|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, "") : text;
+  const content = formatFetchedContent(readable, format, htmlLike, base.finalUrl);
+  const title = htmlLike ? cleanText(text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "") : "";
+  const needsRendering = htmlLike && format !== "html" && /<script\b/i.test(text)
+    && (!content.trim() || /^(?:loading[.…]*|(?:please |you need to )?enable javascript.*)$/i.test(content.trim()));
+  return { ...base, content, title, needsRendering,
+    cacheable: !/private|no-store|no-cache/i.test(response.headers.get("cache-control") ?? "") && !response.headers.has("set-cookie") };
 }
 
 export async function webSearchTool(input: Record<string, unknown>) {
@@ -98,72 +106,154 @@ export async function webSearchTool(input: Record<string, unknown>) {
   if (!query) {
     throw Object.assign(new Error("query is required"), { code: "WEB_SEARCH_QUERY_REQUIRED" });
   }
-  const maxResults = clampNumber(input.maxResults ?? input.count ?? 5, 1, MAX_SEARCH_RESULTS);
-  const timeoutMs = clampNumber(input.timeoutMs ?? input.timeout ?? DEFAULT_FETCH_TIMEOUT_MS, 1000, 120_000);
+  const maxResults = Math.floor(clampNumber(input.maxResults ?? input.count ?? 5, 1, MAX_SEARCH_RESULTS));
+  const timeoutMs = Math.floor(clampNumber(input.timeoutMs ?? input.timeout ?? DEFAULT_FETCH_TIMEOUT_MS, 1000, 120_000));
   const config = asRecord(input.config);
-  const env = asProcessEnv(input.env);
+  const env = asProcessEnv(input.env) ?? process.env;
   const signal = asAbortSignal(input.signal);
-  const searxngUrl = normalizeOptionalUrl(input.searxngUrl ?? asRecord(config.web).searxngUrl ?? env?.LAB_AGENT_SEARXNG_URL);
+  const searxngUrl = normalizeOptionalUrl(asRecord(config.web).searxngUrl ?? env.LAB_AGENT_SEARXNG_URL ?? input.searxngUrl);
 
-  const errors: string[] = [];
-  const batches: Array<{ provider: string; query: string; url: string; results: SearchResult[]; truncated: boolean }> = [];
-  const attempts: Array<[string, () => Promise<{ provider: string; query: string; url: string; results: SearchResult[]; truncated: boolean }>]> = [
-    ["wikipedia", () => searchWikipedia({ query, maxResults, timeoutMs, config, env, signal })]
-  ];
-  if (searxngUrl) {
-    attempts.push(["searxng", () => searchSearxng({ query, maxResults, timeoutMs, searxngUrl, config, env, signal })]);
-  }
-  attempts.push(["bing", () => searchBing({ query, maxResults, timeoutMs, config, env, signal })]);
-  attempts.push(["duckduckgo", () => searchDuckDuckGo({ query, maxResults, timeoutMs, config, env, signal })]);
-
-  for (const [label, run] of attempts) {
+  const domains = searchDomains(input.domains);
+  const urls = Array.isArray(input.approvedSources) ? input.approvedSources : searchSources(input, config, env);
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const end = new AbortController();
+  const combined = AbortSignal.any([deadline, end.signal, ...(signal ? [signal] : [])]);
+  const scope = domains.length ? " (" + domains.map(d => "site:" + d).join(" OR ") + ")" : "";
+  const sourceTimeout = urls.length > 1 ? Math.min(timeoutMs, 5500) : timeoutMs;
+  const params = { query: query + scope, maxResults: MAX_SEARCH_RESULTS, timeoutMs: sourceTimeout, config, env, signal: combined };
+  const structured = new Set<string>(Object.values(endpoints));
+  const failures: string[] = [];
+  const candidates: SearchResult[] = [];
+  const links = new Map<string, string>();
+  let ranked: SearchResult[] = [];
+  const read = async (url: string, request: { headers: Record<string, string>; body?: string }) => {
+    const { body } = await fetchTextWithTimeout(url, { ...request, timeoutMs: sourceTimeout, signal: combined, config, env,
+      maxBytes: 2 * DEFAULT_SEARCH_MAX_BYTES });
+    return body.text;
+  };
+  const fallback = new Set(["https://www.bing.com/", "https://html.duckduckgo.com/", "https://lite.duckduckgo.com/"]);
+  const paid = new Set([endpoints.brave, endpoints.exa, endpoints.tavily]);
+  async function search(url: string, primary: boolean) {
+    const host = new URL(url).hostname;
     try {
-      const result = await run();
-      if (result.results.length > 0) {
-        batches.push(result);
-      } else {
-        errors.push(`${label}: empty`);
-      }
+      const batch = await (url === searxngUrl ? searchSearxng({ ...params, searxngUrl: url })
+        : url === endpoints.rss ? searchRss(params.query, read)
+        : structured.has(url) ? queryProvider(url, { query, domains, count: MAX_SEARCH_RESULTS, env, read })
+        : url.endsWith("/sitemap.xml") ? searchSite(url, query, read)
+        : host === "www.bing.com" ? searchBing(params)
+        : host.endsWith(".wikipedia.org") ? searchWikipedia({ ...params, query })
+        : host === "lite.duckduckgo.com" ? searchDuckDuckGoLite(params)
+        : searchDuckDuckGo(params));
+      if (combined.aborted) return;
+      links.set(batch.provider, batch.url);
+      candidates.push(...batch.results.map(row => ({ ...row, source: batch.provider })));
+      ranked = rankResults(query, candidates, domains);
+      if (primary && !batch.provider.startsWith("wikipedia") &&
+          ranked.filter(row => row.source === batch.provider).length >= maxResults) end.abort();
     } catch (error) {
-      errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      if (combined.aborted) return;
+      const code = asRecord(error).code;
+      failures.push(host + ": " + (typeof code === "string" ? code : "fetch failed"));
     }
   }
-
-  const merged = dedupeResults(batches.flatMap((batch) => batch.results)).slice(0, maxResults);
-  if (merged.length > 0) {
-    const total = batches.reduce((count, batch) => count + batch.results.length, 0);
-    return {
-      provider: batches.map((batch) => batch.provider).join("+"),
-      query,
-      url: batches[0]?.url ?? "",
-      results: merged,
-      truncated: batches.some((batch) => batch.truncated) || total > maxResults
-    };
+  // Race at most two comparable sources. Keep HTML behind the structured
+  // sources and never start a second billable request after a useful answer.
+  for (let i = 0; i < urls.length && !combined.aborted;) {
+    const first = String(urls[i++]);
+    const next = String(urls[i]);
+    const pair = i < urls.length && !paid.has(first) && !paid.has(next)
+      && fallback.has(first) === fallback.has(next) && new URL(first).hostname !== "html.duckduckgo.com";
+    const tasks = [search(first, true)];
+    if (pair) tasks.push(search(String(urls[i++]), false));
+    await Promise.all(tasks);
+    if (ranked.length >= maxResults) break;
+    if (ranked.length && (paid.has(first) || paid.has(String(urls[i])) ||
+        (fallback.has(String(urls[i])) && ["learn", "mdn", "sitemap", "github", "crossref"].includes(ranked[0].source ?? "")))) break;
+    if (ranked.some(row => row.source === "duckduckgo-html") && urls[i] === "https://lite.duckduckgo.com/") i++;
   }
-
-  throw Object.assign(new Error(`Web search fetch failed (${errors.join("; ")})`), {
-    code: "WEB_SEARCH_FETCH_FAILED"
-  });
+  signal?.throwIfAborted();
+  if (deadline.aborted) failures.push("timeout");
+  if (!ranked.length && !links.size) {
+    throw Object.assign(new Error("Web search fetch failed (" + failures.join("; ") + ")"), { code: "WEB_SEARCH_FETCH_FAILED" });
+  }
+  const results = ranked.slice(0, maxResults);
+  const sources = [...new Set(results.map(row => row.source!))];
+  return { provider: sources.join("+"), queried: [...links.keys()], query, url: links.get(sources[0]) ?? "", results,
+    status: results.length ? failures.length ? "partial" : "ok" : "no_match",
+    failures, truncated: ranked.length > maxResults };
 }
 
-export function networkHostsForWebTool(name: string, input: Record<string, unknown> = {}, config: Record<string, unknown> = {}, env: NodeJS.ProcessEnv | Record<string, unknown> = {}) {
+function searchSources(input: Record<string, unknown>, config: Record<string, unknown>, env?: Record<string, unknown>) {
+  const web = asRecord(config.web);
+  const endpoint = normalizeOptionalUrl(web.searxngUrl ?? env?.LAB_AGENT_SEARXNG_URL ?? input.searxngUrl);
+  // A configured private endpoint is exclusive unless other sources are explicitly selected.
+  const query = String(input.query ?? "");
+  const wiki = "https://" + wikipediaLanguageForQuery(query) + ".wikipedia.org/";
+  const map: Record<string, string[]> = {
+    ...Object.fromEntries(Object.entries(endpoints).map(([name, url]) => [name, [url]])),
+    bing: ["https://www.bing.com/"], duckduckgo: ["https://html.duckduckgo.com/", "https://lite.duckduckgo.com/"],
+    wikipedia: [wiki], searxng: endpoint ? [endpoint] : []
+  };
+  const selected = Array.isArray(web.searchProviders) ? web.searchProviders : endpoint ? ["searxng"] : undefined;
+  if (selected) return [...new Set(selected.flatMap(source => Object.hasOwn(map, source) ? map[source] : []))];
+  if (web.searxngUrl || input.searxngUrl || env?.LAB_AGENT_SEARXNG_URL) return [];
+  const sources: string[] = [];
+  if (/微软|\bmicrosoft\b|\bwindows\b|\.net\b|\bazure\b/i.test(query)) sources.push(endpoints.learn);
+  if (/\bmdn\b|javascript|css\b|html5/i.test(query)) sources.push(endpoints.mdn);
+  if (/文献|论文|crossref|\bdoi\b|papers?\b/i.test(query)) sources.push(endpoints.crossref);
+  if (/\bgithub\b/i.test(query) || (/版本|发布|releases?|changelog/i.test(query) &&
+      /(?:^|\s)[\w.-]+\/[\w.-]+(?=\s|$)/.test(query))) sources.push(endpoints.github);
+  if (/百科|wikipedia|是什么|what is/i.test(query)) sources.push(wiki);
+  const sites: Record<string, string> = {
+    playwright: "playwright.dev", typescript: "www.typescriptlang.org", react: "react.dev",
+    vite: "vite.dev", vue: "vuejs.org", python: "docs.python.org"
+  };
+  const words = query.toLowerCase().split(/\W+/);
+  for (const [keyword, site] of Object.entries(sites)) {
+    if (words.includes(keyword)) sources.push("https://" + site + "/sitemap.xml");
+  }
+  return [...new Set([...sources, endpoints.rss, ...map.bing, ...map.duckduckgo])];
+}
+
+type Read = (url: string, request: { headers: Record<string, string> }) => Promise<string>;
+const xml = { headers: { accept: "application/rss+xml, application/xml, text/xml", "user-agent": DEFAULT_FETCH_USER_AGENT } };
+
+async function searchRss(query: string, read: Read) {
+  const url = new URL(endpoints.rss);
+  url.searchParams.set("q", query);
+  const feed = await read(url.href, xml);
+  if (!/<rss\b/i.test(feed)) throw Object.assign(new Error("Not an RSS feed"), { code: "INVALID_FEED" });
+  const results: SearchResult[] = [];
+  for (const [, row] of feed.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+    const title = cleanText(row.match(/<title>([\s\S]*?)<\/title>/i)?.[1]);
+    const link = decodeHtml(row.match(/<link>([\s\S]*?)<\/link>/i)?.[1]);
+    if (link && title) results.push({ title, url: link, snippet: cleanText(row.match(/<description>([\s\S]*?)<\/description>/i)?.[1]) });
+  }
+  return { provider: "bing-rss", url: url.href, results };
+}
+
+async function searchSite(url: string, query: string, read: Read) {
+  const host = new URL(url).hostname;
+  const sitemap = await read(url, xml);
+  const results: SearchResult[] = [];
+  for (const [, raw] of sitemap.matchAll(/<loc>([^<]+)<\/loc>/gi)) {
+    const href = decodeHtml(raw).trim();
+    if (!URL.canParse(href)) continue;
+    const page = new URL(href);
+    if (page.hostname !== host || /\/next\/|\.xml$/.test(page.pathname)) continue;
+    const title = page.pathname.split("/").filter(Boolean).slice(-2).join(" ").replace(/[-_]/g, " ");
+    if (!title || !title.toLowerCase().split(/\W+/).some(t => t.length >= 3 && !["api", "docs", "doc", "guide", "class"].includes(t) && query.toLowerCase().includes(t.replace(/s$/, "")))) continue;
+    results.push({ title: host + " · " + title, url: page.href, snippet: "" });
+  }
+  return { provider: "sitemap", url, results };
+}
+
+export function networkHostsForWebTool(name: string, input: Record<string, unknown> = {}, config: Record<string, unknown> = {}, env: NodeJS.ProcessEnv | Record<string, unknown> = process.env) {
   if (name === "web_fetch") {
     const url = normalizeOptionalUrl(input.url);
     return url ? [url] : [];
   }
-  if (name === "web_search") {
-    const searxngUrl = normalizeOptionalUrl(input.searxngUrl ?? asRecord(config.web).searxngUrl ?? env.LAB_AGENT_SEARXNG_URL);
-    return [
-      ...(searxngUrl ? [searxngUrl] : []),
-      "https://en.wikipedia.org/",
-      "https://zh.wikipedia.org/",
-      "https://www.bing.com/",
-      "https://html.duckduckgo.com/",
-      "https://lite.duckduckgo.com/",
-      "https://duckduckgo.com/"
-    ];
-  }
-  return [];
+  return name === "web_search" ? searchSources(input, config, env) : [];
 }
 
 async function searchWikipedia({ query, maxResults, timeoutMs, config, env, signal }: { query: string; maxResults: number; timeoutMs: number; config?: Record<string, unknown>; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
@@ -234,13 +324,15 @@ function bingResultUrl(href: string, citeHtml: string) {
   if (/^https?:\/\//i.test(direct) && !/\bbing\.com\b/i.test(direct)) {
     return direct;
   }
-  const cite = cleanText(stripHtml(citeHtml)).split(/[›·|]/)[0].trim();
-  if (/^https?:\/\//i.test(cite)) {
-    return cite;
+  if (URL.canParse(direct)) {
+    const encoded = new URL(direct).searchParams.get("u") ?? "";
+    const decoded = encoded.startsWith("a1") ? Buffer.from(encoded.slice(2), "base64url").toString() : encoded;
+    if (/^https?:\/\//i.test(decoded) && URL.canParse(decoded)) return decoded;
   }
-  if (/^(www\.)?[\w.-]+\.[a-z]{2,}(\/.*)?$/i.test(cite)) {
-    return `https://${cite.replace(/^\/\//, "")}`;
-  }
+  const cite = cleanText(stripHtml(citeHtml));
+  if (/[›·|…]/.test(cite)) return "";
+  if (/^https?:\/\//i.test(cite) && URL.canParse(cite)) return cite;
+  if (/^(www\.)?[\w.-]+\.[a-z]{2,}\/\S+$/i.test(cite)) return "https://" + cite;
   return "";
 }
 
@@ -300,10 +392,12 @@ export function parseBingHtml(html: unknown) {
 }
 
 async function searchSearxng({ query, maxResults, timeoutMs, searxngUrl, config, env, signal }: { query: string; maxResults: number; timeoutMs: number; searxngUrl: string; config?: Record<string, unknown>; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
-  const endpoint = new URL("/search", searxngUrl);
+  const endpoint = new URL(searxngUrl);
+  if (!endpoint.pathname.endsWith("/search")) endpoint.pathname = endpoint.pathname.replace(/\/$/, "") + "/search";
   endpoint.searchParams.set("q", query);
   endpoint.searchParams.set("format", "json");
   const { body } = await fetchTextWithTimeout(endpoint.href, {
+    headers: { accept: "application/json", "user-agent": DEFAULT_FETCH_USER_AGENT },
     timeoutMs,
     maxBytes: DEFAULT_SEARCH_MAX_BYTES,
     truncateOnLimit: true,
@@ -317,17 +411,19 @@ async function searchSearxng({ query, maxResults, timeoutMs, searxngUrl, config,
   } catch {
     json = {};
   }
-  const results = Array.isArray(json.results) ? json.results : [];
+  if (!Array.isArray(json.results)) throw Object.assign(new Error("Invalid SearXNG result"), { code: "INVALID_RESPONSE" });
+  const results = json.results;
   return {
     provider: "searxng",
     query,
-    url: endpoint.href,
+    url: endpoint.origin,
     results: results.slice(0, maxResults).map((item: unknown) => {
       const row = asRecord(item);
       return {
         title: cleanText(row.title),
         url: String(row.url ?? ""),
         snippet: cleanText(row.content ?? row.snippet ?? ""),
+        published: typeof row.publishedDate === "string" ? row.publishedDate : undefined,
         engine: row.engine ?? null
       };
     }).filter((item) => item.title && item.url),
@@ -338,46 +434,13 @@ async function searchSearxng({ query, maxResults, timeoutMs, searxngUrl, config,
 async function searchDuckDuckGo({ query, maxResults, timeoutMs, config, env, signal }: { query: string; maxResults: number; timeoutMs: number; config?: Record<string, unknown>; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
   const htmlEndpoint = new URL("https://html.duckduckgo.com/html/");
   htmlEndpoint.searchParams.set("q", query);
-  try {
-    const { body } = await fetchTextWithTimeout(htmlEndpoint.href, {
-      timeoutMs,
-      maxBytes: DEFAULT_SEARCH_MAX_BYTES,
-      truncateOnLimit: true,
-      headers: SEARCH_HEADERS,
-      config,
-      env,
-      signal
-    });
-    const results = parseDuckDuckGoHtml(body.text).slice(0, maxResults);
-    if (results.length > 0) {
-      return {
-        provider: "duckduckgo-html",
-        query,
-        url: htmlEndpoint.href,
-        results,
-        truncated: body.truncated
-      };
-    }
-  } catch (error) {
-    const lite = await searchDuckDuckGoLite({ query, maxResults, timeoutMs, config, env, signal }).catch(() => null);
-    if (lite && lite.results.length > 0) {
-      return lite;
-    }
-    throw Object.assign(new Error(`DuckDuckGo search fetch failed: ${error instanceof Error ? error.message : String(error)}`), {
-      code: "WEB_SEARCH_FETCH_FAILED",
-      cause: error
-    });
-  }
-  const lite = await searchDuckDuckGoLite({ query, maxResults, timeoutMs, config, env, signal });
-  if (lite.results.length > 0) {
-    return lite;
-  }
+  const { body } = await fetchTextWithTimeout(htmlEndpoint.href, {
+    timeoutMs, maxBytes: DEFAULT_SEARCH_MAX_BYTES, truncateOnLimit: true,
+    headers: SEARCH_HEADERS, config, env, signal
+  });
   return {
-    provider: "duckduckgo-html",
-    query,
-    url: htmlEndpoint.href,
-    results: [],
-    truncated: false
+    provider: "duckduckgo-html", query, url: htmlEndpoint.href,
+    results: parseDuckDuckGoHtml(body.text).slice(0, maxResults), truncated: body.truncated
   };
 }
 
@@ -440,7 +503,7 @@ function decodeDuckDuckGoUrl(rawUrl: string) {
   try {
     const url = new URL(rawUrl, "https://duckduckgo.com");
     const uddg = url.searchParams.get("uddg");
-    return uddg ? decodeURIComponent(uddg) : url.href;
+    return uddg || url.href;
   } catch {
     return rawUrl;
   }
@@ -519,14 +582,23 @@ async function fetchTextWithTimeout(url: string, options: WebFetchOptions): Prom
     timeoutController.abort(webFetchTimeoutError(options.timeoutMs));
   }, options.timeoutMs);
   try {
+    linked.signal.throwIfAborted();
     const response = await fetchResponse(url, {
       ...options,
       signal: linked.signal
     });
+    if (!response.ok && options.headers) {
+      await response.body?.cancel().catch(() => {});
+      throw Object.assign(new Error("Search HTTP " + response.status), { code: "HTTP_" + response.status });
+    }
     const body = await readResponseText(response, options.maxBytes, {
       signal: linked.signal,
       truncateOnLimit: options.truncateOnLimit === true
     });
+    if (options.headers && /duckduckgo\.com/.test(new URL(url).hostname)
+      && /anomaly-modal|challenge-form|bots use duckduckgo/i.test(body.text)) {
+      throw Object.assign(new Error("Search challenge"), { code: "CHALLENGE" });
+    }
     return { response, body };
   } catch (error) {
     if (timedOut) {
@@ -543,23 +615,27 @@ async function fetchTextWithTimeout(url: string, options: WebFetchOptions): Prom
  * @param {string} url
  * @param {{ maxBytes: number; truncateOnLimit?: boolean; config?: Record<string, unknown>; env?: NodeJS.ProcessEnv; signal?: AbortSignal }} options
  */
-async function fetchResponse(url: string, options: { maxBytes: number; truncateOnLimit?: boolean; headers?: Record<string, string>; config?: Record<string, unknown>; env?: NodeJS.ProcessEnv; signal?: AbortSignal }): Promise<Response> {
-  const proxyUrl = resolveProxyForUrl(url, { config: options.config, env: options.env });
-  const headers = options.headers ?? { "user-agent": DEFAULT_FETCH_USER_AGENT };
-  if (proxyUrl) {
-    return fetchViaHttpProxy(url, {
-      proxyUrl,
-      signal: options.signal,
-      maxRedirects: MAX_REDIRECTS,
-      maxBytes: options.maxBytes,
-      truncateOnLimit: options.truncateOnLimit === true,
-      headers
-    });
+async function fetchResponse(url: string, options: WebFetchOptions): Promise<Response> {
+  const headers: Record<string, string> = options.headers ?? { "user-agent": DEFAULT_FETCH_USER_AGENT };
+  for (const [key, value] of Object.entries(headers)) http.validateHeaderValue(key, value);
+  let target = url;
+  for (let redirects = 0; ; redirects++) {
+    const proxyUrl = resolveProxyForUrl(target, { config: options.config, env: options.env });
+    const response = proxyUrl
+      ? await requestViaHttpProxy(target, { proxyUrl, body: options.body, signal: options.signal, maxBytes: options.maxBytes,
+        truncateOnLimit: options.truncateOnLimit === true, headers })
+      : await fetch(target, { signal: options.signal, headers, body: options.body, method: options.body ? "POST" : "GET", redirect: "manual" });
+    const location = response.headers.get("location");
+    if (!isRedirect(response.status) || !location) return response;
+    await response.body?.cancel().catch(() => {});
+    if (options.body || headers.authorization || headers["X-Subscription-Token"]) throw Object.assign(new Error("API redirect refused"), { code: "WEB_REDIRECT_DENIED" });
+    if (redirects >= MAX_REDIRECTS) throw Object.assign(new Error("Too many redirects"), { code: "WEB_REDIRECT_LIMIT" });
+    const next = new URL(location, target);
+    if (!/^https?:$/.test(next.protocol) || (next.origin !== new URL(target).origin && !options.allowRedirect?.(next.href))) {
+      throw Object.assign(new Error("Redirect requires permission for " + next.origin), { code: "WEB_REDIRECT_DENIED" });
+    }
+    target = next.href;
   }
-  return fetch(url, {
-    signal: options.signal,
-    headers
-  });
 }
 
 /**
@@ -597,25 +673,10 @@ function linkAbortSignals(signals: Array<AbortSignal | undefined>) {
 }
 
 /**
- * @param {string} url
- * @param {{ proxyUrl: string; signal?: AbortSignal; maxRedirects: number; maxBytes: number; truncateOnLimit: boolean }} options
- */
-async function fetchViaHttpProxy(url: string, options: { proxyUrl: string; signal?: AbortSignal; maxRedirects: number; maxBytes: number; truncateOnLimit: boolean; headers?: Record<string, string> }): Promise<Response> {
-  const response = await requestViaHttpProxy(url, options);
-  const location = response.headers.get("location");
-  if (isRedirect(response.status) && location && options.maxRedirects > 0) {
-    await response.body?.cancel?.().catch?.(() => {});
-    const nextUrl = new URL(location, url).href;
-    return fetchViaHttpProxy(nextUrl, { ...options, maxRedirects: options.maxRedirects - 1 });
-  }
-  return response;
-}
-
-/**
  * @param {string} targetUrl
  * @param {{ proxyUrl: string; signal?: AbortSignal; maxBytes: number; truncateOnLimit: boolean }} options
  */
-function requestViaHttpProxy(targetUrl: string, options: { proxyUrl: string; signal?: AbortSignal; maxBytes: number; truncateOnLimit: boolean; headers?: Record<string, string> }): Promise<Response> {
+function requestViaHttpProxy(targetUrl: string, options: { proxyUrl: string; body?: string; signal?: AbortSignal; maxBytes: number; truncateOnLimit: boolean; headers?: Record<string, string> }): Promise<Response> {
   return new Promise((resolve, reject) => {
     const target = new URL(targetUrl);
     const proxy = new URL(options.proxyUrl);
@@ -625,7 +686,7 @@ function requestViaHttpProxy(targetUrl: string, options: { proxyUrl: string; sig
     }
     if (target.protocol === "https:") {
       proxyHttpsRequest({
-        target,
+        target, body: options.body,
         proxy,
         signal: options.signal,
         maxBytes: options.maxBytes,
@@ -659,7 +720,7 @@ function proxyHttpRequest(input: { target: URL; proxy: URL; signal?: AbortSignal
 /**
  * @param {{ target: URL; proxy: URL; signal?: AbortSignal; maxBytes: number; truncateOnLimit: boolean }} input
  */
-function proxyHttpsRequest(input: { target: URL; proxy: URL; signal?: AbortSignal; maxBytes: number; truncateOnLimit: boolean; headers?: Record<string, string> }): Promise<Response> {
+function proxyHttpsRequest(input: { target: URL; proxy: URL; body?: string; signal?: AbortSignal; maxBytes: number; truncateOnLimit: boolean; headers?: Record<string, string> }): Promise<Response> {
   return new Promise((resolve, reject) => {
     const request = http.request({
       host: input.proxy.hostname,
@@ -679,15 +740,18 @@ function proxyHttpsRequest(input: { target: URL; proxy: URL; signal?: AbortSigna
       wireSocketAbort(tlsSocket, input.signal);
       tlsSocket.once("secureConnect", () => {
         tlsSocket.write([
-          `GET ${input.target.pathname}${input.target.search} HTTP/1.1`,
+          `${input.body ? "POST" : "GET"} ${input.target.pathname}${input.target.search} HTTP/1.1`,
           `Host: ${input.target.host}`,
           `User-Agent: ${input.headers?.["user-agent"] ?? DEFAULT_FETCH_USER_AGENT}`,
           `Accept: ${input.headers?.accept ?? "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}`,
+          ...Object.entries(input.headers ?? {}).filter(([key]) => /^(authorization|x-subscription-token|content-type|accept-language)$/i.test(key))
+            .map(([key, value]) => key + ": " + value),
+          ...(input.body ? ["Content-Length: " + Buffer.byteLength(input.body)] : []),
           "Accept-Encoding: identity",
           "Connection: close",
           "",
           ""
-        ].join("\r\n"));
+        ].join("\r\n") + (input.body ?? ""));
       });
       collectRawHttpResponse(input.target.href, tlsSocket, {
         maxBytes: input.maxBytes,
@@ -1104,7 +1168,8 @@ export async function readResponseText(response: Response, maxBytes: number | nu
     }
   }
   return {
-    text: utf8Prefix(Buffer.concat(chunks), limit),
+    ...(/application\/pdf/i.test(response.headers?.get("content-type") ?? "")
+      ? { text: "", buffer: Buffer.concat(chunks) } : { text: utf8Prefix(Buffer.concat(chunks), limit) }),
     bytes: Math.max(bytes, contentLength ?? 0),
     truncated
   };
@@ -1301,7 +1366,7 @@ function resolveUrl(href: unknown, baseUrl: unknown) {
 function dedupeResults<T extends { url: string }>(results: T[]) {
   const seen = new Set<string>();
   return results.filter((item) => {
-    const key = item.url.toLowerCase();
+    const key = item.url;
     if (seen.has(key)) {
       return false;
     }

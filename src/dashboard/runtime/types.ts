@@ -101,7 +101,7 @@ export const MAX_GATEWAY_DISCOVERY_TOKENS = 256;
 /** @typedef {{ ok: true; token: string; expiresAt: number; catalog: GatewayDiscoveryCatalog }} GatewayDiscoveryReceipt */
 export const DASHBOARD_SETTINGS_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   transcript: Object.freeze(["enabled", "retentionDays", "encryption"]),
-  network: Object.freeze(["mode", "allowedHosts"]),
+  network: Object.freeze(["mode", "allowedHosts", "desktop", "browser", "keyboard", "screenshots", "sendImages", "headless"]),
   agents: Object.freeze([
     "maxParallelReadonlyAgentRuns",
     "backgroundWakeupEnabled",

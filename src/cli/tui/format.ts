@@ -375,6 +375,7 @@ export function startupBannerLines(session: AgentSession) {
     ...(workspaceWarning ? [`工作区提醒：${workspaceWarning}`] : []),
     "边界：本地工具只在这个终端客户端内执行",
     "命令：/help /status /gateway /files /diff /verify /next /report",
+    "电脑操控 /computer status | pause | takeover | resume | stop",
     "按键：Enter 发送，Ctrl+J 换行，Tab 面板，Ctrl+C 两次退出"
   ];
 }

@@ -5,6 +5,12 @@ import { ROOT, collectFiles, rel } from "./audit-common.ts";
 
 const failures: string[] = [];
 const REVIEWED_RUNTIME_DEPENDENCIES = new Map([
+  ["playwright-core", {
+    versionSpec: "1.61.1",
+    installedVersion: "1.61.1",
+    license: "Apache-2.0",
+    provenanceMarker: "open_source: Playwright Core browser automation, Apache-2.0 licensed, public npm package"
+  }],
   ["@napi-rs/canvas", {
     versionSpec: "1.0.9",
     installedVersion: "1.0.9",

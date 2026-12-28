@@ -198,26 +198,30 @@ export function cancelPendingInteractions(state: DashboardActiveSessionState, re
     });
     pending.resolve(false);
   }
-  for (const [questionId, pending] of Array.from(state.pendingQuestions.entries())) {
-    state.pendingQuestions.delete(questionId);
-    const result = normalizeQuestionAnswer({ cancelled: true }, pending.question);
-    appendDashboardEvent(state, {
-      type: "question_resolved",
-      id: eventId("question-resolved"),
-      questionId,
-      answer: result.answer,
-      selectedChoice: result.selectedChoice,
-      selectedChoices: result.selectedChoices,
-      cancelled: true,
-      interrupted: true,
-      at: new Date().toISOString()
-    });
-    pending.resolve(result);
-  }
+  for (const questionId of state.pendingQuestions.keys()) cancelQuestion(state, questionId);
+}
+
+function cancelQuestion(state: DashboardActiveSessionState, questionId: unknown) {
+  const pending = state.pendingQuestions.get(questionId);
+  if (!pending) return;
+  state.pendingQuestions.delete(questionId);
+  const result = normalizeQuestionAnswer({ cancelled: true }, pending.question);
+  appendDashboardEvent(state, {
+    type: "question_resolved",
+    id: eventId("question-resolved"),
+    questionId,
+    answer: result.answer,
+    selectedChoice: result.selectedChoice,
+    selectedChoices: result.selectedChoices,
+    cancelled: true,
+    interrupted: true,
+    at: new Date().toISOString()
+  });
+  pending.resolve(result);
 }
 
 
-export function askQuestion(state: DashboardActiveSessionState, request: Record<string, unknown>) {
+export function askQuestion(state: DashboardActiveSessionState, request: Record<string, unknown>, dismissed?: AbortSignal) {
   if (state.unattendedSchedule) {
     const skipped = {
       answer: "",
@@ -264,7 +268,11 @@ export function askQuestion(state: DashboardActiveSessionState, request: Record<
     question: payload,
     at: payload.at
   });
-  return promise;
+  if (!dismissed) return promise;
+  const cancel = () => cancelQuestion(state, questionId);
+  if (dismissed.aborted) cancel();
+  else dismissed.addEventListener("abort", cancel, { once: true });
+  return promise.finally(() => dismissed.removeEventListener("abort", cancel));
 }
 
 

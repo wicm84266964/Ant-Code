@@ -203,6 +203,7 @@ export type Mutable<T> = {
 };
 
 export type LabAgentConfig = Mutable<typeof DEFAULT_CONFIG> & {
+  computer?: import("../computer/types.ts").ComputerSettings;
   context: Mutable<typeof DEFAULT_CONFIG.context> & {
     promptCompactRatio?: number | null;
   };

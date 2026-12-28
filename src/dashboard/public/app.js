@@ -1241,6 +1241,7 @@ function restoreModalAttribute(element, name, value) {
   else element.setAttribute(name, String(value));
 }
 function handleGlobalKeydown(event) {
+  if (event.target instanceof HTMLOptionElement) return;
   const activeModal = state.modalContext?.modal;
   if (activeModal) {
     if (event.key === "Tab") {
@@ -4284,6 +4285,57 @@ function updateRunStatusTone3() {
   }
   els.runStatus.dataset.tone = tone;
 }
+function bindComputerMenu() {
+  const trigger = document.querySelector("#computer-control");
+  const label = trigger?.querySelector("span");
+  const menu = document.querySelector("#computer-menu");
+  const group = trigger?.parentElement;
+  if (!trigger || !label || !menu || !group) return;
+  const items = Array.from(menu.querySelectorAll("button"));
+  const close = (restoreFocus = false) => {
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  };
+  const open = (index) => {
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    items[index]?.focus();
+  };
+  trigger.addEventListener("click", () => menu.hidden ? open(0) : close());
+  group.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    const current = items.findIndex((item) => item === event.target);
+    let next;
+    if (event.key === "ArrowDown") next = (current + 1) % items.length;
+    else if (event.key === "ArrowUp") next = current <= 0 ? items.length - 1 : current - 1;
+    else if (event.key === "Home" && !menu.hidden) next = 0;
+    else if (event.key === "End" && !menu.hidden) next = items.length - 1;
+    else return;
+    event.preventDefault();
+    open(next);
+  });
+  const closeOutside = (event) => {
+    if (!menu.hidden && event.target instanceof Node && !group.contains(event.target)) close();
+  };
+  document.addEventListener("pointerdown", closeOutside);
+  document.addEventListener("focusin", closeOutside);
+  for (const item of items) item.addEventListener("click", async () => {
+    close(true);
+    try {
+      const result = await postJson("/api/computer/control", { action: item.value });
+      label.textContent = result.mode === "ready" ? "电脑操控" : "操控已暂停";
+      showNotice2(String(result.message), "当前后台主机");
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  });
+}
 function bindEvents3() {
   sourceUpdateUI = bindSourceUpdateUI(document, {
     get: (path) => dashboardFetch2(path, { credentials: "same-origin", cache: "no-store" }, { timeoutMs: 3e3, silent: true }),
@@ -4418,6 +4470,7 @@ function bindEvents3() {
   });
   els.refreshSchedules?.addEventListener("click", () => void loadSchedules());
   els.scheduleList?.addEventListener("click", (event) => void handleScheduleAction(event));
+  bindComputerMenu();
   els.shutdownButton.addEventListener("click", showShutdownPanel3);
   els.headerShutdownButton.addEventListener("click", showShutdownPanel3);
   els.shutdownCancel.addEventListener("click", hideShutdownPanel);
@@ -7557,8 +7610,17 @@ function networkSettingsHtml6() {
           </label>
           <label class="settings-field-stack">
             <span><strong>允许的主机</strong>${network.managedAllowedHosts.length > 0 ? `<small>环境追加 ${network.managedAllowedHosts.length} 个</small>` : ""}</span>
-            <textarea name="allowedHosts" rows="10" spellcheck="false"${settingsDisabled6(false)}>${escapeHtml(network.allowedHosts.join("\n"))}</textarea>
+            <textarea name="allowedHosts" rows="6" spellcheck="false"${settingsDisabled6(false)}>${escapeHtml(network.allowedHosts.join("\n"))}</textarea>
           </label>
+        </div>
+        <div class="settings-control-list" role="group" aria-labelledby="settings-computer-title">
+          <strong class="settings-control-title" id="settings-computer-title">后台主机电脑操控</strong>
+          ${settingsToggleHtml6("browser", "浏览器自动化", network.computer?.browser !== false)}
+          ${settingsToggleHtml6("headless", "隔离浏览器在后台运行", network.computer?.headless !== false)}
+          ${settingsToggleHtml6("desktop", "桌面观察与窗口操作", network.computer?.desktop !== false)}
+          ${settingsToggleHtml6("keyboard", "键鼠和控件输入", network.computer?.keyboard !== false)}
+          ${settingsToggleHtml6("screenshots", "允许截图", network.computer?.screenshots !== false)}
+          ${settingsToggleHtml6("sendImages", "允许向当前模型发送画面", network.computer?.sendImages !== false)}
         </div>
       </section>
       ${settingsFormActions6()}
@@ -7972,11 +8034,16 @@ async function saveSettingsConfig3(event) {
     return Boolean(control instanceof HTMLInputElement && control.checked);
   };
   const value = (name) => String(field(name)?.value ?? "");
+  const changedFields = changedSettingsFields6(form);
   const settings = section === "transcript" ? {
     enabled: checked("enabled"),
     retentionDays: value("retentionDays") === "forever" ? null : Number(value("retentionDays")),
     encryption: value("encryption")
-  } : section === "network" ? { mode: value("mode"), allowedHosts: value("allowedHosts") } : section === "agents" ? {
+  } : section === "network" ? {
+    mode: value("mode"),
+    allowedHosts: value("allowedHosts"),
+    ...Object.fromEntries(["browser", "desktop", "keyboard", "screenshots", "sendImages", "headless"].filter((key) => changedFields.includes(key)).map((key) => [key, checked(key)]))
+  } : section === "agents" ? {
     maxParallelReadonlyAgentRuns: Number(value("maxParallelReadonlyAgentRuns")),
     backgroundWakeupEnabled: checked("backgroundWakeupEnabled"),
     backgroundByDefault: checked("backgroundByDefault"),
@@ -7988,7 +8055,6 @@ async function saveSettingsConfig3(event) {
     timeoutMs: Number(value("timeoutSeconds")) * 1e3,
     idleTimeoutMs: Number(value("idleTimeoutSeconds")) * 1e3
   };
-  const changedFields = changedSettingsFields6(form);
   state.settingsSaveTarget = value("saveTarget") === "global" ? "global" : "project";
   state.settingsSaving = true;
   state.settingsFeedback = null;

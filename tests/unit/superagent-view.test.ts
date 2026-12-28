@@ -1048,6 +1048,31 @@ test("the controller shows its usage below the input and opens each concurrency 
   }
 });
 
+test("a typed instruction in the takeover prompt goes to controller chat instead of selecting the default choice", async () => {
+  const state: LocalSnapshot = {
+    conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 1, stopping: false,
+    questions: [{ id: "takeover", taskId: "a", kind: "computer-takeover", title: "核对月报", project: "alpha",
+      request: { question: "完成登录后交还控制权", choices: ["交还控制权", "保持暂停"], allowCustom: false } }]
+  };
+  const calls: LocalCall[] = [];
+  const terminal = renderController(state, async call => {
+    calls.push(call);
+    state.questions = [];
+    return "已停止";
+  });
+  try {
+    await until(() => terminal.frame.includes("保持暂停"));
+    terminal.stdin.write("停止所有电脑操作");
+    await until(() => terminal.frame.includes("停止所有电脑操作"));
+    terminal.stdin.write("\r");
+    await until(() => calls.length === 1);
+    assert.equal(calls[0].action, "chat");
+    assert.equal(calls[0].value, "停止所有电脑操作");
+  } finally {
+    terminal.app.unmount();
+  }
+});
+
 test("the main chat opens remote questions in order and keeps the draft while other tasks update", async () => {
   const state: LocalSnapshot = {
     conversation: [], pending: null, notices: [], pendingApprovals: 0, activeTasks: 2, stopping: false,

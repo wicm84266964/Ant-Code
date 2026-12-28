@@ -1,3 +1,5 @@
+import { resolveModelSupportsImages as nativeImages } from "./vision-capabilities.ts";
+import { listConfiguredModels as nativeCandidates } from "./models.ts";
 import { decideNetworkAccess } from "../permissions/network-policy.ts";
 import { sourceCredentialFailureMessage, sourceHasAlternateCredentials } from "../config/source-credentials.ts";
 import { isGatewayStreamInterruptedError, normalizeGatewayError, redactGatewayText } from "./errors.ts";
@@ -85,6 +87,8 @@ export type GatewayChatResult = GatewayChatSuccess | GatewayChatFailure;
  * @param {import("../config/load-config.ts").LabAgentConfig} config
  */
 export function createLabModelGateway(config: import("../config/load-config.ts").LabAgentConfig) {
+  let rejectedComputer = false;
+  let rejectedSearch = false;
   return {
     configured: Boolean(config.lab.gatewayUrl),
     /**
@@ -123,7 +127,14 @@ export function createLabModelGateway(config: import("../config/load-config.ts")
       }
 
       const protocol = config.lab.gatewayProtocol ?? "openai-chat";
+      const settings = config.computer;
+      const selected = settings?.nativeGateway === config.lab.gatewayUrl && protocol === "openai-responses";
       const requestInput = {
+        nativeComputer: selected && !rejectedComputer && settings?.nativeModel === config.modelAlias
+          && settings.desktop !== false && settings.screenshots !== false && settings.sendImages !== false
+          && nativeImages({ id:config.modelAlias, modalities:nativeCandidates(config).find(m => m.id === config.modelAlias)?.modalities }),
+        hostedSearch: selected && !rejectedSearch && settings?.hostedSearchModel === config.modelAlias
+          && config.networkMode === "open-dev",
         model: config.modelAlias,
         messages: request.messages,
         tools: request.tools ?? [],
@@ -261,6 +272,17 @@ export function createLabModelGateway(config: import("../config/load-config.ts")
             continue;
           } finally {
             attemptAbort.cleanup();
+          }
+          // Retry only an explicit type rejection before any native action.
+          const body = errorBody.body;
+          const invalidTool = [400,422].includes(response.status) && /unsupported|unknown|not supported|invalid.*tool/i.test(body);
+          const nativeHistory = request.messages.some(m => Array.isArray(m.responseItems) && m.responseItems.some(i => i.type === "computer_call"));
+          if (invalidTool && !nativeHistory && ((requestInput.nativeComputer && /computer/i.test(body)) ||
+              (requestInput.hostedSearch && /web_search/i.test(body)))) {
+            if (/computer/i.test(body)) rejectedComputer = true;
+            if (/web_search/i.test(body)) rejectedSearch = true;
+            await request.onEvent?.({type:"native_tool_unavailable", message:"当前网关拒绝原生工具，改用通用函数。"});
+            return this.sendChat(request);
           }
           const canSwitchSourceCredential = sourceHasAlternateCredentials(config);
           const credentialFailure = response.status === 401 || response.status === 403;

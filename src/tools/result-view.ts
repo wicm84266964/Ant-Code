@@ -19,6 +19,19 @@ export function formatToolResultForModel(
   const toolName = String(name ?? "unknown");
   const maxBytes = options.maxBytes ?? (toolName === "agent_run" ? DEFAULT_AGENT_HANDOFF_MAX_BYTES : DEFAULT_TOOL_RESULT_MAX_BYTES);
   const view = renderToolResultView(toolName, execution, options.evidence, maxBytes);
+  if (toolName === "mcp_list" && Buffer.byteLength(view.text) > maxBytes) {
+    const tools = asRecord(execution.result).tools;
+    if (Array.isArray(tools)) {
+      const lines = ["ok=true tool=mcp_list", "tools=" + tools.length + " · 传 server 和 tool 名称查询完整参数，超长定义按证据续读。"];
+      for (const item of tools) {
+        const tool = asRecord(item);
+        const label = String(tool.name) + " " + JSON.stringify(asRecord(tool.inputSchema).required ?? []);
+        if (Buffer.byteLength([...lines, label].join("\n")) > maxBytes) break;
+        lines.push(label);
+      }
+      return capToolResultText(lines.join("\n"), { maxBytes, truncated: true });
+    }
+  }
   if (view.text.length > 0 && Buffer.byteLength(view.text) > maxBytes && maxBytes >= 256) {
     const marker = "\n...[tool result truncated]...\n";
     const room = maxBytes - Buffer.byteLength(marker);
@@ -383,7 +396,11 @@ function formatFetch(result: Record<string, unknown>): ViewDraft {
   const bytes = Number.isFinite(Number(result.bytes)) ? Number(result.bytes) : Buffer.byteLength(String(result.content ?? ""), "utf8");
   return {
     text: [
-      `status=${result.status ?? ""} bytes=${bytes}${result.truncated === true ? " truncated=true" : ""}`,
+      result.title ? "title=" + result.title : "",
+      result.pageStart ? "pages=" + result.pageStart + "-" + result.pageEnd + "/" + result.totalPages : "",
+      result.offset ? "offset=" + result.offset : "",
+      result.nextOffset ? "nextOffset=" + result.nextOffset : "",
+      `status=${result.status ?? "unknown"} bytes=${bytes}${result.truncated === true ? " truncated=true" : ""}`,
       excerpt
     ].filter((item) => item.trim()).join("\n"),
     truncated: result.truncated === true
@@ -396,10 +413,12 @@ function formatWebSearch(result: Record<string, unknown>): ViewDraft {
   const truncated = result.truncated === true || results.length > shown.length;
   return {
     text: [
+      result.status ? "status=" + result.status + " sources=" + result.provider : "",
+      Array.isArray(result.failures) && result.failures.length ? "unavailable=" + result.failures.join(", ") : "",
       `results=${results.length}${truncated ? " truncated=true" : ""}`,
       ...shown.map((item) => {
         const record = asRecord(item);
-        return `- ${truncateClean(record.title, 120)}${record.url ? ` <${record.url}>` : ""}${record.snippet ? ` — ${record.snippet}` : ""}`;
+        return `- ${record.published ? String(record.published) + " " : ""}${truncateClean(record.title, 120)}${record.url ? ` <${record.url}>` : ""}${record.snippet ? ` — ${record.snippet}` : ""}`;
       })
     ].join("\n"),
     truncated
@@ -476,11 +495,21 @@ function formatMcpList(name: string, execution: ToolResultValue, result: Record<
       truncated: servers.length > shown.length
     };
   }
+  if (name === "mcp_list") {
+    for (const key of ["tools", "resources", "prompts"]) {
+      const rows = result[key];
+      if (!Array.isArray(rows)) continue;
+      return { text: [key + "=" + rows.length, ...rows.map(row => JSON.stringify(row))].join("\n"), truncated: false };
+    }
+    if (result.resource) return formatMcp(asRecord(result.resource));
+  }
   return formatMcp(result);
 }
 
 function formatMcp(result: Record<string, unknown>): ViewDraft {
-  const payload = result.content ?? result.result ?? result;
+  const payload = result.structuredContent != null
+    ? { structuredContent: result.structuredContent, content: result.content }
+    : result.content ?? result.contents ?? result.result ?? result;
   const omitted = omitImagePayloads(payload);
   if (omitted.images > 0 && !omitted.text) {
     return {

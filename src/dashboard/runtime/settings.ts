@@ -166,7 +166,11 @@ export function normalizeDashboardSettingsInput(input: DashboardRequestInput, co
       ["LAB_AGENT_NETWORK_MODE", mode, config.networkMode, "网络模式"]
     ], env);
     if (managedError) return managedError;
-    return { ok: true, section, saveTarget, changedFields, values: { mode, allowedHosts } };
+    const switches: Record<string,boolean> = {};
+    for (const key of ["desktop","browser","keyboard","screenshots","sendImages","headless"]) {
+      if (typeof values[key] === "boolean") switches[key] = values[key];
+    }
+    return { ok: true, section, saveTarget, changedFields, values: { mode, allowedHosts, ...switches } };
   }
 
   if (section === "agents") {
@@ -263,6 +267,13 @@ export function buildDashboardSettingsConfig(targetConfig: Record<string, unknow
     const next: Record<string, unknown> = { ...target };
     if (changedFields.has("mode")) next.networkMode = values.mode;
     if (changedFields.has("allowedHosts")) next.allowedHosts = values.allowedHosts;
+    const controls = { ...(isPlainObject(target.computer) ? target.computer : {}) };
+    for (const key of ["desktop","browser","keyboard","screenshots","sendImages","headless"]) {
+      if (changedFields.has(key) && typeof values[key] === "boolean") {
+        controls[key] = values[key];
+        next.computer = controls;
+      }
+    }
     return next;
   }
   if (section === "agents") {

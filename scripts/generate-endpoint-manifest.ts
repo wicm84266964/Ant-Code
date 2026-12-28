@@ -48,8 +48,9 @@ const manifest = {
   policy: {
     runtimeModelTraffic: "LAB_MODEL_GATEWAY_URL",
     networkDefault: "lab-only",
-    mcpDefault: "explicit local stdio only",
-    directProviderKeysInClient: "forbidden"
+    mcpDefault: "configured stdio or explicitly selected Streamable HTTP",
+    directProviderKeysInClient: "forbidden for model traffic",
+    searchCredentials: "explicit search provider, environment only"
   },
   declaredRuntimeEndpoints: [
     {
@@ -75,6 +76,18 @@ const manifest = {
       configuredBy: "LAB_MODEL_GATEWAY_API_KEY",
       allowedByDefault: true,
       notes: "Optional bearer token for gateway access control; provider keys remain forbidden in the local client."
+    },
+    {
+      name: "Optional structured web search",
+      configuredBy: "web.searchProviders and BRAVE_SEARCH_API_KEY / BRAVE_API_KEY / TAVILY_API_KEY / EXA_API_KEY",
+      allowedByDefault: false,
+      notes: "Search only. Requires network policy evaluation for the selected endpoint."
+    },
+    {
+      name: "Streamable HTTP MCP server",
+      configuredBy: "mcp.servers[].url and optional ANT_CODE_MCP_<ref>_URL / ANT_CODE_MCP_<ref>_TOKEN",
+      allowedByDefault: false,
+      notes: "Explicit endpoint, no marketplace discovery. Authentication bound to exact endpoint."
     },
     {
       name: "Approved host allowlist",

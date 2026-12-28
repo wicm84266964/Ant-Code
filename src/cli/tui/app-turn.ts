@@ -1,3 +1,4 @@
+import { control } from "../../computer/coordinator.ts";
 import { execFile, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -465,7 +466,13 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
     !highPerformanceSessions.current.has(sessionRef.current.id) && !sessionRef.current.goal?.enabled,
   [highPerformanceSessions, sessionRef]);
   const handlePrompt = useCallback(async (prompt: string, signal?: AbortSignal, turn: { kind?: string; displayPrompt?: string; quickMode?: boolean } = {}) => {
-    const controllerCommand = s.controller ? parseSlashCommand(prompt) : null;
+    const local = parseSlashCommand(prompt);
+    if (local?.name.toLowerCase() === "computer") {
+      const state = await control(local.args[0] ?? "status");
+      addEntry("output", "/computer", state.message + "\n/computer status | pause | takeover | resume | stop");
+      return;
+    }
+    const controllerCommand = s.controller ? local : null;
     if (s.controller && !props.superagent?.permissions.readonly && /^\/model\s+role$/iu.test(prompt)) {
       const catalog = await s.controller.loadRoleModels();
       if (stateRef.current.pendingQuestion || stateRef.current.pendingApproval || stateRef.current.commandPanel) return;
@@ -521,14 +528,15 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       const quickMode = turnOptions.quickMode === true && !sessionRef.current.goal?.enabled;
       currentTurnQuickModeRef.current = quickMode;
       const result = await runSessionTurn(sessionRef.current, {
+        mcpOwner: sessionRef.current,
         prompt: turnPrompt,
         displayPrompt: turnOptions.displayPrompt,
         quickMode,
         env: props.env,
         signal,
         approvalCallback: askApproval,
-        userInputCallback: async (request) => {
-          const answer = await askUser(request);
+        userInputCallback: async (request, dismissed) => {
+          const answer = await askUser(request, dismissed);
           return answer as Record<string, unknown>;
         },
         onEvent: onSessionEvent,
@@ -1061,7 +1069,7 @@ export function useTuiAppTurn(s: ReturnType<typeof useTuiAppActions>) {
       : prompt;
 
     setHistory((current) => [...current.slice(-99), historyPrompt]);
-    if (props.superagent || (stateRef.current.busy && isImmediateTuiCommand(prompt))) {
+    if (props.superagent || slashCommand?.name === "computer" || (stateRef.current.busy && isImmediateTuiCommand(prompt))) {
       if (props.superagent) setTranscriptOffset(0);
       try {
         await handlePrompt(prompt);

@@ -189,6 +189,11 @@ export function publicDashboardSettings(config: LabAgentConfig, env: NodeJS.Proc
       allowedModes: sensitivity === "high" ? ["offline", "lab-only"] : [...NETWORK_MODES],
       sensitivity,
       allowedHosts: Array.isArray(config.allowedHosts) ? [...config.allowedHosts] : [],
+      computer: {
+        browser: config.computer?.browser !== false, desktop: config.computer?.desktop !== false,
+        keyboard: config.computer?.keyboard !== false, screenshots: config.computer?.screenshots !== false,
+        sendImages: config.computer?.sendImages !== false, headless: config.computer?.headless !== false
+      },
       managedAllowedHosts
     },
     agents: {

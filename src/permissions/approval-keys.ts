@@ -17,10 +17,20 @@ export function approvalKeyFor(request: { toolName: string; input?: Record<strin
     return `command:${boundary}:${request.toolName}:${commandApprovalScope(request)}`;
   }
   if (request.toolName === "mcp_call") {
+    if (input.tool === "connect" && request.definition?.risk === "network") {
+      return `mcp-connect:${boundary}:${input.server ?? ""}:${asRecord(input.arguments).url ?? ""}`;
+    }
     return `mcp:${boundary}:${input.server ?? ""}:${input.tool ?? ""}:${request.decision?.targetPath ?? request.decision?.resolvedPath ?? ""}`;
+  }
+  if (request.toolName === "browser" || request.toolName === "computer") {
+    return JSON.stringify([boundary, request.toolName, request.definition?.risk, input.action, input.target,
+      input.targetId, input.path, input.overwrite, input.selector, input.name, input.elementId, input.x, input.y, input.key, input.checks, input.code]);
   }
   const risk = request.definition?.risk;
   if (risk === "network") {
+    if (request.toolName === "web_search" && Array.isArray(request.decision?.origins)) {
+      return `network:${boundary}:web_search:${request.decision.origins.join(",")}:${input.query ?? ""}`;
+    }
     return `network:${boundary}:${request.toolName}:${input.url ?? input.query ?? ""}`;
   }
   if (risk === "browser") {

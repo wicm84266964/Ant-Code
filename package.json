@@ -1,6 +1,6 @@
 {
   "name": "@ant-code/cli",
-  "version": "2.2.5",
+  "version": "2.3.0",
   "description": "Ant Code local coding agent development package.",
   "type": "module",
   "private": true,
@@ -72,6 +72,7 @@
     "ink": "^8.0.0",
     "katex": "0.18.10",
     "mermaid": "^12.4.1",
+    "playwright-core": "1.61.1",
     "react": "^19.3.1",
     "typescript": "6.0.3",
     "unpdf": "^1.8.1",
@@ -82,7 +83,6 @@
     "@types/react": "^19.3.3",
     "axe-core": "4.12.1",
     "esbuild": "^0.28.2",
-    "playwright-core": "1.61.1",
     "postject": "^1.0.0-alpha.6"
   }
 }
