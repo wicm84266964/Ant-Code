@@ -4,6 +4,10 @@
 
 ## 2.3.0 - 2026-12-28
 
+北京时间 10:17:07 发布稳定版 [v2.3.0](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.3.0)。[PR #138](https://github.com/wicm84266964/Ant-Code/pull/138) 合并后，标签指向 `c8b8ff721e70e258a5bc99d59cce0699a2e9e9b4`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52207247586)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52207769856) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/52208292884) 均通过。
+
+Windows 正式仓单元与集成套件共 1,762 项，首次通过 1,761 项，0 跳过。后台重启用例在同文件 5 项复验中通过。Linux 主分支同套件 1,753 项通过，9 项跳过。两端 Dashboard 浏览器测试均为 51 项通过，无跳过。Windows 另有独立浏览器用例 1 项通过。
+
 - 在 TUI 和 Dashboard 的普通任务中直接使用网页、桌面控件和截图。隔离浏览器可并行，同一目标和前台输入会排队。对主控说「先别动我的电脑」即可暂停，也可用 `/computer` 或 Dashboard 侧栏接管和恢复。
 - 改进文档、代码仓库和论文检索。网页读取支持正文定位、续读及可选的浏览器渲染。MCP 支持按需查看工具参数、跨轮复用连接和 Streamable HTTP。
 - Dashboard 统一菜单、设置和移动端常用控件的外观。已有配置和会话无需迁移。使用 Node.js 24 在新版目录执行 `npm ci`，等待在途任务结束后关闭后台并重新启动。浏览器操作需本机安装 Edge、Chrome 或 Chromium。
