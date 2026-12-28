@@ -10,6 +10,7 @@ references:
   - open_source: Ink terminal UI library, MIT licensed, public npm package
   - open_source: KaTeX math rendering library, MIT licensed, public npm package
   - open_source: Mermaid diagram rendering library, MIT licensed, public npm package
+  - open_source: Playwright Core browser automation, Apache-2.0 licensed, public npm package
   - open_source: React UI library, MIT licensed, public npm package
   - open_source: TypeScript compiler and language service, Apache-2.0 licensed, public npm package
   - open_source: unpdf PDF text extraction library, MIT licensed, public npm package

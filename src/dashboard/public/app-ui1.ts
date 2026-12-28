@@ -157,6 +157,56 @@ export function updateRunStatusTone() {
   els.runStatus.dataset.tone = tone;
 }
 
+function bindComputerMenu() {
+  const trigger = document.querySelector<HTMLButtonElement>("#computer-control");
+  const label = trigger?.querySelector("span");
+  const menu = document.querySelector<HTMLElement>("#computer-menu");
+  const group = trigger?.parentElement;
+  if (!trigger || !label || !menu || !group) return;
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button"));
+  const close = (restoreFocus = false) => {
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  };
+  const open = (index: number) => {
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    items[index]?.focus();
+  };
+  trigger.addEventListener("click", () => menu.hidden ? open(0) : close());
+  group.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !menu.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    const current = items.findIndex(item => item === event.target);
+    let next: number;
+    if (event.key === "ArrowDown") next = (current + 1) % items.length;
+    else if (event.key === "ArrowUp") next = current <= 0 ? items.length - 1 : current - 1;
+    else if (event.key === "Home" && !menu.hidden) next = 0;
+    else if (event.key === "End" && !menu.hidden) next = items.length - 1;
+    else return;
+    event.preventDefault();
+    open(next);
+  });
+  const closeOutside = (event: Event) => {
+    if (!menu.hidden && event.target instanceof Node && !group.contains(event.target)) close();
+  };
+  document.addEventListener("pointerdown", closeOutside);
+  document.addEventListener("focusin", closeOutside);
+  for (const item of items) item.addEventListener("click", async () => {
+    close(true);
+    try {
+      const result = await postJson("/api/computer/control", { action: item.value });
+      label.textContent = result.mode === "ready" ? "电脑操控" : "操控已暂停";
+      showNotice(String(result.message), "当前后台主机");
+    } catch (error) { showError(error instanceof Error ? error.message : String(error)); }
+  });
+}
+
 export function bindEvents() {
   sourceUpdateUI = bindSourceUpdateUI(document, {
     get: (path) => dashboardFetch(path, { credentials: "same-origin", cache: "no-store" }, { timeoutMs: 3000, silent: true }),
@@ -291,6 +341,7 @@ export function bindEvents() {
   });
   els.refreshSchedules?.addEventListener("click", () => void loadSchedules());
   els.scheduleList?.addEventListener("click", (event: Event) => void handleScheduleAction(event));
+  bindComputerMenu();
   els.shutdownButton.addEventListener("click", showShutdownPanel);
   els.headerShutdownButton.addEventListener("click", showShutdownPanel);
   els.shutdownCancel.addEventListener("click", hideShutdownPanel);

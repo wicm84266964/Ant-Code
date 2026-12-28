@@ -34,7 +34,7 @@ const RETRYABLE_RESPONSES_ERROR_CODES = new Set([
 /**
  * @param {{ model: string; messages: Array<Record<string, any>>; tools?: Array<Record<string, any>>; toolResults?: Array<Record<string, any>>; stream?: boolean; extraBody?: Record<string, any> | null; reasoningEffort?: string | null }} input
  */
-export function createOpenAIResponsesRequest(input: { model: string; messages: Array<Record<string, unknown>>; tools?: Array<Record<string, unknown>>; toolResults?: Array<Record<string, unknown>>; stream?: boolean; extraBody?: Record<string, unknown> | null; reasoningEffort?: string | null }) {
+export function createOpenAIResponsesRequest(input: { nativeComputer?: boolean; hostedSearch?: boolean; model: string; messages: Array<Record<string, unknown>>; tools?: Array<Record<string, unknown>>; toolResults?: Array<Record<string, unknown>>; stream?: boolean; extraBody?: Record<string, unknown> | null; reasoningEffort?: string | null }) {
   const request: Record<string, unknown> = {
     model: input.model,
     input: normalizeResponsesInput(input.messages ?? [], input.toolResults ?? []),
@@ -51,7 +51,11 @@ export function createOpenAIResponsesRequest(input: { model: string; messages: A
   }
   const tools = normalizeResponsesTools(input.tools ?? []);
   if (tools.length > 0) {
-    request.tools = tools;
+    request.tools = [
+      ...tools,
+      ...(input.nativeComputer && tools.some(t => t.name === "computer") ? [{ type: "computer" }] : []),
+      ...(input.hostedSearch && tools.some(t => t.name === "web_search") ? [{ type: "web_search" }] : [])
+    ];
   }
   return request;
 }
@@ -71,11 +75,16 @@ export function normalizeOpenAIResponsesResponse(raw: unknown) {
   let refused = false;
   for (const item of Array.isArray(raw.output) ? raw.output : []) {
     if (!isPlainObject(item)) continue;
+    if (item.type === "computer_call") {
+      const call = normalizeComputerCall(item);
+      if (!toolCalls.some(t => t.id === call.id)) toolCalls.push(call);
+      continue;
+    }
     if (item.type === "message") {
       for (const block of Array.isArray(item.content) ? item.content : []) {
         if (!isPlainObject(block)) continue;
         if (["output_text", "text"].includes(String(block.type ?? "")) && typeof block.text === "string") {
-          content.push({ type: "text", text: block.text });
+          content.push({ type: "text", text: block.text + citationText(block.annotations) });
         }
         if (block.type === "refusal") {
           const text = typeof block.refusal === "string" ? block.refusal : typeof block.text === "string" ? block.text : "";
@@ -152,10 +161,26 @@ export async function parseOpenAIResponsesStream(body: ReadableStream<Uint8Array
   }
   const toolCalls = normalizeStreamToolCalls(aggregate.toolCalls);
   const final = aggregate.finalResponse ? normalizeOpenAIResponsesResponse(aggregate.finalResponse) : null;
-  const text = aggregate.content || final?.text || "";
+  const text = final?.text && final.text.includes("\n[web] ") ? final.text : aggregate.content || final?.text || "";
   const finalThinking = final && "thinkingText" in final ? String(final.thinkingText ?? "") : "";
   const thinkingText = aggregate.thinking || finalThinking || "";
-  const normalizedToolCalls = toolCalls.length > 0 ? toolCalls : final?.toolCalls ?? [];
+  const normalizedToolCalls = [...toolCalls];
+  const seen = new Set(toolCalls.map(t => t.id));
+  for (const item of aggregate.responseItems.values()) {
+    if (!isPlainObject(item) || item.type !== "computer_call" ||
+        final?.toolCalls.some(t => t.id === item.call_id)) continue;
+    const call = normalizeComputerCall(item);
+    if (!seen.has(call.id)) normalizedToolCalls.push(call);
+    seen.add(call.id);
+  }
+  for (const call of final?.toolCalls ?? []) {
+    if (!seen.has(call.id)) normalizedToolCalls.push(call);
+    seen.add(call.id);
+  }
+  if (final?.toolCalls.some(t => t.input.action === "native")) {
+    const order = new Map(final.toolCalls.map((t, i) => [t.id,i]));
+    normalizedToolCalls.sort((a,b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+  }
   const finalItems = final && "responseItems" in final && Array.isArray(final.responseItems) ? final.responseItems : [];
   return {
     id: aggregate.id ?? final?.id ?? null,
@@ -187,12 +212,27 @@ function normalizeResponsesInput(messages: unknown, toolResults: unknown) {
   const includedResults = new Set();
   const messageList = Array.isArray(messages) ? messages : [];
   const resultList = Array.isArray(toolResults) ? toolResults : [];
+  // Native screenshots live for the next request only. Older pairs are
+  // represented by the normalized function and its text checkpoint.
+  const images = new Map<string,string>();
+  const safety = new Map<string,unknown>();
+  for (const msg of messageList) {
+    if (!isPlainObject(msg) || msg.role !== "user" || !Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (block?.type === "image" && block.nativeCallId) images.set(block.nativeCallId, imageDataUrl(block));
+    }
+  }
   for (const message of messageList) {
     if (!isPlainObject(message) || typeof message.role !== "string") continue;
     if (message.role === "tool") {
       const callId = String(message.toolCallId ?? message.tool_call_id ?? "");
       if (!callId) continue;
       includedResults.add(callId);
+      if (images.has(callId) && safety.has(callId)) {
+        input.push({type:"computer_call_output", call_id:callId, acknowledged_safety_checks:safety.get(callId),
+          output:{type:"computer_screenshot",image_url:images.get(callId)}});
+        continue;
+      }
       input.push({ type: "function_call_output", call_id: callId, output: textFromContent(message.content) });
       continue;
     }
@@ -200,6 +240,12 @@ function normalizeResponsesInput(messages: unknown, toolResults: unknown) {
       const responseItems = replayableResponseItems(message.responseItems ?? message.providerItems);
       const replayedCallIds = new Set();
       for (const item of responseItems) {
+        if (item.type === "computer_call") {
+          const id = String(item.call_id ?? item.id);
+          if (!images.has(id) || safety.has(id)) continue;
+          safety.set(id,item.pending_safety_checks ?? []);
+          replayedCallIds.add(id);
+        }
         input.push(item);
         if (item.type === "function_call") {
           replayedCallIds.add(String(item.call_id ?? item.id ?? ""));
@@ -226,7 +272,9 @@ function normalizeResponsesInput(messages: unknown, toolResults: unknown) {
       continue;
     }
     if (message.role === "user") {
-      input.push({ role: "user", content: responsesUserContent(message.content) });
+      const content = Array.isArray(message.content)
+        ? message.content.filter(block => !block?.nativeCallId) : message.content;
+      if (!Array.isArray(content) || content.length) input.push({ role: "user", content: responsesUserContent(content) });
     }
   }
   for (const result of resultList) {
@@ -547,14 +595,29 @@ function isReasoningBlock(block: unknown) {
   return isPlainObject(block) && ["reasoning", "reasoning_text", "summary_text"].includes(String(block.type ?? ""));
 }
 
+function citationText(value: unknown) {
+  const urls = new Set<string>();
+  for (const entry of Array.isArray(value) ? value : []) {
+    if (entry?.type === "url_citation" && /^https?:\/\//i.test(String(entry.url))) urls.add(entry.url);
+  }
+  return [...urls].map(url => "\n[web] " + url).join("");
+}
+function normalizeComputerCall(item: Record<string,unknown>) {
+  const id = String(item.call_id ?? item.id ?? "");
+  if (!id) throw new Error("computer_call missing call_id");
+  return { id, name:"computer", input:{ action:"native", callId:id,
+    actions:Array.isArray(item.actions) ? item.actions : item.action ? [item.action] : [],
+    checks:Array.isArray(item.pending_safety_checks) ? item.pending_safety_checks : [] } as Record<string,unknown> };
+}
+
 function replayableResponseItems(value: unknown) {
   return (Array.isArray(value) ? value : [])
-    .filter((item) => isPlainObject(item) && ["reasoning", "function_call"].includes(String(item.type ?? "")))
+    .filter((item) => isPlainObject(item) && ["reasoning", "function_call", "computer_call"].includes(String(item.type ?? "")))
     .map((item) => cloneJsonObject(item));
 }
 
 function captureResponseItem(aggregate: ResponsesAggregate, item: Record<string, unknown>, outputIndex: unknown) {
-  if (!isPlainObject(item) || !["reasoning", "function_call"].includes(String(item.type ?? ""))) return;
+  if (!isPlainObject(item) || !["reasoning", "function_call", "computer_call"].includes(String(item.type ?? ""))) return;
   const key = typeof item.id === "string" && item.id
     ? `item:${item.id}`
     : typeof outputIndex === "number" && Number.isInteger(outputIndex)
@@ -571,6 +634,8 @@ function streamReplayableResponseItems(
     .filter((item) => isPlainObject(item) && item.type === "reasoning")
     .flatMap((item) => replayableResponseItems([item]));
   for (const call of toolCalls) {
+    const native = [...aggregate.responseItems.values()].find(v => isPlainObject(v) && v.type === "computer_call" && v.call_id === call.id);
+    if (native && isPlainObject(native)) { items.push(native); continue; }
     items.push({
       type: "function_call",
       call_id: call.id,

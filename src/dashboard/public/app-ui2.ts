@@ -87,6 +87,8 @@ export function restoreModalAttribute(element: HTMLElement | null | undefined, n
 }
 
 export function handleGlobalKeydown(event: KeyboardEvent) {
+  // Customizable native pickers deliver Escape and Tab from the focused option.
+  if (event.target instanceof HTMLOptionElement) return;
   const activeModal = state.modalContext?.modal;
   if (activeModal) {
     if (event.key === "Tab") {

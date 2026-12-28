@@ -994,6 +994,7 @@ export function runTurnInBackground(state: DashboardActiveSessionState, item: Da
   queueMicrotask(async () => {
     try {
       const result = await state.runTurn(state.session, {
+        mcpOwner: state,
         prompt: String(item.prompt ?? ""),
         quickMode: item.quickMode,
         displayPrompt: String(displayPromptForQueueItem(item) ?? ""),
@@ -1006,8 +1007,8 @@ export function runTurnInBackground(state: DashboardActiveSessionState, item: Da
         onUserMessageCheckpointed: () => {
           if (ownsTurn(state, controller, turnId)) state.currentUserRecorded = true;
         },
-        userInputCallback: async (request: Record<string, unknown>) => {
-          const answered = await askQuestion(state, request);
+        userInputCallback: async (request: Record<string, unknown>, dismissed?: AbortSignal) => {
+          const answered = await askQuestion(state, request, dismissed);
           return isPlainObject(answered) ? answered : { answer: String(answered ?? "") };
         },
         onEvent: async (event: Record<string, unknown>) => {

@@ -32,7 +32,7 @@ export type ChatHistoryPage = { conversationId: string; messages: ChatMessage[];
 export type TaskSummary = ProjectTask & { project?: string; modeLabel: string };
 export type TaskHistoryPage = { tasks: TaskSummary[]; before: string | null };
 export type ApprovalSummary = { kind?: "general-access"; id: string; taskId: string; project: string; tool: string; preview: string };
-export type TaskQuestion = { id: string; taskId: string; project: string; title: string; kind?: "concurrency"; request: Record<string, unknown> };
+export type TaskQuestion = { id: string; taskId: string; project: string; title: string; kind?: "concurrency" | "computer-takeover"; request: Record<string, unknown> };
 export const START_CONCURRENT_TASK = "立即启动";
 export type DispatchReceipt = {
   taskId: string; title: string; project: string; mode: string; reason: string;

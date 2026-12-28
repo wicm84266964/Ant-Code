@@ -1,3 +1,5 @@
+import { borrowOperations } from "../computer/runtime.ts";
+import { modelSupportsImages as canSeeScreen } from "./session-messages.ts";
 import crypto from "node:crypto";
 import { toolResultBudget } from "./tool-delivery.ts";
 import { readToolEvidence } from "./tool-summary.ts";
@@ -16,6 +18,7 @@ import { highestListedReasoningEffort, supportedEffortIdsFromRejection } from ".
 import { createLabModelGateway } from "../model-gateway/client.ts";
 import { listConfiguredModels, listRoutingModels } from "../model-gateway/models.ts";
 import { runHooks } from "../hooks/runner.ts";
+import { mcpForOwner } from "../mcp/manager.ts";
 import { createMcpRuntime } from "../mcp/runtime.ts";
 import { appendThinkingPreview, limitThinkingPreview } from "../model-gateway/thinking-budget.ts";
 import { createSessionStore } from "../storage/session-store.ts";
@@ -217,7 +220,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
   });
 
   const gateway = createLabModelGateway(session.config);
-  const mcpRuntime = createMcpRuntime({
+  const mcpOptions = {
     cwd: session.cwd,
     config: session.config,
     policy: {
@@ -231,9 +234,12 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
       }
     },
     approve: options.approvalCallback
-  });
+  };
+  const mcpRuntime = options.mcpOwner ? mcpForOwner(options.mcpOwner).acquire(session.id, mcpOptions)
+    : createMcpRuntime(mcpOptions);
   session.visualEvidence ??= createVisualEvidenceStore();
   const toolImages = createToolImageInput();
+  const controls = borrowOperations(options.mcpOwner, session.id, mcpOptions);
   let upgrade: ReturnType<NonNullable<RunSessionTurnOptions["prepareUpgrade"]>> | undefined;
   let singleCall = false;
   const makeRuntime = () => createToolRuntime({
@@ -251,6 +257,10 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
     workflowState: session.workflow,
     visualEvidence: session.visualEvidence,
     onToolImage: toolImages.add,
+    imageCapable: canSeeScreen(session.config, session.model),
+    operations: controls.ops,
+    controlDirectory: options.controlDirectory,
+    onComputerEvent: event => { void emitEvent(eventOptions, event); },
     readToolEvidence: (input) => readToolEvidence(session, input, options.env),
     approve: options.approvalCallback,
     askUser: options.userInputCallback,
@@ -837,7 +847,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
           toolCalls: completedCalls,
           ...(assistantToolMessage.responseItems ? {
             responseItems: assistantToolMessage.responseItems.filter(item => (
-              item.type === "function_call" ? completedIds.has(String(item.call_id ?? "")) : firstBatch
+              ["function_call","computer_call"].includes(String(item.type)) ? completedIds.has(String(item.call_id ?? "")) : firstBatch
             ))
           } : {})
         };
@@ -912,6 +922,7 @@ export async function runSessionTurn(session: AgentSession, options: RunSessionT
   });
   return { session, output: finalOutput };
   } finally {
+    controls.release();
     mcpRuntime.close();
   }
 }

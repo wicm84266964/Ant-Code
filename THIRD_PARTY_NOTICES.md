@@ -16,6 +16,7 @@ runtime assets from the following third-party packages:
 | `chevrotain` | Mermaid diagram parser | Apache-2.0 |
 | `elkjs` | Mermaid diagram layout | EPL-2.0 OR GPL-3.0-or-later |
 | `unpdf` | PDF text-layer extraction for document_intake and Dashboard paperclip | MIT |
+| `playwright-core` | browser automation and rendering with a locally installed browser | Apache-2.0 |
 | `@napi-rs/canvas` | PDF full-page rendering backend for scanned composer attachments | MIT |
 | `yaml` | Dashboard YAML parsing bundle input | ISC |
 | `esbuild` | development/build tool for Dashboard assets | MIT |

@@ -83,6 +83,11 @@ export function mapSessionEventToDashboard(event: Record<string, unknown>) {
     const count = Array.isArray(event.toolCalls) ? event.toolCalls.length : 0;
     return [activity("tool-plan", `准备执行 ${count} 个工具`, toolCallNames(event.toolCalls), "running", "tool", event, { coalesceKey: "tool-plan" })];
   }
+  if (type === "computer_action") {
+    return [activity("computer-action:" + event.sequence, event.status === "waiting" ? "等待控制权" :
+      (event.name === "browser" ? "操作浏览器" : "操作电脑"), String(event.action) +
+      (event.owner ? " · 占用者 " + event.owner : ""), "running", "tool", event, {coalesceKey:"computer-action"})];
+  }
   if (type === "tool_start") {
     return [activity(`tool-start:${event.toolCallId ?? event.name ?? ""}`, `正在${toolLabel(event.name)}`, toolDetail(event), "running", "tool", event, {
       toolUseId: event.toolCallId ?? null,

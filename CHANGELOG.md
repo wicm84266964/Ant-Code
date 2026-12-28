@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.3.0 - 2026-12-28
+
+- 在 TUI 和 Dashboard 的普通任务中直接使用网页、桌面控件和截图。隔离浏览器可并行，同一目标和前台输入会排队。对主控说「先别动我的电脑」即可暂停，也可用 `/computer` 或 Dashboard 侧栏接管和恢复。
+- 改进文档、代码仓库和论文检索。网页读取支持正文定位、续读及可选的浏览器渲染。MCP 支持按需查看工具参数、跨轮复用连接和 Streamable HTTP。
+- Dashboard 统一菜单、设置和移动端常用控件的外观。已有配置和会话无需迁移。使用 Node.js 24 在新版目录执行 `npm ci`，等待在途任务结束后关闭后台并重新启动。浏览器操作需本机安装 Edge、Chrome 或 Chromium。
+- 桌面操作受本机授权限制。macOS 驱动尚未实机编译与签名，原生电脑协议仅使用模拟网关验证。独立脚本和第三方 MCP 可能不受统一队列控制。
+
+[2.3.0 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.3.0/docs/releases/2.3.0-computer-control-and-web_zh.md) · [电脑操控指南](https://github.com/wicm84266964/Ant-Code/blob/v2.3.0/docs/deployment/computer-control_zh.md) · [搜索与 MCP 配置](https://github.com/wicm84266964/Ant-Code/blob/v2.3.0/docs/deployment/mcp-and-web_zh.md)
+
 ## 2.2.5 - 2026-12-27
 
 北京时间 16:24:33 发布稳定版 [v2.2.5](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.2.5)。[PR #136](https://github.com/wicm84266964/Ant-Code/pull/136) 合并后，标签指向 `7ba6b000c183bc311733cee9b0d688de4082b44c`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52080108831)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52080575558) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/52081044652) 均通过。

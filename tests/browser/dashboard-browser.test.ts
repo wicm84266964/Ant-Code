@@ -1217,6 +1217,43 @@ test("max reasoning effort is selectable only when the current model declares it
   }
 });
 
+test("dashboard menus, form controls and computer toggles share the same desktop and mobile styles", async () => {
+  for (const width of [390, 1360]) {
+    await withDashboardPage({ width, height: 860 }, async page => {
+      const radii = await page.evaluate(() => {
+        const radius = selector => getComputedStyle(document.querySelector(selector)).borderTopLeftRadius;
+        return { panel: radius("#computer-menu"), item: radius("#computer-menu button"),
+          model: radius("#model-panel"), primary: radius("#new-task"), copy: radius("#copy-project-path") };
+      });
+      assert.equal(radii.model, radii.panel);
+      assert.equal(radii.primary, radii.copy);
+      if (width < 1200) await page.locator('#responsive-navigation [data-dashboard-view="settings"]').click();
+      else await page.locator("#settings-button").click();
+      await page.locator('[data-settings-section="network"]').click();
+      const form = page.locator("form[data-settings-form='network']");
+      const fields = form.locator("select, textarea");
+      assert.deepEqual(await fields.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderTopLeftRadius)),
+        [radii.item, radii.item, radii.item]);
+      const mode = form.locator("select[name=mode]");
+      if (await page.evaluate(() => CSS.supports("appearance: base-select") && CSS.supports("selector(select::picker(select))"))) {
+        assert.equal(await mode.evaluate(el => getComputedStyle(el).appearance), "base-select");
+        await mode.click();
+        await page.keyboard.press("Escape");
+        assert.equal(await form.isVisible(), true);
+        assert.equal(await mode.inputValue(), "approved-web");
+      }
+      const controls = form.getByRole("group", { name: "后台主机电脑操控" });
+      assert.equal(await controls.getByRole("checkbox").count(), 6);
+      const capture = controls.getByRole("checkbox", { name: "允许截图" });
+      await capture.press("Space");
+      assert.equal(await capture.isChecked(), false);
+      await controls.getByText("允许截图", { exact: true }).click();
+      assert.equal(await capture.isChecked(), true);
+      await assertNoPageOverflow(page, "network settings");
+    });
+  }
+});
+
 test("settings saves only changed fields and preserves a failed draft in place", async () => {
   runtime.settingsConfigCalls.length = 0;
   runtime.settingsConfigResponses.length = 0;
@@ -1979,6 +2016,43 @@ test("quick mode sources fold into the same thinking process live and after relo
   } finally {
     runtime.transcriptOverrides.delete(sessionId);
     runtime.activeSessionIds.delete(sessionId);
+  }
+});
+
+test("computer controls open upwards, dismiss without acting and submit only the selected action", async () => {
+  for (const width of [1280, 390]) {
+    await withDashboardPage({ width, height: 780 }, async page => {
+      const actions = [];
+      await page.route("**/api/computer/control", async route => {
+        const { action } = route.request().postDataJSON();
+        actions.push(action);
+        await route.fulfill({ json: { ok: true, mode: "pause", message: "已暂停" } });
+      });
+      if (width < 1200) await page.locator('#responsive-navigation [data-dashboard-view="sessions"]').click();
+      const trigger = page.locator("#computer-control");
+      const menu = page.locator("#computer-menu");
+      await trigger.click();
+      const panel = await menu.boundingBox();
+      const button = await trigger.boundingBox();
+      assert.ok(panel.y >= 0 && panel.y + panel.height < button.y);
+      assert.equal(button.height, (await page.locator("#shutdown-button").boundingBox()).height);
+      assert.deepEqual(await menu.getByRole("menuitem").evaluateAll(items => items.map(item => item.value)),
+        ["status", "pause", "takeover", "resume", "stop"]);
+      await page.keyboard.press("Escape");
+      assert.ok(await menu.isHidden());
+      assert.equal(await page.evaluate(() => document.activeElement.id), "computer-control");
+      await trigger.click();
+      await page.locator(".brand-name").click();
+      assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+      assert.deepEqual(actions, []);
+      await trigger.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await page.evaluate(() => document.activeElement.value), "pause");
+      await page.keyboard.press("Enter");
+      await trigger.filter({ hasText: "操控已暂停" }).waitFor();
+      assert.ok(await menu.isHidden());
+      assert.deepEqual(actions, ["pause"]);
+    });
   }
 });
 

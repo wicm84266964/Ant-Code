@@ -43,6 +43,7 @@ export const SLASH_COMMANDS = Object.freeze([
   command("branch", "会话", "分支", "显示本地分支可用性。", { disabledReason: "会话分支元数据暂缓" }),
   command("stash", "会话", "暂存", "显示提示暂存可用性。", { disabledReason: "提示暂存暂缓" }),
   command("background", "会话", "后台", "运行、取消或查看本地后台子任务。"),
+  command("computer", "扩展", "电脑操控", "查看本机状态或 pause、takeover、resume、stop。"),
   command("mcp", "扩展", "MCP", "显示已配置 MCP 服务器。"),
   command("agents", "扩展", "子智能体", "显示可用子智能体、任务组和配置。"),
   command("skills", "扩展", "技能", "显示或读取本地技能指令资源。")
@@ -100,6 +101,9 @@ export function listSuperagentCommands({ tui = false } = {}) {
     command("unregister", "项目", "取消注册", "用法 /unregister <项目 ID>。"),
     command("memory", "项目", "共同记忆", "查看当前项目的工作记忆。用法 /memory [history | add | correct | remove]。"),
     command("history", "会话", "主控历史", "查看或搜索主控历史。用法 /history [关键词] 或 /history before <位置>。"),
+    ...(tui ? [command("computer", "扩展", "电脑操控", "本机状态、暂停、接管、继续、停止。", {
+      subcommands: ["status","pause","takeover","resume","stop"].map(name => ({ name, description: "本机电脑操控" }))
+    })] : []),
     command("status", "入门", "主控状态", "查看后台状态和任务数量。"),
     command("context", "配置", "上下文", "查看主控预算，/context 128k 设置上限，/context threshold 85% 提前压缩。"),
     command("compact", "会话", "压缩", "整理历史并保留原文，可附加压缩重点。"),

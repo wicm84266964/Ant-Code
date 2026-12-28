@@ -205,8 +205,17 @@ export function networkSettingsHtml() {
           </label>
           <label class="settings-field-stack">
             <span><strong>允许的主机</strong>${network.managedAllowedHosts.length > 0 ? `<small>环境追加 ${network.managedAllowedHosts.length} 个</small>` : ""}</span>
-            <textarea name="allowedHosts" rows="10" spellcheck="false"${settingsDisabled(false)}>${escapeHtml(network.allowedHosts.join("\n"))}</textarea>
+            <textarea name="allowedHosts" rows="6" spellcheck="false"${settingsDisabled(false)}>${escapeHtml(network.allowedHosts.join("\n"))}</textarea>
           </label>
+        </div>
+        <div class="settings-control-list" role="group" aria-labelledby="settings-computer-title">
+          <strong class="settings-control-title" id="settings-computer-title">后台主机电脑操控</strong>
+          ${settingsToggleHtml("browser", "浏览器自动化", network.computer?.browser !== false)}
+          ${settingsToggleHtml("headless", "隔离浏览器在后台运行", network.computer?.headless !== false)}
+          ${settingsToggleHtml("desktop", "桌面观察与窗口操作", network.computer?.desktop !== false)}
+          ${settingsToggleHtml("keyboard", "键鼠和控件输入", network.computer?.keyboard !== false)}
+          ${settingsToggleHtml("screenshots", "允许截图", network.computer?.screenshots !== false)}
+          ${settingsToggleHtml("sendImages", "允许向当前模型发送画面", network.computer?.sendImages !== false)}
         </div>
       </section>
       ${settingsFormActions()}
@@ -677,6 +686,7 @@ export async function saveSettingsConfig(event: Event) {
   };
   /** @param {string} name */
   const value = (name: string) => String(field(name)?.value ?? "");
+  const changedFields = changedSettingsFields(form);
   const settings = section === "transcript"
     ? {
         enabled: checked("enabled"),
@@ -684,7 +694,9 @@ export async function saveSettingsConfig(event: Event) {
         encryption: value("encryption")
       }
     : section === "network"
-      ? { mode: value("mode"), allowedHosts: value("allowedHosts") }
+      ? { mode: value("mode"), allowedHosts: value("allowedHosts"),
+          ...Object.fromEntries(["browser","desktop","keyboard","screenshots","sendImages","headless"]
+            .filter(key => changedFields.includes(key)).map(key => [key, checked(key)])) }
       : section === "agents"
         ? {
             maxParallelReadonlyAgentRuns: Number(value("maxParallelReadonlyAgentRuns")),
@@ -699,7 +711,6 @@ export async function saveSettingsConfig(event: Event) {
             timeoutMs: Number(value("timeoutSeconds")) * 1000,
             idleTimeoutMs: Number(value("idleTimeoutSeconds")) * 1000
           };
-  const changedFields = changedSettingsFields(form);
   state.settingsSaveTarget = value("saveTarget") === "global" ? "global" : "project";
   state.settingsSaving = true;
   state.settingsFeedback = null;

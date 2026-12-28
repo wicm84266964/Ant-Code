@@ -141,7 +141,7 @@ const lines = [
   "- Gateway requests include non-sensitive compatibility metadata, and gateway errors include redacted diagnostic hints.",
   "- Doctor checks deployment readiness for CLI bins, config sources, gateway settings, allowed hosts, metadata policy, MCP servers, provenance, and release audit material.",
   "- Network default is `lab-only`; `offline` permits loopback only.",
-  "- MCP uses explicit local stdio processes only.",
+  "- MCP uses configured stdio processes or explicit Streamable HTTP endpoints. Optional search APIs require explicit selection and separate credentials.",
   "- Read-only local git tools provide bounded status and diff output without shell interpolation.",
   "- Repository maps are derived locally from manifests and top-level directories for status, next-action, report, and map commands without persisting raw source contents.",
   "- User-facing local commands use consistent sectioned text output, with `/status --json` reserved for machine-readable automation.",

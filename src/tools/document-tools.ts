@@ -199,7 +199,7 @@ export async function parseDocumentBufferAsync(buffer: Buffer, ext: string, opti
   return parseOfficeArchiveInWorker(buffer, ext, limits);
 }
 
-async function parsePdfTextLayer(buffer: Buffer, options: Record<string, unknown> = EMPTY_RECORD): Promise<DocumentParseResult> {
+export async function parsePdfTextLayer(buffer: Buffer, options: Record<string, unknown> = EMPTY_RECORD): Promise<DocumentParseResult> {
   let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | undefined;
   try {
     pdf = await getDocumentProxy(new Uint8Array(buffer));

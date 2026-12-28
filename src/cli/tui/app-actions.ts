@@ -564,7 +564,7 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     });
   }, [addEntry, pushInspector]);
 
-  const askUser = useCallback((request: Record<string, unknown>) => {
+  const askUser = useCallback((request: Record<string, unknown>, dismissed?: AbortSignal) => {
     if (shouldSkipTuiGoalQuestion(sessionRef.current)) {
       addEntry("goal", "已跳过需求核对", "Goal 模式无人值守，已跳过 ask_user。");
       return Promise.resolve(tuiGoalQuestionResult() as TuiQuestionAnswer);
@@ -586,6 +586,18 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
     setMode("question");
     setCommandPanel((panel) => isSelectableDetail(panel) ? null : panel);
     return new Promise<TuiQuestionAnswer>((resolve) => {
+      const finish = (answer: TuiQuestionAnswer) => {
+        dismissed?.removeEventListener("abort", cancel);
+        resolve(answer);
+      };
+      const cancel = () => {
+        if (stateRef.current.pendingQuestion?.resolve === finish) {
+          setPendingQuestion(null);
+          replaceQuestionDraft("");
+          setMode("input");
+        }
+        finish({ answer: "", cancelled: true });
+      };
       setPendingQuestion({
         ...prompt,
         choices: prompt.choices.flatMap((choice) => choice ? [{
@@ -594,8 +606,9 @@ export function useTuiAppActions(s: ReturnType<typeof useTuiAppPanels>) {
           description: choice.description,
           selected: choice.selected
         }] : []),
-        resolve
+        resolve: finish
       });
+      dismissed?.addEventListener("abort", cancel, { once: true });
     });
   }, [addEntry, pushInspector, replaceQuestionDraft]);
 

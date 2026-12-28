@@ -1,3 +1,5 @@
+import { disposeOperations } from "../../computer/runtime.ts";
+import { disposeMcp } from "../../mcp/manager.ts";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, createHmac, randomBytes, type Hash } from "node:crypto";
@@ -335,6 +337,8 @@ export function disposeTurnState(state: DashboardActiveSessionState, reason: str
   }
   clearForceSettleTimer(state);
   stopBackgroundSnapshotPolling(state);
+  disposeOperations(state);
+  disposeMcp(state);
   const canReleaseSessionMemory = !state.controller;
   if (state.controller && !state.controller.signal.aborted) {
     state.controller.abort(reason);

@@ -113,6 +113,7 @@ for (const relativePath of RESOURCE_PATHS) {
 }
 // Native canvas cannot be embedded in the JS SEA asset.
 await copyResource("node_modules/@napi-rs/canvas");
+await copyResource("node_modules/playwright-core");
 await copyResource("node_modules/@napi-rs/canvas-win32-x64-msvc");
 await fs.access(path.join(RELEASE, "node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node"));
 
@@ -132,7 +133,7 @@ const manifest = [
   "a bundled runtime executable plus configuration templates, deployment docs,",
   "skills, and audit evidence. It does not include the repository src/ tree,",
   "tests, npm tarball, handoff notes, or planning notes. The node_modules directory",
-  "contains only the native PDF canvas runtime and its Windows x64 binary.",
+  "contains Playwright Core and the native PDF canvas runtime with its Windows x64 binary.",
   "",
   "Run:",
   "",

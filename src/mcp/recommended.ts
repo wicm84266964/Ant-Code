@@ -55,7 +55,17 @@ export const RECOMMENDED_MCP_SERVERS = Object.freeze([
       browser_type: "browser",
       browser_snapshot: "read",
       browser_take_screenshot: "read",
-      browser_close: "browser"
+      browser_close: "browser",
+      browser_tabs: "browser",
+      browser_select_option: "browser",
+      browser_fill_form: "browser",
+      browser_wait_for: "browser",
+      browser_drag: "browser",
+      browser_press_key: "browser",
+      browser_hover: "browser",
+      browser_handle_dialog: "browser",
+      browser_navigate_back: "browser",
+      browser_resize: "browser"
     },
     recommended: true,
     category: "browser"

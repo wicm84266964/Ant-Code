@@ -1,3 +1,4 @@
+import { control, isComputerControl } from "../computer/coordinator.ts";
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
@@ -976,6 +977,12 @@ async function routeRequest(req: http.IncomingMessage, res: http.ServerResponse,
     const body = isJsonObject(requestBody) ? requestBody : EMPTY_JSON;
     const result = await options.runtime.applyGoal(body);
     return sendJson(res, responseStatus(result, 200, 400), result);
+  }
+  if (req.method === "POST" && url.pathname === "/api/computer/control") {
+    const body = isJsonObject(requestBody) ? requestBody : EMPTY_JSON;
+    const action = String(body.action ?? "status");
+    if (!isComputerControl(action)) return sendJson(res, 400, {ok:false,error:"未知操作"});
+    return sendJson(res, 200, {ok:true, ...await control(action)});
   }
   if (req.method === "POST" && url.pathname === "/api/turns/interrupt") {
     const body = isJsonObject(requestBody) ? requestBody : EMPTY_JSON;

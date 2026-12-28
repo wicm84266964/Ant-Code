@@ -1,3 +1,7 @@
+import { Operations } from "../computer/runtime.ts";
+import { coordinate } from "../computer/coordinator.ts";
+import { createWebCache } from "./web-cache.ts";
+import { rankResults, searchDomains } from "./search-ranking.ts";
 import crypto from "node:crypto";
 import path from "node:path";
 import { registerBackgroundAgentTask } from "../agents/background-registry.ts";
@@ -135,6 +139,9 @@ type ToolDefinition = {
 
 type ToolRuntimeConfig = LabAgentConfig & {
   web?: {
+    searchMcp?: unknown;
+    searchProviders?: string[];
+    searxngUrl?: string;
     fetchProvider?: unknown;
     fetch?: { provider?: unknown };
   };
@@ -177,6 +184,10 @@ const TERMINAL_AGENT_TASK_STATUSES = new Set(["completed", "failed", "partial", 
 export type ToolRuntimeOptions = {
   prepareUpgrade?: (input: Record<string, unknown>) => void;
   independentWorker?: boolean;
+  operations?: Operations;
+  imageCapable?: boolean;
+  controlDirectory?: string;
+  onComputerEvent?: (event: Record<string, unknown>) => void;
   cwd: string;
   config?: ToolRuntimeConfig;
   env?: NodeJS.ProcessEnv;
@@ -191,10 +202,10 @@ export type ToolRuntimeOptions = {
   signal?: AbortSignal;
   mcpRuntime?: {
     callTool: (serverName: string, toolName: string, args?: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>>;
-    listPrompts: (server: string) => Promise<unknown> | unknown;
-    listResources: (server: string) => Promise<unknown> | unknown;
-    readResource: (server: string, uri: unknown) => Promise<unknown> | unknown;
-    listTools: (server: string) => Promise<unknown> | unknown;
+    listPrompts: (server: string, signal?: AbortSignal) => Promise<unknown> | unknown;
+    listResources: (server: string, signal?: AbortSignal) => Promise<unknown> | unknown;
+    readResource: (server: string, uri: unknown, signal?: AbortSignal) => Promise<unknown> | unknown;
+    listTools: (server: string, refresh?: boolean, signal?: AbortSignal) => Promise<unknown> | unknown;
     listServers: () => unknown;
   };
   approve?: (request: {
@@ -203,7 +214,7 @@ export type ToolRuntimeOptions = {
     decision: Record<string, unknown>;
     definition: Record<string, unknown>;
   }) => boolean | Promise<boolean>;
-  askUser?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  askUser?: (input: Record<string, unknown>, dismissed?: AbortSignal) => Promise<Record<string, unknown>> | Record<string, unknown>;
   projectWorkSummary?: string;
   collectBackgroundResults?: boolean;
   onBackgroundAgentEvent?: (event: Record<string, unknown>) => void | Promise<void>;
@@ -214,10 +225,13 @@ export type ToolRuntimeOptions = {
 };
 
 export function createToolRuntime(options: ToolRuntimeOptions) {
+  const webCache = createWebCache();
+  const operations = options.operations ?? new Operations(options.parentSessionId ?? crypto.randomUUID());
   const tools = new Map(BUILT_IN_TOOLS.map((tool) => [tool.name, tool]));
   const workflowState = options.workflowState ?? createWorkflowState();
 
   return {
+    close: () => options.operations ? Promise.resolve() : operations.close(),
     captureToolInput: options.projectWorkSummary !== undefined,
     cwd: options.cwd,
     config: options.config,
@@ -273,6 +287,10 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
           message: "执行策略已调整。在原任务中继续，复用已有证据，不要重复写入。", assignment: input.assignment
         } });
       }
+      if (name === "browser" || name === "computer") {
+        const outcome = await operations.run(options, name, input);
+        return finishTool(options, name, input, definition, outcome);
+      }
       if (name === "mcp_list") {
         if (!options.mcpRuntime) {
           return finishTool(options, name, input, definition, { ok: false, error: { code: "MCP_NOT_CONFIGURED", message: "MCP runtime is not available" } });
@@ -281,19 +299,25 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
         if (listServer && !isAllowedMcpServer(options, listServer)) {
           return finishTool(options, name, input, definition, blockedScope("MCP_SERVER_NOT_ALLOWED", `MCP server is not allowed for this agent profile: ${listServer}`));
         }
-        if (listServer) {
-          if (input.kind === "prompts") {
-            return finishTool(options, name, input, definition, await options.mcpRuntime.listPrompts(listServer));
-          }
-          if (input.kind === "resources") {
-            return finishTool(options, name, input, definition, await options.mcpRuntime.listResources(listServer));
-          }
-          if (input.kind === "resource") {
-            return finishTool(options, name, input, definition, await options.mcpRuntime.readResource(listServer, input.uri));
-          }
-          return finishTool(options, name, input, definition, await options.mcpRuntime.listTools(listServer));
+        const mcp = options.mcpRuntime;
+        if (!listServer) {
+          const servers = mcp.listServers();
+          const visible = Array.isArray(servers) ? servers.filter(item => isAllowedMcpServer(options, item.name))
+            .map(({ name, description, enabled, transport, status }) => ({ name, description, enabled, transport, status })) : [];
+          return finishTool(options, name, input, definition, { ok: true, result: visible });
         }
-        return finishTool(options, name, input, definition, { ok: true, result: options.mcpRuntime.listServers() });
+        const response = asResultRecord(await (input.kind === "prompts" ? mcp.listPrompts(listServer, options.signal)
+          : input.kind === "resources" ? mcp.listResources(listServer, options.signal)
+          : input.kind === "resource" ? mcp.readResource(listServer, input.uri, options.signal)
+          : mcp.listTools(listServer, input.refresh === true, options.signal)));
+        if (!response.ok) return finishTool(options, name, input, definition, response);
+        // Preserve legacy top-level fields for direct callers. All model-facing
+        // paths (including quick citations) consume the same result envelope.
+        const { ok, ...payload } = response;
+        if (input.tool && Array.isArray(payload.tools)) {
+          payload.tools = payload.tools.filter(tool => tool.name === input.tool);
+        }
+        return finishTool(options, name, input, definition, { ...response, result: { server: listServer, ...payload } });
       }
 
       if (name === "mcp_call") {
@@ -304,12 +328,13 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
         if (!isAllowedMcpServer(options, mcpServer)) {
           return finishTool(options, name, input, definition, blockedScope("MCP_SERVER_NOT_ALLOWED", `MCP server is not allowed for this agent profile: ${mcpServer}`));
         }
-        const execution = await options.mcpRuntime.callTool(
-          mcpServer,
-          asString(input.tool) ?? "",
-          (isPlainObject(input.arguments) ? input.arguments : EMPTY_RECORD),
-          options.signal
-        );
+        const mcp = options.mcpRuntime;
+        const invoke = (signal?: AbortSignal) => mcp.callTool(mcpServer, asString(input.tool) ?? "",
+          isPlainObject(input.arguments) ? input.arguments : EMPTY_RECORD, signal);
+        const managed = String(input.tool).startsWith("browser_") || /^(computer|desktop)[_-]/.test(String(input.tool));
+        const execution = managed ? await coordinate({ owner: options.parentSessionId ?? mcpServer, action:"mcp",
+          keys: ["desktop","mcp:"+mcpServer], signal:options.signal, dir:options.controlDirectory }, invoke)
+          .catch(error => ({ok:false, error:{code:"MCP_CONTROL", message:String(error)}})) : await invoke(options.signal);
         return finishTool(options, name, input, definition, options.signal?.aborted
           ? interruptedToolExecution(name, input, definition, execution)
           : execution);
@@ -367,7 +392,7 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
       }
 
       if (name === "web_fetch") {
-        const execution = await executeWebFetchTool(options, input, definition);
+        const execution = await executeWebFetchTool({ ...options, operations }, input, definition, webCache);
         const fetchResult = asResultRecord(execution);
         if (fetchResult.ok === true) {
           recordToolEffect(workflowState, name, input, isPlainObject(fetchResult.result) ? fetchResult.result : EMPTY_RECORD, options.cwd);
@@ -378,7 +403,7 @@ export function createToolRuntime(options: ToolRuntimeOptions) {
       }
 
       if (name === "web_search") {
-        const execution = await executeWebSearchTool(options, input, definition);
+        const execution = await executeWebSearchTool(options, input, definition, webCache);
         const searchResult = asResultRecord(execution);
         return finishTool(options, name, input, definition, options.signal?.aborted && searchResult.interrupted !== true
           ? interruptedToolExecution(name, input, definition, searchResult)
@@ -655,15 +680,58 @@ function blockedScope(code: string, message: string) {
   };
 }
 
-async function executeWebFetchTool(options: ToolRuntimeOptions, input: Record<string, unknown>, definition: ToolDefinition) {
+async function executeWebFetchTool(options: ToolRuntimeOptions, input: Record<string, unknown>, definition: ToolDefinition, cache: ReturnType<typeof createWebCache>) {
   const provider = normalizeWebFetchProvider(options.config);
-  if (provider !== "builtin" && options.mcpRuntime && isAllowedMcpServer(options, "fetch")) {
+  const useMcp = options.mcpRuntime && isAllowedMcpServer(options, "fetch");
+  if (provider === "mcp-only" && !useMcp) {
+    return { ok: false, blocked: true, error: { code: "MCP_FETCH_UNAVAILABLE", message: "当前任务无法使用指定的 Fetch MCP。" } };
+  }
+  if (provider.startsWith("mcp-") && useMcp) {
     const mcpExecution = await executeMcpFetchTool(options, input);
     if (mcpExecution.ok === true || provider === "mcp-only" || isTerminalFetchMcpResult(mcpExecution)) {
-      return mcpExecution;
+      return locateWebPassage(mcpExecution, input);
     }
   }
-  return executeBuiltinWebFetchTool(options, input, definition);
+  const response = await executeBuiltinWebFetchTool(options, input, definition, cache);
+  if (provider === "auto" && asResultRecord(asResultRecord(response).error).code === "WEB_RENDER_REQUIRED"
+      && (options.approve || options.policy?.fullAccess) && options.operations && (!options.allowedToolNames || options.allowedToolNames.has("browser"))) {
+    const browser = options.operations;
+    const previousPage = browser.currentPage();
+    const opened = await browser.run(options, "browser", { action: "open", url: input.url, timeoutMs: input.timeoutMs });
+    if (!opened.ok) return opened;
+    const targetId = asResultRecord(opened.result).targetId;
+    try {
+      const rendered = await browser.run(options, "browser", { action: "read", targetId, timeoutMs: input.timeoutMs });
+      if (!rendered.ok) return rendered;
+      const data = asResultRecord(rendered.result);
+      const text = String(data.content ?? "");
+      const bytes = Buffer.byteLength(text);
+      const limit = positiveIntegerOrNull(input.maxBytes) ?? WEB_FETCH_DEFAULT_MAX_BYTES;
+      return locateWebPassage({ok:true, result:{...data, ok:true, url:input.url, finalUrl:data.url,
+        provider:"browser", format:"text", status:null, contentType:"text/html", bytes,
+        content:utf8Prefix(Buffer.from(text),limit), truncated:bytes > limit || text.length >= 100000}}, input);
+    } finally {
+      await browser.run(options, "browser", { action: "close", targetId });
+      browser.restorePage(previousPage);
+    }
+  }
+  return locateWebPassage(response, input);
+}
+
+function locateWebPassage(execution: Record<string, unknown>, input: Record<string, unknown>) {
+  if (!execution.ok || !isPlainObject(execution.result)) return execution;
+  const result = execution.result;
+  const text = String(result.content ?? "");
+  const find = String(input.find ?? "").trim();
+  const base = Number(result.offset) || 0;
+  const start = Math.max(0, Math.floor(Number(input.offset) || 0) - base);
+  const offset = find ? text.toLowerCase().indexOf(find.toLowerCase(), start) : start;
+  if (offset < 0 || offset > text.length) return { ok: false, error: {
+    code: "WEB_PASSAGE_NOT_FOUND", message: "已读取的内容中没有匹配位置。" + (result.truncated ? "原响应已截断。" : "")
+  } };
+  if (!offset && !find) return execution;
+  const from = find ? Math.max(start, text.lastIndexOf("\n", offset) + 1, offset - 256) : offset;
+  return { ...execution, result: { ...result, offset: base + from, content: text.slice(from) } };
 }
 
 async function executeMcpFetchTool(options: ToolRuntimeOptions, input: Record<string, unknown>) {
@@ -671,7 +739,7 @@ async function executeMcpFetchTool(options: ToolRuntimeOptions, input: Record<st
     return { ok: false, error: { code: "MCP_NOT_CONFIGURED", message: "MCP runtime is not available" } };
   }
   const execution = await options.mcpRuntime.callTool("fetch", "fetch", buildMcpFetchArguments(input), options.signal);
-  if (!execution.ok) {
+  if (!execution.ok && asResultRecord(execution.result).isError !== true) {
     return execution;
   }
   try {
@@ -700,7 +768,7 @@ async function executeMcpFetchTool(options: ToolRuntimeOptions, input: Record<st
   }
 }
 
-async function executeBuiltinWebFetchTool(options: ToolRuntimeOptions, input: Record<string, unknown>, definition: ToolDefinition) {
+async function executeBuiltinWebFetchTool(options: ToolRuntimeOptions, input: Record<string, unknown>, definition: ToolDefinition, cache: ReturnType<typeof createWebCache>) {
   const decision = decidePermission(
     {
       toolName: "web_fetch",
@@ -731,17 +799,21 @@ async function executeBuiltinWebFetchTool(options: ToolRuntimeOptions, input: Re
   }
 
   try {
-    const result = await webFetchTool({
+    const result = await cache(JSON.stringify(["fetch", input.url, input.format, input.maxBytes, input.timeoutMs, input.pageStart, options.policy]), input.refresh === true, options.signal, signal => webFetchTool({
       ...input,
       cwd: options.cwd,
       config: options.config,
       env: options.env,
-      signal: options.signal,
-      policy: {
-        ...(options.policy ?? EMPTY_POLICY),
-        approved: approvedByUser
-      }
-    });
+      signal,
+      allowRedirect: (url: string) => decidePermission({
+        toolName: "web_fetch", risk: "network", cwd: options.cwd, networkHosts: [url], summary: definition.description
+      }, options.policy).decision === "allow"
+    }), value => value.ok && "cacheable" in value && value.cacheable === true && !value.needsRendering &&
+      !approvedByUser && value.bytes <= 1024 * 1024);
+    if (!result.ok) return { ok: false, error: { code: "WEB_HTTP_ERROR", message: "HTTP " + result.status }, result };
+    if ("needsRendering" in result && result.needsRendering) return {
+      ok: false, error: { code: "WEB_RENDER_REQUIRED", message: "网页依赖脚本渲染。可通过已授权的浏览器读取。" }
+    };
     return { ok: true, result: { ...result, provider: "builtin" } };
   } catch (error) {
     return {
@@ -758,54 +830,74 @@ function normalizeWebFetchProvider(config: ToolRuntimeConfig | Record<string, un
   const web = isPlainObject(config.web) ? config.web : EMPTY_RECORD;
   const fetch = isPlainObject(web.fetch) ? web.fetch : EMPTY_RECORD;
   const value = String(web.fetchProvider ?? fetch.provider ?? "mcp-first").trim().toLowerCase();
-  if (["builtin", "mcp-only", "mcp-first"].includes(value)) {
+  if (["builtin", "auto", "mcp-only", "mcp-first"].includes(value)) {
     return value;
   }
   return "mcp-first";
 }
 
-async function executeWebSearchTool(options: ToolRuntimeOptions, input: Record<string, unknown>, definition: ToolDefinition) {
-  const decision = decidePermission(
-    {
-      toolName: "web_search",
-      risk: asPermissionRisk(definition.risk),
-      cwd: options.cwd,
-      networkHosts: networkHostsForWebTool("web_search", input, options.config, options.env),
-      summary: definition.description
-    },
-    { workspace: options.cwd, ...(options.policy ?? EMPTY_POLICY) }
-  );
+async function searchWithMcp(options: ToolRuntimeOptions, input: Record<string, unknown>, route: Record<string, unknown>) {
+  const server = asString(route.server);
+  const tool = asString(route.tool);
+  const query = String(input.query ?? "").trim();
+  if (!server || !tool) return blockedScope("WEB_SEARCH_MCP_CONFIG", "搜索 MCP 需要指定 server 和 tool。");
+  if (!query) return blockedScope("WEB_SEARCH_QUERY_REQUIRED", "搜索内容不能为空。");
+  const count = Math.max(1, Math.min(10, Number(input.maxResults) || 5));
+  const timeout = AbortSignal.timeout(Math.floor(Math.max(1000, Math.min(120000, Number(input.timeoutMs) || 30000))));
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const provider = "mcp:" + server;
+  try {
+    const domains = searchDomains(input.domains);
+    // Use the normal tool path so profile scopes, hooks and MCP permissions still apply.
+    const execution = asResultRecord(await createToolRuntime({ ...options, signal }).execute("mcp_call", {
+      server, tool, arguments: { [asString(route.queryParam) || "query"]: query }
+    }));
+    if (timeout.aborted) return { ok: false, error: { code: "WEB_SEARCH_TIMEOUT", message: "搜索 MCP 超时。" } };
+    if (!execution.ok) return execution;
+    const result = asResultRecord(execution.result);
+    const data = result.structuredContent ?? JSON.parse(extractMcpText(result));
+    const rows = Array.isArray(data) ? data : data.results ?? data.sources;
+    if (!Array.isArray(rows)) throw new Error("missing search results");
+    const ranked = rankResults(query, rows.map(item => {
+      const row = asResultRecord(item);
+      return { title: String(row.title ?? ""), url: String(row.url ?? row.link ?? ""), source: provider,
+        snippet: String(row.snippet ?? row.description ?? row.text ?? row.content ?? "").slice(0, 1500) };
+    }), domains);
+    return { ok: true, result: { query, provider, results: ranked.slice(0, count),
+      status: ranked.length ? "ok" : "no_match", truncated: ranked.length > count } };
+  } catch (error) {
+    return { ok: false, error: { code: asResultRecord(error).code ?? "WEB_SEARCH_MCP_RESPONSE",
+      message: "请检查查询域名和搜索 MCP 返回的 JSON 结果列表。" } };
+  }
+}
 
-  let approvedByUser = false;
-  if (decision.decision === "ask" && options.approve) {
-    const approved = await options.approve({
-      toolName: "web_search",
-      input,
-      decision,
-      definition
-    });
-    if (!approved) {
+async function executeWebSearchTool(options: ToolRuntimeOptions, input: Record<string, unknown>, definition: ToolDefinition, cache: ReturnType<typeof createWebCache>) {
+  if (options.config?.web?.searchMcp != null) return searchWithMcp(options, input, asResultRecord(options.config.web.searchMcp));
+  const targets = networkHostsForWebTool("web_search", input, options.config, options.env);
+  const allowed: string[] = [];
+  const ask: string[] = [];
+  for (const target of targets) {
+    const decision = decidePermission({ toolName: "web_search", risk: "network", cwd: options.cwd,
+      networkHosts: [target], summary: definition.description }, options.policy);
+    if (decision.decision === "allow") allowed.push(target);
+    if (decision.decision === "ask") ask.push(target);
+  }
+  if (!allowed.length || (options.approve && ask.includes(targets[0]))) {
+    const origins = [...new Set(ask.map(url => new URL(url).origin))];
+    const decision = { decision: ask.length ? "ask" : "deny", reason: ask.length
+      ? "联网检索 " + origins.join(", ") : "没有可用且获准的搜索来源。", origins };
+    if (!ask.length || !await options.approve?.({ toolName: "web_search", input, decision, definition })) {
       await emitPermissionDeniedHook(options, "web_search", input, definition, decision);
       return { ok: false, blocked: true, decision };
     }
-    approvedByUser = true;
-  } else if (decision.decision !== "allow") {
-    await emitPermissionDeniedHook(options, "web_search", input, definition, decision);
-    return { ok: false, blocked: true, decision };
+    allowed.splice(0, allowed.length, ...targets.filter(url => allowed.includes(url) || ask.includes(url)));
   }
 
   try {
-    const result = await webSearchTool({
-      ...input,
-      cwd: options.cwd,
-      config: options.config,
-      env: options.env,
-      signal: options.signal,
-      policy: {
-        ...(options.policy ?? EMPTY_POLICY),
-        approved: approvedByUser
-      }
-    });
+    const result = await cache(JSON.stringify(["search", allowed, input.query, input.domains, input.maxResults,
+      input.timeoutMs, options.policy]), input.refresh === true, options.signal, signal => webSearchTool({
+      ...input, config: options.config, env: options.env, signal, approvedSources: allowed
+    }), value => value.status === "ok" && !/最新|今天|实时|today|latest/i.test(String(input.query)));
     return { ok: true, result };
   } catch (error) {
     return {
@@ -819,12 +911,16 @@ async function executeWebSearchTool(options: ToolRuntimeOptions, input: Record<s
 }
 
 function buildMcpFetchArguments(input: Record<string, unknown>) {
-  const args: { url: unknown; max_length?: number; raw?: boolean } = { url: input.url };
+  const args: { url: unknown; max_length?: number; start_index?: number; raw?: boolean } = { url: input.url };
   const requestedMaxLength = Number(input.maxBytes ?? input.maxLength);
   const maxLength = Number.isFinite(requestedMaxLength) && requestedMaxLength > 0
     ? Math.floor(requestedMaxLength)
     : WEB_FETCH_DEFAULT_MAX_BYTES;
-  args.max_length = Math.max(1024, maxLength);
+  // mcp-server-fetch accepts 1..999999 characters per request. The local
+  // response budget is in UTF-8 bytes and is enforced after unwrapping.
+  args.max_length = Math.min(999_999, Math.max(1, maxLength));
+  const start = positiveIntegerOrNull(input.offset);
+  if (start !== null) args.start_index = start;
   if (String(input.format ?? "").toLowerCase() === "html") {
     args.raw = true;
   }
@@ -832,16 +928,22 @@ function buildMcpFetchArguments(input: Record<string, unknown>) {
 }
 
 function normalizeMcpFetchResult(input: Record<string, unknown>, text: string) {
-  const bounded = normalizeMcpFetchContent(text, input);
+  const body = text.replace(/^Contents of https?:\/\/[^\r\n]+:[ \t]*\r?\n/i, "");
+  const marker = /\r?\n\r?\n<error>Content truncated\. Call the fetch tool with a start_index of (\d+) to get more content\.<\/error>\s*$/.exec(body);
+  const bounded = normalizeMcpFetchContent(marker ? body.slice(0, marker.index) : body, input);
+  const offset = positiveIntegerOrNull(input.offset) ?? 0;
+  const nextOffset = bounded.truncated ? offset + Array.from(bounded.text).length : marker ? Number(marker[1]) : undefined;
   return {
     url: input.url,
-    finalUrl: input.url,
+    finalUrl: null,
     status: null,
     ok: true,
-    contentType: "text/markdown",
+    contentType: input.format === "html" ? "text/html" : "text/markdown",
     format: input.format ?? "markdown",
     bytes: bounded.bytes,
-    truncated: bounded.truncated,
+    truncated: bounded.truncated || !!marker,
+    offset,
+    ...(nextOffset && nextOffset > offset ? { nextOffset } : {}),
     provider: "mcp-fetch",
     content: bounded.text,
     mcp: {

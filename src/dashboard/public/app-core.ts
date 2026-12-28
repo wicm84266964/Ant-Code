@@ -136,6 +136,7 @@ export type DashboardSettings = {
     mode: string;
     allowedModes: string[];
     allowedHosts: string[];
+    computer?: Record<string, boolean>;
     managedAllowedHosts: string[];
   };
   agents: {

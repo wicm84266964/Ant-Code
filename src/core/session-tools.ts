@@ -186,7 +186,7 @@ export async function executeOneToolCall(call: import("../model-gateway/protocol
     taskId,
     profile: call.name === "agent_run" ? effectiveInput?.profile ?? effectiveInput?.profileName ?? null : null,
     inputKeys: Object.keys(effectiveInput ?? {}).sort(),
-    ...(toolRuntime.captureToolInput ? { inputSummary: JSON.stringify(sanitizeSensitiveValue(effectiveInput)) } : {})
+    ...(toolRuntime.captureToolInput ? { inputSummary: JSON.stringify(["computer","browser"].includes(call.name) ? {action:effectiveInput.action} : sanitizeSensitiveValue(effectiveInput)) } : {})
   });
   let execution: import("../tools/runtime.ts").ToolExecutionResult = await toolRuntime.execute(call.name, effectiveInput) as import("../tools/runtime.ts").ToolExecutionResult;
   options.reviewGate?.observeToolResult(call.name, effectiveInput, execution);

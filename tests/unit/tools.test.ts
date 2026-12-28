@@ -912,14 +912,16 @@ test("fork skills run through a hidden local subagent and create a task record",
   assert.equal(result.result.task.profile, "skill-demo-fork");
 });
 
-test("full access lets fork skills use the base profile toolset instead of the skill allowlist", async () => {
+test("full access lets fork skills use the base profile toolset instead of the skill allowlist", async (t) => {
+  const docs = await listen(createServer((_request, response) => response.end("Fixture documentation")), "127.0.0.1");
+  t.after(() => close(docs));
   const cwd = await makeTempWorkspace();
   const requests = [];
   const server = await listen(createToolGateway(requests, {
     toolCall: {
       id: "fetch-docs",
       name: "web_fetch",
-      input: { url: "https://example.com/docs", maxBytes: 2048 }
+      input: { url: serverUrl(docs) + "/docs", maxBytes: 2048 }
     },
     finalText: "used web fetch from a full-access skill fork"
   }), "127.0.0.1");
@@ -1761,7 +1763,7 @@ test("web_fetch accepts URL aliases before execution", async () => {
   }
 });
 
-test("web_fetch prefers configured fetch MCP and sends the default safety max_length", async (t) => {
+test("web_fetch prefers configured fetch MCP and respects its character limit", async (t) => {
   const mcpRuntime = createMcpRuntime({
     cwd: process.cwd(),
     config: {
@@ -1804,7 +1806,30 @@ test("web_fetch prefers configured fetch MCP and sends the default safety max_le
   assert.equal(result.result.provider, "mcp-fetch");
   assert.match(result.result.content, /mcp-fetch/);
   assert.match(result.result.content, /https:\/\/example\.com\/docs/);
-  assert.match(result.result.content, /"max_length":33554432/);
+  assert.match(result.result.content, /"max_length":999999/);
+});
+
+test("web_fetch continues at MCP character offsets and excludes transport markers from page text", async () => {
+  const url = "https://example.com/docs";
+  const calls = [];
+  const runtime = createToolRuntime({ cwd: process.cwd(), mcpRuntime: {
+    async callTool(server, tool, args) {
+      calls.push(args);
+      const body = args.start_index === 3 ? "第二段" :
+        "你🙂a\n\n<error>Content truncated. Call the fetch tool with a start_index of 3 to get more content.</error>";
+      return { ok: true, result: { content: [{ type: "text", text: "Contents of " + url + ":\n" + body }] } };
+    }
+  } });
+  const first = await runtime.execute("web_fetch", { url });
+  assert.equal(first.result.content, "你🙂a");
+  assert.equal(first.result.truncated, true);
+  assert.equal(first.result.nextOffset, 3);
+  const next = await runtime.execute("web_fetch", { url, offset: first.result.nextOffset });
+  assert.equal(calls[1].start_index, 3);
+  assert.equal(next.result.content, "第二段");
+  const bounded = await runtime.execute("web_fetch", { url, maxBytes: 7 });
+  assert.equal(bounded.result.content, "你🙂");
+  assert.equal(bounded.result.nextOffset, 2);
 });
 
 test("web_fetch honors explicit maxBytes for MCP fetch output", async (t) => {
@@ -2059,6 +2084,16 @@ test("document_intake extracts markdown from local HTML documents", async () => 
   assert.equal(result.kind, "html");
   assert.match(result.content, /# Report/);
   assert.match(result.content, /Alpha beta/);
+});
+
+test("built-in web_fetch reads a PDF page window from the binary response", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(twoPageHelloPdf(), { headers: { "content-type": "application/pdf" } }));
+  const runtime = createToolRuntime({ cwd: process.cwd(), env: { NO_PROXY: "*" }, config: { web: { fetchProvider: "auto" } } });
+  const read = await runtime.execute("web_fetch", { url: "http://localhost/paper.pdf", pageStart: 2 });
+  assert.equal(read.result.pageStart, 2);
+  assert.equal(read.result.totalPages, 2);
+  assert.match(read.result.content, /Page Two/);
+  assert.doesNotMatch(read.result.content, /Page One/);
 });
 
 test("document_intake extracts PDF text-layer windows", async () => {
