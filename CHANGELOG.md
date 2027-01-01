@@ -4,6 +4,10 @@
 
 ## 2.3.1 - 2027-01-01
 
+北京时间 10:18:58 发布稳定版 [v2.3.1](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.3.1)。[PR #140](https://github.com/wicm84266964/Ant-Code/pull/140) 合并后，标签指向 `9c1ca91370dc02300cbb0b5b222deff8c7ef2826`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/53073946841)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/53074399496) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/53074886513) 均通过。
+
+Windows 正式仓单元与集成套件共 1,766 项，首轮 1,765 项通过，0 跳过。父进程退出检查单独复验通过。Linux 主分支同套件 1,757 项通过，9 项跳过。两端 Dashboard 浏览器测试均为 51 项通过，0 跳过。
+
 - TUI 和行式 CLI 的 SuperAgent 主控统一核对任务回执。模型声称已派发却没有工具回执时，主控在可调用工具的轮次自动纠正一次，再次虚报会明确提示未创建任务。
 - 编号或状态与实际回执冲突时，主控显示真实派发结果，避免重复启动。回看历史时区分已确认的派发和未经确认的消息，保留原始聊天记录。
 - 现有模型、网关、权限和会话无需迁移。使用 Node.js 24 在新版源码目录运行 `npm ci`。等在途任务结束后，在终端选择「关闭后台」并重新启动 `ant-code`。旧任务不会自动补派。
