@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.3.1 - 2027-01-01
+
+- TUI 和行式 CLI 的 SuperAgent 主控统一核对任务回执。模型声称已派发却没有工具回执时，主控在可调用工具的轮次自动纠正一次，再次虚报会明确提示未创建任务。
+- 编号或状态与实际回执冲突时，主控显示真实派发结果，避免重复启动。回看历史时区分已确认的派发和未经确认的消息，保留原始聊天记录。
+- 现有模型、网关、权限和会话无需迁移。使用 Node.js 24 在新版源码目录运行 `npm ci`。等在途任务结束后，在终端选择「关闭后台」并重新启动 `ant-code`。旧任务不会自动补派。
+
+[2.3.1 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.3.1/docs/releases/2.3.1-dispatch-receipts_zh.md)
+
 ## 2.3.0 - 2026-12-28
 
 北京时间 10:17:07 发布稳定版 [v2.3.0](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.3.0)。[PR #138](https://github.com/wicm84266964/Ant-Code/pull/138) 合并后，标签指向 `c8b8ff721e70e258a5bc99d59cce0699a2e9e9b4`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52207247586)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/52207769856) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/52208292884) 均通过。
