@@ -347,15 +347,19 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ant-superagent-receipt-"));
   const attempts = new Map<string, number>();
   const missed = "看看项目线上有什么新的 issue";
+  const copied = "检查项目依赖";
   const recovered = "查看最新 issue 的处理进度";
+  const wrongId = "整理变更并说明";
   const replyFailure = "核对已关闭的 issue";
   const quote = "「已派发」这句话有什么含义？";
   const fakeReceipt = "已派发「查看线上最新 issue」，有结果我会告诉你。";
+  const fakeId = "11111111-2222-4333-8444-555555555555";
   let projectId = "";
   const server = http.createServer(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
+    assert.ok(!raw.includes(fakeId), "rejected model receipts must not be replayed as history");
     const retry = body.messages.at(-1)?.content?.includes?.("本轮没有创建任务");
     const prompt = body.messages.at(retry || body.tool_choice === "none" ? -2 : -1)?.content;
     if (body.tool_choice === "none") {
@@ -369,7 +373,7 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
-      for (const content of ["已派发这次核对。", `编号 ${receipt.taskId}`]) {
+      for (const content of ["已派发这次核对。", `编号 ${receipt.title === wrongId ? fakeId : receipt.taskId}`]) {
         response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
       }
       response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
@@ -379,15 +383,17 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     if (body.tools?.some((tool) => tool.function?.name === "dispatch_task")) {
       const count = (attempts.get(prompt) ?? 0) + 1;
       attempts.set(prompt, count);
-      if (prompt === replyFailure || (prompt === recovered && retry)) {
+      if (prompt === replyFailure || prompt === wrongId || (prompt === recovered && retry)) {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
-          role: "assistant", content: null, tool_calls: [dispatchTool("retry", projectId, prompt, "routine", prompt === replyFailure ? replyFailure : "核对 issue")]
+          role: "assistant", content: null, tool_calls: [dispatchTool("retry", projectId, prompt, "routine", prompt === recovered ? "核对 issue" : prompt)]
         } }] }));
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
       const parts = prompt === quote ? ["「已派发」是任务创建成功的回执。"]
+        : prompt === copied || prompt === recovered
+          ? ["先检查依赖。\n", "「检查依赖」已", "交给", "通用克隆体处理。", " · 任务 ", fakeId]
         : count === 1 ? ["已", "派发", "「查看线上最新 issue」，有结果我会告诉你。"]
           : ["我的影分身已经", "去做「查看线上最新 issue」了。"];
       for (const content of parts) {
@@ -427,6 +433,13 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     assert.equal(controller.listTasks().length, 0);
     assert.ok(controller.conversation.every(({ content }) => content !== fakeReceipt));
 
+    const copiedDrafts: string[] = [];
+    assert.equal(await controller.chat(copied, undefined, {}, { onText: text => copiedDrafts.push(text) }), "本轮未创建任务。");
+    assert.equal(attempts.get(copied), 2);
+    assert.ok(copiedDrafts.every(text => !text.includes("已交给") && !text.includes(fakeId)));
+    assert.equal(controller.listTasks().length, 0);
+    assert.equal(controller.conversation.at(-1)?.timelineLabel, undefined);
+
     const validDrafts: string[] = [];
     const reply = await controller.chat(recovered, undefined, {}, { onText: (text) => validDrafts.push(text) });
     assert.equal(attempts.get(recovered), 2);
@@ -439,6 +452,18 @@ test("SuperAgent retries a false dispatch claim and shows a receipt only for a c
     assert.equal(attempts.get(quote), 1);
     assert.equal(controller.listTasks().length, 1);
 
+    // Each fixture expects a free slot in the same project. Wait for the preceding task report.
+    await until(() => controller!.conversation.some(row => row.taskId === task.id));
+    const wrongDrafts: string[] = [];
+    const repaired = await controller.chat(wrongId, undefined, {}, { onText: text => wrongDrafts.push(text) });
+    const actual = controller.listTasks().filter(item => item.title === wrongId);
+    assert.equal(attempts.get(wrongId), 1);
+    assert.equal(actual.length, 1);
+    assert.ok(repaired.includes(actual[0].id));
+    assert.ok(wrongDrafts.every(text => !text.includes(fakeId)));
+    assert.ok(controller.conversation.every(row => !row.content.includes(fakeId)));
+
+    await until(() => controller!.conversation.some(row => row.taskId === actual[0].id));
     const fallback = await controller.chat(replyFailure);
     const affected = controller.listTasks().filter(({ title }) => title === replyFailure);
     assert.equal(attempts.get(replyFailure), 1);

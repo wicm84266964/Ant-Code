@@ -3,6 +3,7 @@ import { compactSessionContext, createContextWindow, estimatePromptPayload, sele
 import type { createLabModelGateway } from "../model-gateway/client.ts";
 import type { openControllerConversation } from "./conversation.ts";
 import { recordText } from "./project-records.ts";
+import { dispatchHistoryRow } from "./dispatch-receipt.ts";
 
 type ChatMessage = History["contextMessages"][number];
 type Message = Record<string, unknown>;
@@ -45,7 +46,7 @@ function renderRows(rows: ChatMessage[]) {
 }
 const recap = (text?: string) => text ? [{ role: "assistant", content: "以下是旧聊天摘要，供回查历史。\n" + text }] : [];
 export function historyMessages(history: History) {
-  return [...recap(history.summary?.text), ...renderRows(history.contextMessages)];
+  return [...recap(history.summary?.text), ...renderRows(history.contextMessages.map(dispatchHistoryRow))];
 }
 
 export async function prepareControllerHistory(options: {
@@ -56,7 +57,7 @@ export async function prepareControllerHistory(options: {
 }) {
   const { history, gateway, budget, system, turn, signal } = options;
   const conversationId = history.id;
-  const rows = history.contextMessages.slice();
+  const rows = history.contextMessages.map(dispatchHistoryRow);
   const messages = rows.map(({ role, content }) => ({ role, content }));
   const maxHistory = Math.max(0, budget.window.maxMessages - turn.filter(({ role }) => role === "user" || role === "assistant").length);
 
