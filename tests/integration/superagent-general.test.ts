@@ -71,7 +71,9 @@ test("quick code returns in five calls, reopens and upgrades in place without re
   await fs.writeFile(path.join(cwd, "button.ts"), 'export const label = "Save";');
   const trace: string[] = [];
   const workerRequests: { names: string[]; system: string; session: unknown; raw: string; policy: string }[] = [];
-  let projectId, resumeTaskId, scripted = [], result = "checked-one", reportCount = 0;
+  const answer = "按钮已改好，检查通过。\n\n[修改文件](button.ts)";
+  const fullResult = answer + "\n\n## 核验明细（供回查）\n\n逐项比对日志";
+  let projectId, resumeTaskId, scripted = [], result = fullResult, reportCount = 0;
   const report = Promise.withResolvers<void>();
   const server = http.createServer(async (req, res) => {
     let raw = "";
@@ -84,7 +86,7 @@ test("quick code returns in five calls, reopens and upgrades in place without re
       const summary = messages.at(-1).content === "summary";
       trace.push("dispatch");
       reply.tool_calls = [call("dispatch_task", { scope: "project", title: "label", delivery: "code",
-        projectId, resumeTaskId, objective: result, work: "bounded", summarize: summary })];
+        projectId, resumeTaskId, objective: result === fullResult ? "修改按钮文案" : result, work: "bounded", summarize: summary })];
     } else if (system.includes("现在是任务完成回执")) {
       reportCount++;
       await report.promise;
@@ -119,12 +121,18 @@ test("quick code returns in five calls, reopens and upgrades in place without re
   scripted = [call("read_file", file, "read"), call("edit_file", { ...file, oldText: "Save", newText: "Confirm" }, "edit"),
     call("read_file", file, "check")];
   await agent.chat("change label");
-  await until(() => done("checked-one"));
+  await until(() => done(answer));
   assert.deepEqual(trace, ["dispatch", "read_file", "edit_file", "read_file", "finish"]);
   assert.equal(reportCount, 0);
   assert.equal(await fs.readFile(path.join(cwd, file.path), "utf8"), 'export const label = "Confirm";');
   assert.ok(workerRequests.at(-1).raw.includes("Confirm"));
   const first = agent.listTasks()[0];
+  const firstReply = agent.conversation.find(row => row.taskId === first.id);
+  assert.equal(firstReply?.content, answer);
+  assert.equal(firstReply?.timelineLabel, "「label」已完成。");
+  assert.equal(await agent.getResult(first), fullResult);
+  assert.match(workerRequests[0].system, /Lead with the outcome/);
+  assert.match(workerRequests[0].system, /## 核验明细（供回查）/);
   assert.equal(first.mode, "quick");
   assert.equal(first.delivery, "code");
   assert.ok(canResumeTask(first));

@@ -25,6 +25,8 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
   const projectIds = new Map<string, string>();
   const gate = Promise.withResolvers<void>();
   const routineConclusion = "ROUTINE_JOB done，发现 2 项待处理记录。";
+  const codeAnswer = "已修复。原来的失败用例已通过。";
+  const codeReport = codeAnswer + "\n\n## 核验明细（供回查）\n\n保留供查看的命令输出";
   const routineReport = [
     "证据原文，".repeat(300),
     "复核后确认剩余两条记录未处理。",
@@ -35,6 +37,8 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
   const longReport = "核验细节。".repeat(2500) + "最后确认三项需要复查。";
   const longTitle = "检查目前所有公开仓库的相关性以及仍然需要逐一复查的记录和后续处理方式";
   let chatAffinity: string | undefined;
+  let controllerPrompt = "";
+  let reportPrompt = "";
   let completionReports = 0;
   let longReportOffset = 0;
   const probeReport = [
@@ -55,6 +59,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     let message: Record<string, unknown> = { role: "assistant", content: "主控仍可对话" };
     let finish = "stop";
     if (body.messages[0].content.includes("现在是任务完成回执")) {
+      reportPrompt = body.messages[0].content;
       const event = JSON.parse(prompt);
       assert.equal(event.event, "project_task_completed");
       assert.notEqual(request.headers["x-session-affinity"], chatAffinity);
@@ -76,6 +81,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
       const result = JSON.parse(body.messages.at(-2).content);
       message.content = result.error ?? `「${result.title}」可以开始了。编号 ${result.taskId}`;
     } else if (toolNames.includes("dispatch_task")) {
+      controllerPrompt = body.messages[0].content;
       chatAffinity = String(request.headers["x-session-affinity"]);
       const toolResult = body.messages.at(-1);
       if (prompt === "快速检查的结论是什么" || prompt === "另一份长报告最后说了什么") {
@@ -190,7 +196,7 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
       modes.set(job, body.messages.find(item => String(item.content).startsWith("[Ant Code worker]"))?.content);
       modelContexts.set(job, JSON.stringify(body.messages[0].content));
       await gate.promise;
-      message.content = job === "ROUTINE_JOB" ? routineReport : job + " done";
+      message.content = job === "ROUTINE_JOB" ? routineReport : codeReport;
     }
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ id: "chatcmpl-test", model: body.model, choices: [{ finish_reason: finish, message }] }));
@@ -259,10 +265,19 @@ test("SuperAgent automatically routes concurrent project tasks and keeps the mai
     assert.ok(controller.listTasks().every((task) => task.status === "completed"));
     await until(() => controller!.conversation.some((message) => message.content.includes(routineConclusion)));
     assert.equal(completionReports, 1);
+    for (const prompt of [controllerPrompt, reportPrompt]) {
+      assert.match(prompt, /直接说结论/);
+      assert.match(prompt, /详细分析、清单、代码或原文就完整给出/);
+    }
+    assert.match(controllerPrompt, /只有用户要求、现有接口约定或已复现的问题才能增加限制/);
+    assert.match(controllerPrompt, /已有明确回执就直接回答/);
     await controller.close();
     controller = await createSuperagent({ directory, env, readonly: true, notify() {} });
     assert.equal(controller.projects.length, 3);
     const task = controller.listTasks().find((item) => item.mode === "quick")!;
+    const codeTask = controller.listTasks().find(item => item.mode === "high")!;
+    assert.equal(controller.conversation.find(row => row.taskId === codeTask.id)?.content, codeAnswer);
+    assert.equal(await controller.getResult(codeTask), codeReport);
     const routineLabel = `「${task.title}」已完成。`;
     assert.equal(controller.conversation.find((message) => message.timelineLabel === routineLabel)?.content, routineConclusion);
     await controller.selectProject(task.projectId);
