@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.3.2 - 2027-01-02
+
+- TUI 和行式 CLI 的 SuperAgent 主控先说结果和仍影响使用的问题。接续派发沿用已确认的目标和授权，减少重复说明。
+- 分身直接回复时，主聊天保留结论、关键证据、阻塞和交付文件。单列的核验明细可在任务详情查看。需要详细分析时可直接追问。
+- Dashboard 普通会话、派发回执校验和工具审批保持不变。无需迁移配置。使用 Node.js 24 在新版源码目录运行 `npm ci`，等在途任务结束后，在终端选择「关闭后台」并重新启动 `ant-code`。
+
+[2.3.2 中文说明](https://github.com/wicm84266964/Ant-Code/blob/v2.3.2/docs/releases/2.3.2-superagent-replies_zh.md)
+
 ## 2.3.1 - 2027-01-01
 
 北京时间 10:18:58 发布稳定版 [v2.3.1](https://github.com/wicm84266964/Ant-Code/releases/tag/v2.3.1)。[PR #140](https://github.com/wicm84266964/Ant-Code/pull/140) 合并后，标签指向 `9c1ca91370dc02300cbb0b5b222deff8c7ef2826`。[候选 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/53073946841)、[主分支 CI](https://github.com/wicm84266964/Ant-Code/actions/runs/53074399496) 和[发布工作流](https://github.com/wicm84266964/Ant-Code/actions/runs/53074886513) 均通过。

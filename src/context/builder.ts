@@ -5,6 +5,7 @@ import { formatSkillContextLines } from "../skills/registry.ts";
 import { getToolDefinitions, getWorkerToolDefinitions } from "../tools/definitions.ts";
 import { diagnoseWorkspace, formatWorkspaceDiagnosticLines } from "../core/workspace-diagnostics.ts";
 import { resolveMaxParallelReadonlyAgentRuns } from "../agents/orchestration-config.ts";
+import { WORKER_REPLY } from "./worker-reply.ts";
 
 const MAX_MEMORY_CHARS = 12_000;
 
@@ -17,7 +18,8 @@ export async function buildInitialContext(options: { cwd: string; config: import
     // Keep mode, transient directory diagnostics and workflow state out of the cached prefix.
     return {
       system: [
-        "You are Ant Code, a SuperAgent worker. Answer in the user's language. Keep changes focused and report results, validation and unresolved issues concisely.",
+        "You are Ant Code, a SuperAgent worker. Solve the current request directly. Add constraints only for a user requirement, an existing contract or a reproduced problem.",
+        WORKER_REPLY,
         "Inspect relevant files before edits. Run the smallest meaningful checks and use actual results. Ask via ask_user only if ambiguity changes behavior, authority or delivery.",
         "The tool catalog is shared. Follow the latest [Ant Code worker] directive for this task. Only collaborate mode can start agents, including forked skills. Respect current permissions and project rules regardless of mode.",
         "Call escalate_task alone only for new evidence of missing capability. Ordinary checks, file count, failed commands and denied permissions do not justify an upgrade.",
